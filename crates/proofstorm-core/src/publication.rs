@@ -115,7 +115,7 @@ pub fn resolve_lock(cell: &CellSpec, catalog: &CatalogResponse) -> Result<Resolv
             let entry = validate_catalog_component(component, catalog)?;
             let backend = backends.require(&entry.id)?;
             require_supported_embedded_bindings(component, entry)?;
-            let image = runtime_image(component, entry);
+            let image = runtime_image(component, entry, catalog);
             let source_digest = if image == entry.image {
                 entry.source_digest.clone()
             } else {
@@ -203,16 +203,31 @@ pub fn resolve_lock(cell: &CellSpec, catalog: &CatalogResponse) -> Result<Resolv
     })
 }
 
-fn runtime_image(component: &crate::ComponentSpec, entry: &CatalogEntry) -> String {
-    if entry.id == "workspace" {
-        component
-            .config
-            .get("runtime_image")
-            .and_then(serde_json::Value::as_str)
-            .filter(|image| !image.is_empty())
-            .map_or_else(|| entry.image.clone(), crate::catalog::mirror_image)
+/// Proofstorm's upstream mirror holds only the images its catalog pins. A custom
+/// workspace image keeps the mirrored name only when it is one of those, so its
+/// saved locks don't change; any other choice is pulled from its own registry.
+fn runtime_image(
+    component: &crate::ComponentSpec,
+    entry: &CatalogEntry,
+    catalog: &CatalogResponse,
+) -> String {
+    let Some(image) = component
+        .config
+        .get("runtime_image")
+        .and_then(serde_json::Value::as_str)
+        .filter(|image| entry.id == "workspace" && !image.is_empty())
+    else {
+        return entry.image.clone();
+    };
+    let mirrored = crate::catalog::mirror_image(image);
+    if catalog
+        .entries
+        .iter()
+        .any(|pinned| pinned.image == mirrored)
+    {
+        mirrored
     } else {
-        entry.image.clone()
+        image.to_owned()
     }
 }
 
@@ -369,6 +384,36 @@ mod tests {
             "redis" => "redis/8.10/v1",
             _ => panic!("unknown test implementation {implementation:?}"),
         }
+    }
+
+    #[test]
+    fn custom_workspace_images_come_from_their_own_registry_unless_proofstorm_pins_them() {
+        let catalog = default_catalog();
+        let workspace = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == "workspace")
+            .unwrap();
+        let resolved = |image: &str| {
+            let component = ComponentSpec {
+                resources: None,
+                id: "work".into(),
+                kind: ComponentKind::Workspace,
+                implementation: "workspace".into(),
+                version: None,
+                config_version: workspace.config_version.clone(),
+                control: ControlClass::Cell,
+                config: BTreeMap::from([("runtime_image".into(), serde_json::json!(image))]),
+            };
+            runtime_image(&component, workspace, catalog)
+        };
+        // PS-53: a Docker Hub image the mirror never held was looked up there and failed.
+        let node = format!("docker.io/library/node@sha256:{}", "1".repeat(64));
+        assert_eq!(resolved(&node), node);
+        assert_eq!(resolved(""), workspace.image);
+        // A catalog pin chosen explicitly keeps its mirrored name, so saved locks stay valid.
+        let busybox = crate::catalog::upstream_origin(&workspace.image).unwrap();
+        assert_eq!(resolved(&busybox), workspace.image);
     }
 
     fn payment_cell(method: crate::PaymentMethod, unit: &str) -> CellSpec {

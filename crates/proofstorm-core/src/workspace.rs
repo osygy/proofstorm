@@ -253,16 +253,20 @@ pub fn validate_path(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Validate a fully qualified custom workspace runtime image.
+/// Validate a fully qualified custom workspace runtime image, pinned by digest alone.
 #[must_use]
 pub fn is_runtime_image(image: &str) -> bool {
     let Some((repository, digest)) = image.split_once("@sha256:") else {
         return false;
     };
     let registry = repository.split('/').next().unwrap_or_default();
+    // A colon is allowed for a registry port, never as a tag beside the digest:
+    // `name:tag@sha256:…` was accepted and then failed at image preparation (PS-54).
+    let name = repository.rsplit('/').next().unwrap_or_default();
     (registry.contains('.') || registry.contains(':') || registry == "localhost")
         && image.len() <= 512
         && repository.contains('/')
+        && !name.contains(':')
         && !repository.starts_with(['/', '-'])
         && repository
             .bytes()
@@ -274,6 +278,27 @@ pub fn is_runtime_image(image: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_images_are_pinned_by_digest_alone() {
+        let digest = "a".repeat(64);
+        for image in [
+            format!("docker.io/library/node@sha256:{digest}"),
+            format!("registry.example:5000/team/tools@sha256:{digest}"),
+            format!("localhost:5000/tools@sha256:{digest}"),
+        ] {
+            assert!(is_runtime_image(&image), "{image}");
+        }
+        for image in [
+            // PS-54: accepted, then failed at image preparation.
+            format!("docker.io/library/node:22-alpine@sha256:{digest}"),
+            format!("registry.example:5000/team/tools:latest@sha256:{digest}"),
+            "docker.io/library/node:22-alpine".to_owned(),
+            format!("node@sha256:{digest}"),
+        ] {
+            assert!(!is_runtime_image(&image), "{image}");
+        }
+    }
 
     #[test]
     fn tasks_allow_unbounded_time_without_changing_native_execution() {

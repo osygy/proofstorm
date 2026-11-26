@@ -51,8 +51,12 @@ ID returns the original control operation and its original result.
 Files can be organized as ordinary shell libraries or modules for a custom
 runtime. The default runtime is BusyBox: shell, `wget`, text utilities, and
 `httpd`. It does not include Python, Node, curl, or jq. To use another language,
-set `config.runtime_image` to a fully qualified image pinned with `@sha256:`.
-It must run as UID/GID 1000 and provide `/bin/sh` for native control calls.
+set `config.runtime_image` to a fully qualified image pinned by digest alone, such
+as `docker.io/library/node@sha256:<digest>`; a tag beside the digest is refused.
+Proofstorm pulls it from its own registry; only images in Proofstorm's catalog
+come from its mirror, so a Docker Hub image counts against Docker Hub's pull
+limits on that machine. It must run as UID/GID 1000 and provide `/bin/sh` for
+native control calls.
 Bake dependencies into that image; the workspace retains cell network isolation.
 The selected image is captured in the resolved lock and each task's metadata.
 Changing a running component's image currently requires a new component; the

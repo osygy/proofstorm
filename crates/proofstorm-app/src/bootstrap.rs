@@ -625,23 +625,28 @@ fn mirror_with_progress(
                     "{}/{repository}:catalog-{sha}",
                     installation.host_registry()
                 );
-                registry.image_preparation(
-                    &installation.home,
-                    &[
-                        "buildx",
-                        "imagetools",
-                        "create",
-                        "--prefer-index=false",
-                        "--tag",
-                        &tag,
-                        &download_source(
-                            &image,
-                            proofstorm_core::default_catalog(),
-                            proofstorm_core::distributed_catalog(),
-                        )?,
-                    ],
-                    900,
+                let source = download_source(
+                    &image,
+                    proofstorm_core::default_catalog(),
+                    proofstorm_core::distributed_catalog(),
                 )?;
+                registry
+                    .image_preparation(
+                        &installation.home,
+                        &[
+                            "buildx",
+                            "imagetools",
+                            "create",
+                            "--prefer-index=false",
+                            "--tag",
+                            &tag,
+                            &source,
+                        ],
+                        900,
+                    )
+                    .with_context(|| {
+                        format!("could not copy {source} into the runtime registry")
+                    })?;
             }
             let manifest: Value = serde_json::from_str(&registry.image_preparation(
                 &installation.home,
@@ -662,11 +667,13 @@ fn mirror_with_progress(
         }
         for node in cluster::nodes(installation)? {
             cluster::owned(installation)?;
-            registry.image_preparation(
-                &installation.home,
-                &["exec", &node, "crictl", "--timeout=120s", "pull", &image],
-                150,
-            )?;
+            registry
+                .image_preparation(
+                    &installation.home,
+                    &["exec", &node, "crictl", "--timeout=120s", "pull", &image],
+                    150,
+                )
+                .with_context(|| format!("could not pull {image} onto {node}"))?;
         }
     }
     Ok(())

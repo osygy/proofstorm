@@ -1251,7 +1251,7 @@ impl ComponentBackendContract {
                 "image_digest_required",
                 component,
                 "runtime_image",
-                "must be empty for the built-in shell image or a fully qualified image pinned by SHA-256 digest",
+                "must be empty for the built-in shell image or a fully qualified image pinned by SHA-256 digest alone, with no tag (registry/name@sha256:<digest>)",
             ));
         }
         if self.id == "nutshell"

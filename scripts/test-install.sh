@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
     *) exit 97 ;;
   esac
 done
-[[ "$protocols" == 2 && -n "$output" && "$url" == https://github.com/orangeshyguy21/proofstorm/releases/download/v0.1.0-alpha.1/* ]] || exit 97
+[[ "$protocols" == 2 && -n "$output" && "$url" == https://github.com/osygy/proofstorm/releases/download/v0.1.0-alpha.1/* ]] || exit 97
 name=${url##*/}
 printf '%s\n' "$name" >> "$INSTALL_TEST_LOG"
 case "${INSTALL_TEST_MODE:-friendly}" in

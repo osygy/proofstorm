@@ -79,7 +79,7 @@ if [ -n "$artifact_dir" ]; then
   cp "$artifact_dir/$archive_name" "$install_scratch/archive.tar.gz"
   cp "$artifact_dir/$archive_name.sha256" "$install_scratch/checksum"
 else
-  release_url="https://github.com/orangeshyguy21/proofstorm/releases/download/v$install_version"
+  release_url="https://github.com/osygy/proofstorm/releases/download/v$install_version"
   printf 'Downloading Proofstorm %s…\n' "$install_version" >&2
   download() {
     download_status=0

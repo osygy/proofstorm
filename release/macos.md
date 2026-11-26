@@ -1,7 +1,7 @@
 # macOS Apple Silicon release
 
 The shared release flow builds native Apple Silicon archives alongside Linux.
-Use the [published downloads](https://github.com/orangeshyguy21/proofstorm/releases)
+Use the [published downloads](https://github.com/osygy/proofstorm/releases)
 and their `release.json` for the selected version's platform inventory. Build,
 public-install, runtime and desktop acceptance are separate evidence.
 

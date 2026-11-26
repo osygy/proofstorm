@@ -7,35 +7,40 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, fs, os::unix::fs::symlink};
 
-fn asset(version: &str, name: &str, bytes: &[u8]) -> schema::Asset {
+fn asset(repository: &str, version: &str, name: &str, bytes: &[u8]) -> schema::Asset {
     schema::Asset {
         name: name.into(),
-        url: format!(
-            "https://github.com/{}/releases/download/v{version}/{name}",
-            schema::REPOSITORY
-        ),
+        url: format!("https://github.com/{repository}/releases/download/v{version}/{name}"),
         bytes: bytes.len() as u64,
         sha256: format!("{:x}", Sha256::digest(bytes)),
     }
 }
 fn release(version: &str, script: &[u8]) -> schema::Release {
+    release_from(schema::REPOSITORIES[0], version, script)
+}
+fn release_from(repository: &str, version: &str, script: &[u8]) -> schema::Release {
     let archive = format!(
         "proofstorm-{version}-{}.tar.gz",
         schema::platform().unwrap()
     );
     schema::Release {
         schema_version: 1,
-        repository: schema::REPOSITORY.into(),
+        repository: repository.into(),
         release_id: 42,
         version: version.into(),
         tag: format!("v{version}"),
         channel: "alpha".into(),
         published_at: "2026-09-14T00:00:00Z".into(),
-        installer: asset(version, "install.sh", script),
+        installer: asset(repository, version, "install.sh", script),
         platforms: vec![schema::Platform {
             id: schema::platform().unwrap().into(),
-            archive: asset(version, &archive, b"archive fixture"),
-            checksum: asset(version, &format!("{archive}.sha256"), b"checksum fixture"),
+            archive: asset(repository, version, &archive, b"archive fixture"),
+            checksum: asset(
+                repository,
+                version,
+                &format!("{archive}.sha256"),
+                b"checksum fixture",
+            ),
         }],
     }
 }
@@ -130,6 +135,26 @@ fn point(installation: &Managed, id: &str) {
         installation.root.join("current"),
     )
     .unwrap();
+}
+
+#[test]
+fn feeds_naming_either_owner_are_trusted_but_never_a_mix() {
+    let platform = schema::platform().unwrap();
+    // The old name with old-owner URLs is what the site publishes today.
+    for repository in ["osygy/proofstorm", "orangeshyguy21/proofstorm"] {
+        let feed = release_from(repository, "0.1.0-alpha.17", b"installer");
+        assert!(feed.selected(platform, "alpha").is_ok(), "{repository}");
+    }
+    // A feed whose name and asset URLs disagree is refused, in either direction.
+    let mut mixed = release_from("orangeshyguy21/proofstorm", "0.1.0-alpha.17", b"installer");
+    mixed.repository = "osygy/proofstorm".into();
+    assert!(mixed.selected(platform, "alpha").is_err());
+    let mut mixed = release_from("osygy/proofstorm", "0.1.0-alpha.17", b"installer");
+    mixed.platforms[0].archive.url = mixed.platforms[0]
+        .archive
+        .url
+        .replace("osygy/", "orangeshyguy21/");
+    assert!(mixed.selected(platform, "alpha").is_err());
 }
 
 #[test]

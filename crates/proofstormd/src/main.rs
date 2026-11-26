@@ -1547,9 +1547,34 @@ async fn expire_finished_action(
     }
 }
 
-/// Whether an action that never started is past its start deadline. Only the
-/// one-off reads and commands a caller waits on qualify. Component controls,
-/// network faults and private transfers keep their own lifecycles.
+/// Whether this is a one-off read or command a caller waits on, not yet started.
+/// Only these have a start deadline. Component controls, network faults and
+/// private transfers keep their own lifecycles.
+fn awaits_start(action: &ProofstormCellAction) -> bool {
+    matches!(
+        action.spec.action,
+        CellAction::ComponentExecLive(_)
+            | CellAction::ComponentLogs(_)
+            | CellAction::ComponentForensics(_)
+            | CellAction::ReachabilityOracle(_)
+            | CellAction::AuthenticationConformance(_)
+            | CellAction::AuthenticationProtectedSpend(_)
+            | CellAction::AuthenticationReplay(_)
+    ) && !action_execution_started(action.status.as_ref())
+}
+
+/// The longest backoff for a failing action. One that awaits its start retries
+/// every few seconds, so a cause that clears inside the start window (a node
+/// restarting, say) can't push the next attempt past the deadline.
+fn action_retry_limit(action: &ProofstormCellAction) -> Duration {
+    if awaits_start(action) {
+        retry::UNSTARTED_MAXIMUM_DELAY
+    } else {
+        retry::MAXIMUM_DELAY
+    }
+}
+
+/// Whether an action that [awaits its start](awaits_start) is past its start deadline.
 ///
 /// The clock starts at the later of host acceptance and the API server's
 /// creation time. An upload, or an idempotent retry of an old request, can
@@ -1560,24 +1585,12 @@ fn start_deadline_passed(
     now_unix: i64,
     deadline_seconds: i64,
 ) -> bool {
-    let one_off = matches!(
-        action.spec.action,
-        CellAction::ComponentExecLive(_)
-            | CellAction::ComponentLogs(_)
-            | CellAction::ComponentForensics(_)
-            | CellAction::ReachabilityOracle(_)
-            | CellAction::AuthenticationConformance(_)
-            | CellAction::AuthenticationProtectedSpend(_)
-            | CellAction::AuthenticationReplay(_)
-    );
     let created = action
         .metadata
         .creation_timestamp
         .as_ref()
         .map_or(i64::MIN, |time| time.0.as_second());
-    one_off
-        && !action_execution_started(action.status.as_ref())
-        && now_unix > action.spec.accepted_at_unix.max(created) + deadline_seconds
+    awaits_start(action) && now_unix > action.spec.accepted_at_unix.max(created) + deadline_seconds
 }
 
 /// Fail an action whose start deadline passed, unless it may in fact have
@@ -2851,6 +2864,7 @@ fn error_policy(cell: Arc<ProofstormCell>, error: &Error, context: Arc<Context>)
         error,
         &context.retries,
         &cell.spec.instance_key,
+        retry::MAXIMUM_DELAY,
     );
     eprintln!("retryable controller error ({action:?}): {error}");
     action
@@ -2870,6 +2884,7 @@ fn action_error_policy(
         error,
         &context.retries,
         &action.spec.operation_id,
+        action_retry_limit(action.as_ref()),
     );
     eprintln!("retryable action controller error ({next:?}): {error}");
     next
@@ -2889,14 +2904,22 @@ fn candidate_error_policy(
         error,
         &context.retries,
         &build.spec.candidate_id,
+        retry::MAXIMUM_DELAY,
     );
     eprintln!("retryable candidate build controller error ({next:?}): {error}");
     next
 }
 
 /// Cleanup waits are expected progress and keep their short jittered requeue.
-/// Every other failure backs off exponentially per object until it succeeds.
-fn retry_action<K>(object: &K, error: &Error, retries: &retry::Backoff, identity: &str) -> Action
+/// Every other failure backs off exponentially per object, up to `maximum`,
+/// until it succeeds.
+fn retry_action<K>(
+    object: &K,
+    error: &Error,
+    retries: &retry::Backoff,
+    identity: &str,
+    maximum: Duration,
+) -> Action
 where
     K: kube::Resource<DynamicType = ()>,
 {
@@ -2907,7 +2930,7 @@ where
         return jittered_requeue(identity, 5, 4);
     }
     let (key, fingerprint) = retry::identity(object);
-    Action::requeue(retries.failed(&key, &fingerprint, std::time::Instant::now()))
+    Action::requeue(retries.failed(&key, &fingerprint, std::time::Instant::now(), maximum))
 }
 
 /// Skip work while an unchanged object is still backing off, whatever
@@ -3649,7 +3672,13 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(
-            retry_action(&cell.resource, &error, &retries, "cell"),
+            retry_action(
+                &cell.resource,
+                &error,
+                &retries,
+                "cell",
+                retry::MAXIMUM_DELAY
+            ),
             Action::requeue(Duration::from_secs(1))
         );
         // An immediate prober trigger or watch event does no work.
@@ -3678,6 +3707,7 @@ mod tests {
             &Error::CleanupPending("namespace".into()),
             &retries,
             "cell",
+            retry::MAXIMUM_DELAY,
         );
         assert_eq!(pending, jittered_requeue("cell", 5, 4));
     }

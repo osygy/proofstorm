@@ -107,6 +107,37 @@ fn only_never_started_one_off_actions_expire_before_starting() {
     ));
 }
 
+#[test]
+fn an_unstarted_command_retries_within_seconds_until_its_deadline() {
+    let exec = exec_action(1_000);
+    assert_eq!(action_retry_limit(&exec), retry::UNSTARTED_MAXIMUM_DELAY);
+    // PS-47: with the full backoff, six failed starts already wait 63 s in total and
+    // the seventh waits 60 s, so an exec whose node recovered at ~70 s still expired.
+    let retries = retry::Backoff::default();
+    let error = Error::SecretContract("exec transport failed".into());
+    for wait in [1, 2, 4, 5, 5, 5, 5, 5] {
+        assert_eq!(
+            retry_action(&exec, &error, &retries, "op", action_retry_limit(&exec)),
+            Action::requeue(Duration::from_secs(wait))
+        );
+    }
+
+    // Started work, and actions without a start deadline, keep the full backoff.
+    let mut started = exec.clone();
+    started.status = Some(ProofstormCellActionStatus {
+        phase: ActionPhase::Running,
+        started_at_unix: Some(1_005),
+        ..ProofstormCellActionStatus::default()
+    });
+    assert_eq!(action_retry_limit(&started), retry::MAXIMUM_DELAY);
+    let mut partition = exec;
+    partition.spec.action = CellAction::NetworkPartition(NetworkPartitionAction {
+        from_component: "a".into(),
+        to_component: "b".into(),
+    });
+    assert_eq!(action_retry_limit(&partition), retry::MAXIMUM_DELAY);
+}
+
 /// What the fake API server holds: the action as stored (with its own
 /// resource version), whether its Job exists, and every request it saw.
 struct Server {

@@ -18,6 +18,10 @@ use proofstorm_kube::{ACTION_CANCEL_ANNOTATION, CANDIDATE_CANCEL_ANNOTATION};
 
 pub(crate) const INITIAL_DELAY: Duration = Duration::from_secs(1);
 pub(crate) const MAXIMUM_DELAY: Duration = Duration::from_secs(60);
+/// Longest wait between attempts at a one-off command that hasn't started. Its start
+/// deadline already bounds the retries, and a full minute's wait could carry the
+/// next attempt past that deadline after the cause had cleared (PS-47).
+pub(crate) const UNSTARTED_MAXIMUM_DELAY: Duration = Duration::from_secs(5);
 
 /// Delay after `failures` consecutive failures (the first failure is 1).
 pub(crate) fn delay(failures: u32) -> Duration {
@@ -50,14 +54,20 @@ impl Backoff {
         (!left.is_zero()).then_some(left)
     }
 
-    /// Record a failure and return the delay before the next attempt.
-    pub(crate) fn failed(&self, key: &str, fingerprint: &str, now: Instant) -> Duration {
+    /// Record a failure and return the delay before the next attempt, at most `maximum`.
+    pub(crate) fn failed(
+        &self,
+        key: &str,
+        fingerprint: &str,
+        now: Instant,
+        maximum: Duration,
+    ) -> Duration {
         let mut entries = self.entries.lock().expect("retry state lock");
         let failures = match entries.get(key) {
             Some(entry) if entry.fingerprint == fingerprint => entry.failures.saturating_add(1),
             _ => 1,
         };
-        let wait = delay(failures);
+        let wait = delay(failures).min(maximum);
         entries.insert(
             key.to_owned(),
             Entry {
@@ -114,12 +124,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unstarted_command_waits_at_most_five_seconds_between_attempts() {
+        let backoff = Backoff::default();
+        let start = Instant::now();
+        let waits = (0..8)
+            .map(|_| backoff.failed("op", "g1", start, UNSTARTED_MAXIMUM_DELAY))
+            .collect::<Vec<_>>();
+        assert_eq!(waits, [1, 2, 4, 5, 5, 5, 5, 5].map(Duration::from_secs));
+        // The held time follows the capped wait, not the uncapped schedule.
+        assert_eq!(
+            backoff.remaining("op", "g1", start),
+            Some(UNSTARTED_MAXIMUM_DELAY)
+        );
+    }
+
+    #[test]
     fn failures_hold_triggers_until_due_and_reset_on_success_or_spec_change() {
         let backoff = Backoff::default();
         let start = Instant::now();
         assert_eq!(backoff.remaining("cell", "g1", start), None);
 
-        assert_eq!(backoff.failed("cell", "g1", start), Duration::from_secs(1));
+        assert_eq!(
+            backoff.failed("cell", "g1", start, MAXIMUM_DELAY),
+            Duration::from_secs(1)
+        );
         // An immediate re-trigger (prober or watch event) is held back.
         assert_eq!(
             backoff.remaining("cell", "g1", start),
@@ -127,19 +155,31 @@ mod tests {
         );
         let later = start + Duration::from_secs(1);
         assert_eq!(backoff.remaining("cell", "g1", later), None);
-        assert_eq!(backoff.failed("cell", "g1", later), Duration::from_secs(2));
-        assert_eq!(backoff.failed("cell", "g1", later), Duration::from_secs(4));
+        assert_eq!(
+            backoff.failed("cell", "g1", later, MAXIMUM_DELAY),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            backoff.failed("cell", "g1", later, MAXIMUM_DELAY),
+            Duration::from_secs(4)
+        );
 
         // Other objects are independent.
         assert_eq!(backoff.remaining("other", "g1", later), None);
 
         // An edited spec is reconciled at once and restarts the schedule.
         assert_eq!(backoff.remaining("cell", "g2", later), None);
-        assert_eq!(backoff.failed("cell", "g2", later), Duration::from_secs(1));
+        assert_eq!(
+            backoff.failed("cell", "g2", later, MAXIMUM_DELAY),
+            Duration::from_secs(1)
+        );
 
         backoff.succeeded("cell");
         assert_eq!(backoff.remaining("cell", "g2", later), None);
-        assert_eq!(backoff.failed("cell", "g2", later), Duration::from_secs(1));
+        assert_eq!(
+            backoff.failed("cell", "g2", later, MAXIMUM_DELAY),
+            Duration::from_secs(1)
+        );
     }
 
     #[test]
@@ -152,8 +192,8 @@ mod tests {
         let backoff = Backoff::default();
         let start = Instant::now();
         let (key, before) = identity(&object);
-        backoff.failed(&key, &before, start);
-        backoff.failed(&key, &before, start);
+        backoff.failed(&key, &before, start, MAXIMUM_DELAY);
+        backoff.failed(&key, &before, start, MAXIMUM_DELAY);
         assert!(backoff.remaining(&key, &before, start).is_some());
 
         for annotation in [ACTION_CANCEL_ANNOTATION, CANDIDATE_CANCEL_ANNOTATION] {

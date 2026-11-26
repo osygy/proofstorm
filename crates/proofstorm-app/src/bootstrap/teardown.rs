@@ -397,6 +397,16 @@ fn remove(
     Ok(())
 }
 
+/// Docker time limit for a retirement call. Removing a multi-GB node volume right
+/// after its containers were removed has taken longer than 30 s; reads stay short.
+fn removal_seconds(args: &[&str]) -> u64 {
+    if matches!(args, ["rm", ..] | ["network" | "volume", "rm", ..]) {
+        600
+    } else {
+        30
+    }
+}
+
 /// Permanently retire an explicitly identified installation's Docker runtime.
 /// State and receipts remain for diagnostics; this home cannot be set up again.
 /// Missing receipts fail closed. Retrying a partially completed delete is safe.
@@ -449,7 +459,7 @@ pub(crate) fn retire_locked(installation: &Installation, progress: &dyn Fn(&str)
     remove(
         &expected,
         installation,
-        &|args| docker(&installation.home, args, 30),
+        &|args| docker(&installation.home, args, removal_seconds(args)),
         progress,
     )?;
     process::save(

@@ -346,3 +346,22 @@ fn deletion_uses_recorded_ids_and_retries_after_partial_failure() {
         "already absent resources must not be deleted again"
     );
 }
+
+#[test]
+fn only_resource_removal_gets_the_long_docker_limit() {
+    for slow in [
+        &["rm", "--force", "id"][..],
+        &["network", "rm", "id"],
+        &["volume", "rm", "k3d-node-volume"],
+    ] {
+        assert_eq!(removal_seconds(slow), 600, "{slow:?}");
+    }
+    for quick in [
+        &["volume", "ls", "--format", "{{.Name}}"][..],
+        &["network", "ls"],
+        &["inspect", "id"],
+        &["info", "--format", "{{.ID}}"],
+    ] {
+        assert_eq!(removal_seconds(quick), 30, "{quick:?}");
+    }
+}

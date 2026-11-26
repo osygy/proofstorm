@@ -210,7 +210,12 @@ async fn main() -> Result<()> {
             | Command::GuiServe { .. }
     ) && let Some(home) = &args.home
     {
-        proofstorm_app::artifacts::check_checkout(home)?;
+        // setup --recreate is the documented way to resume an unfinished release reset.
+        if matches!(command, Command::Setup { recreate: true, .. }) {
+            proofstorm_app::artifacts::verify_checkout(home)?;
+        } else {
+            proofstorm_app::artifacts::check_checkout(home)?;
+        }
     }
     if matches!(
         command,

@@ -42,7 +42,7 @@ impl Default for WhisperLimits {
     fn default() -> Self {
         Self {
             count: 1_000_000,
-            bytes: 1024 * 1024 * 1024,
+            bytes: 256 * 1024 * 1024,
         }
     }
 }

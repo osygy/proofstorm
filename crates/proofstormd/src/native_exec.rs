@@ -439,10 +439,10 @@ pub async fn reconcile(
                             &pods,
                             reference,
                             cell,
-                            &action.spec.principal_id,
-                            &action.spec.operation_id,
+                            action,
                             request,
                             &receipt,
+                            &context.limits,
                         )
                         .await
                         {
@@ -612,7 +612,12 @@ pub async fn reconcile(
         .ok_or(Error::ControllerInvariant("container missing"))?
         .name
         .clone();
-    let inputs = match super::whispers::prepare(&action.spec.principal_id, cell, &command) {
+    let inputs = match super::whispers::prepare(
+        &action.spec.principal_id,
+        cell,
+        &command,
+        &context.limits,
+    ) {
         Ok(inputs) => inputs,
         Err(refusal) => {
             return patch_action_failure(action, context, refusal.code, &refusal.message).await;
@@ -708,7 +713,7 @@ pub async fn reconcile(
     let mut input = serde_json::to_vec(&command)
         .map_err(|_| Error::LiveExec("invalid native request".into()))?;
     if let Some(inputs) = &inputs {
-        super::whispers::used(&action.spec.principal_id, cell, inputs);
+        super::whispers::used(&action.spec.principal_id, cell, inputs, &context.limits);
         input.push(b'\n');
         input.extend_from_slice(&inputs.bytes);
     }

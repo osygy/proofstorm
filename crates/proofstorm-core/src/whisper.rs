@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Default cap on whispers per cell; the chart's `controller.whisperCount`.
 pub const DEFAULT_CELL_WHISPERS: u64 = 1_000_000;
 /// Default cap on whisper bytes per cell; the chart's `controller.whisperBytes`.
-pub const DEFAULT_CELL_WHISPER_BYTES: u64 = 1024 * 1024 * 1024;
+/// A quarter of the controller volume all cells share, so one cell can't fill it.
+pub const DEFAULT_CELL_WHISPER_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest single whisper.
 pub const MAX_WHISPER_BYTES: usize = 1024 * 1024;
 /// Linux refuses one argument of 128 KiB or more (`MAX_ARG_STRLEN`, NUL included).

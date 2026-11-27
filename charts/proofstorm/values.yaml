@@ -35,6 +35,6 @@ controller:
   # Log each reconcile that takes at least this long; 0 logs every reconcile.
   reconcileLogMs: 5000
   # Caps on whispers (named private values agents pass between commands), per
-  # cell. Large enough for big swarms; lower them to bound controller storage.
+  # cell. All cells share the 1Gi private volume; the byte cap is a quarter.
   whisperCount: 1000000
-  whisperBytes: 1073741824
+  whisperBytes: 268435456

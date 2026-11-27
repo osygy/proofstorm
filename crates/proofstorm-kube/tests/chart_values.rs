@@ -61,14 +61,8 @@ fn chart_defaults_match_the_runtime_settings_defaults() {
             u64::from(limits.start_deadline_seconds),
         ),
         ("reconcileLogMs", u64::from(limits.reconcile_log_ms)),
-        (
-            "whisperCount",
-            proofstorm_core::whisper::DEFAULT_CELL_WHISPERS,
-        ),
-        (
-            "whisperBytes",
-            proofstorm_core::whisper::DEFAULT_CELL_WHISPER_BYTES,
-        ),
+        ("whisperCount", limits.whisper_count),
+        ("whisperBytes", limits.whisper_bytes),
     ] {
         assert_eq!(controller[key].as_u64(), Some(expected), "{key}");
     }
@@ -77,7 +71,12 @@ fn chart_defaults_match_the_runtime_settings_defaults() {
     for (name, _) in limits.env() {
         assert!(template.contains(name), "{name}");
     }
-    for name in ["PROOFSTORM_WHISPER_COUNT", "PROOFSTORM_WHISPER_BYTES"] {
-        assert!(template.contains(name), "{name}");
+    // Helm reads values.yaml numbers as floats and renders 1000000 as "1e+06",
+    // which the controller refuses at startup. Large values go through int64.
+    for key in ["whisperCount", "whisperBytes"] {
+        assert!(
+            template.contains(&format!(".Values.controller.{key} | int64 | quote")),
+            "{key} must render as an integer"
+        );
     }
 }

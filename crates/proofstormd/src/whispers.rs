@@ -4,6 +4,7 @@
 //! the vault. Actions and receipts only ever carry shapes.
 use super::{Api, Error, Pod, ProofstormCell};
 use proofstorm_core::{
+    ControllerLimits,
     native::NativeCommand,
     whisper::{self, MAX_ARGUMENT_BYTES, Placement, WhisperInput, WhisperShape},
 };
@@ -29,26 +30,16 @@ fn refuse(code: &'static str, message: impl Into<String>) -> Refusal {
     }
 }
 
-fn limits() -> WhisperLimits {
-    let defaults = WhisperLimits::default();
-    let read = |key: &str, default: u64| {
-        std::env::var(key)
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(default)
-    };
-    WhisperLimits {
-        count: read("PROOFSTORM_WHISPER_COUNT", defaults.count),
-        bytes: read("PROOFSTORM_WHISPER_BYTES", defaults.bytes),
-    }
-}
-
-pub(super) fn open(cell: &ProofstormCell) -> Result<Whispers, Error> {
+/// The cell's whisper store, capped by `storm config`'s `controller.whisper_*`.
+pub(super) fn open(cell: &ProofstormCell, limits: &ControllerLimits) -> Result<Whispers, Error> {
     Whispers::open(
         &super::private_store::path(cell)?,
         &cell.spec.workspace_id,
         &cell.spec.instance_key,
-        limits(),
+        WhisperLimits {
+            count: limits.whisper_count,
+            bytes: limits.whisper_bytes,
+        },
     )
     .map_err(|_| Error::LiveExec("whisper storage unavailable".into()))
 }
@@ -75,6 +66,7 @@ pub(super) fn prepare(
     principal: &str,
     cell: &ProofstormCell,
     command: &NativeCommand,
+    limits: &ControllerLimits,
 ) -> Result<Option<Inputs>, Refusal> {
     let names = command.whisper_names();
     let shared: Vec<_> = command
@@ -92,7 +84,7 @@ pub(super) fn prepare(
             "whisper storage is unavailable; the command was not started",
         )
     };
-    let store = open(cell).map_err(|_| unavailable())?;
+    let store = open(cell, limits).map_err(|_| unavailable())?;
     for name in shared {
         if store.taken(principal, name).map_err(|_| unavailable())? {
             return Err(refuse(
@@ -181,8 +173,13 @@ fn check_fit(command: &NativeCommand, values: &BTreeMap<String, Vec<u8>>) -> Res
 }
 
 /// Count one use of each whisper, once the start is committed.
-pub(super) fn used(principal: &str, cell: &ProofstormCell, inputs: &Inputs) {
-    if let Ok(mut store) = open(cell) {
+pub(super) fn used(
+    principal: &str,
+    cell: &ProofstormCell,
+    inputs: &Inputs,
+    limits: &ControllerLimits,
+) {
+    if let Ok(mut store) = open(cell, limits) {
         let _ = store.used(principal, &inputs.names);
     }
 }
@@ -194,10 +191,10 @@ pub(super) async fn collect(
     pods: &Api<Pod>,
     reference: &NativeExecutionRef,
     cell: &ProofstormCell,
-    principal: &str,
-    operation: &str,
+    action: &super::ProofstormCellAction,
     request: &ComponentExecLiveAction,
     receipt: &Value,
+    limits: &ControllerLimits,
 ) -> Result<Value, Error> {
     let section = &receipt["whispers"];
     let saved: BTreeMap<String, WhisperShape> =
@@ -219,7 +216,7 @@ pub(super) async fn collect(
         if bytes.len() != total {
             return Err(integrity());
         }
-        let mut store = open(cell)?;
+        let mut store = open(cell, limits)?;
         let mut from = 0;
         for (name, shape) in saved {
             let value = &bytes[from..from + shape.bytes as usize];
@@ -229,11 +226,11 @@ pub(super) async fn collect(
                 return Err(integrity());
             }
             match store.save(
-                principal,
+                &action.spec.principal_id,
                 &name,
                 save.share,
                 whisper::kind(value),
-                operation,
+                &action.spec.operation_id,
                 value,
             ) {
                 Ok(_) => {
@@ -243,7 +240,15 @@ pub(super) async fn collect(
                     missed.insert(name, json!({"code":"whisper_name_taken"}));
                 }
                 Err(WhisperError::Capacity(limit)) => {
-                    missed.insert(name, json!({"code":"whisper_limit_reached","limit":limit}));
+                    let setting = if limit == "whisper count" {
+                        "controller.whisper_count"
+                    } else {
+                        "controller.whisper_bytes"
+                    };
+                    missed.insert(
+                        name,
+                        json!({"code":"whisper_limit_reached","limit":limit,"setting":setting}),
+                    );
                 }
                 Err(_) => return Err(Error::LiveExec("whisper storage unavailable".into())),
             }
@@ -280,7 +285,7 @@ pub(super) async fn reconcile(
         )
         .await;
     };
-    match answer(&cell, &action.spec.principal_id, request) {
+    match answer(&cell, &action.spec.principal_id, request, &context.limits) {
         Ok(answered) => {
             super::patch_action_status(
                 action,
@@ -306,6 +311,7 @@ fn answer(
     cell: &ProofstormCell,
     principal: &str,
     request: &proofstorm_kube::WhisperAction,
+    limits: &ControllerLimits,
 ) -> Result<Value, Refusal> {
     use proofstorm_kube::WhisperMethod;
     let unavailable = || {
@@ -314,7 +320,7 @@ fn answer(
             "whisper storage is unavailable",
         )
     };
-    let mut store = open(cell).map_err(|_| unavailable())?;
+    let mut store = open(cell, limits).map_err(|_| unavailable())?;
     let named = || {
         request
             .whisper_name
@@ -442,10 +448,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vault_defaults_are_the_chart_defaults() {
-        let defaults = WhisperLimits::default();
-        assert_eq!(defaults.count, whisper::DEFAULT_CELL_WHISPERS);
-        assert_eq!(defaults.bytes, whisper::DEFAULT_CELL_WHISPER_BYTES);
+    fn vault_defaults_are_the_controller_defaults() {
+        let vault = WhisperLimits::default();
+        let controller = ControllerLimits::default();
+        assert_eq!(vault.count, controller.whisper_count);
+        assert_eq!(vault.bytes, controller.whisper_bytes);
     }
 
     fn command(argv: &[&str], script: &str) -> NativeCommand {

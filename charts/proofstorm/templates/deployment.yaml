@@ -52,9 +52,9 @@ spec:
             - name: PROOFSTORM_RECONCILE_LOG_MS
               value: {{ .Values.controller.reconcileLogMs | quote }}
             - name: PROOFSTORM_WHISPER_COUNT
-              value: {{ .Values.controller.whisperCount | quote }}
+              value: {{ .Values.controller.whisperCount | int64 | quote }}
             - name: PROOFSTORM_WHISPER_BYTES
-              value: {{ .Values.controller.whisperBytes | quote }}
+              value: {{ .Values.controller.whisperBytes | int64 | quote }}
           volumeMounts:
             - name: private-custody
               mountPath: /var/lib/proofstorm

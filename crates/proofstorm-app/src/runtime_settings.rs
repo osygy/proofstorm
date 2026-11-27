@@ -210,6 +210,8 @@ pub fn helm_args(settings: &RuntimeSettings) -> Vec<String> {
             limits.start_deadline_seconds.to_string(),
         ),
         ("reconcileLogMs", limits.reconcile_log_ms.to_string()),
+        ("whisperCount", limits.whisper_count.to_string()),
+        ("whisperBytes", limits.whisper_bytes.to_string()),
     ] {
         args.push("--set".to_owned());
         args.push(format!("controller.{name}={value}"));
@@ -290,7 +292,7 @@ mod tests {
     #[test]
     fn helm_args_override_only_what_is_set_and_null_removes_a_limit() {
         let settings: RuntimeSettings = toml_edit::de::from_str(
-            "[controller]\nmemory = { limit = \"none\" }\ncpu = { request = \"1\" }\nnative_starts = 8\n",
+            "[controller]\nmemory = { limit = \"none\" }\ncpu = { request = \"1\" }\nnative_starts = 8\nwhisper_bytes = 67108864\n",
         )
         .unwrap();
         let args = helm_args(&settings);
@@ -305,6 +307,14 @@ mod tests {
         assert!(
             args.windows(2)
                 .any(|w| w == ["--set", "controller.nativeStarts=8"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--set", "controller.whisperBytes=67108864"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--set", "controller.whisperCount=1000000"])
         );
         assert!(
             args.windows(2)

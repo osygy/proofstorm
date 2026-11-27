@@ -1,6 +1,6 @@
 {
   "api_version": "proofstorm/configuration-coverage/v1alpha1",
-  "catalog_digest": "sha256:92311fdd9d742b2f60985eeea23d1893de34dd02d3701bf60131ff9e38fcbf12",
+  "catalog_digest": "sha256:7cc05c882bc0d556a6652a6b4214fdf47244a40e92ca66cd0a84f4c704a32846",
   "entries": [
     {
       "implementation": "bark-server",
@@ -393,7 +393,7 @@
       "release_channel": "stable",
       "support_lifecycle": "deprecated",
       "config_version": "cdk-mintd/0.18/v1",
-      "config_schema_digest": "sha256:7c820ddaf93ce73c904d557ba8eb959198de7bb156748725e0285ca87ac60fc0",
+      "config_schema_digest": "sha256:5fa0f8fc015de8fc8bdc00c42e4f88df872505ac325288b73740445ec6211e39",
       "image": "proofstorm-registry.localhost:5000/cdk-mint@sha256:25e54ceb3999a4f99b88b838e1d66a69b0a91043823e50025d7544b968b77e10",
       "fields": {
         "allow_mint_quote_payment_override": {
@@ -830,7 +830,7 @@
       "release_channel": "stable",
       "support_lifecycle": "preferred",
       "config_version": "cdk-mintd/0.18/v1",
-      "config_schema_digest": "sha256:7c820ddaf93ce73c904d557ba8eb959198de7bb156748725e0285ca87ac60fc0",
+      "config_schema_digest": "sha256:5fa0f8fc015de8fc8bdc00c42e4f88df872505ac325288b73740445ec6211e39",
       "image": "proofstorm-registry.localhost:5000/cdk-mint@sha256:ad3a895cd2faeb41d8251f874dde164c1a75afc6a4adda1517aae3f520a69bd9",
       "fields": {
         "allow_mint_quote_payment_override": {

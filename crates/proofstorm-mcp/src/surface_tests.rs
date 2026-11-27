@@ -112,6 +112,54 @@ fn offline_preview_preparation_resumes_existing_publication_receipts() {
     ));
 }
 
+#[test]
+fn new_cell_plans_refuse_retired_versions_as_up_does() {
+    // PS-49: cell_plan previewed a retired release as valid; cell_up then refused it.
+    let store = tests::seeded_store();
+    proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
+    let mcp = ProofstormMcp::new(store.clone(), "alpha", "designer").unwrap();
+    let catalog = store.effective_catalog("alpha", "designer").unwrap();
+    // A lone chain, so the retired release is the only reason to refuse it.
+    let mut cell = spec();
+    cell["links"] = json!([]);
+    cell["components"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|component| component["implementation"] == "bitcoin-core");
+    let retired = catalog
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.id == "bitcoin-core"
+                && entry.support_lifecycle == proofstorm_core::SupportLifecycle::Deprecated
+                && entry.config_version == cell["components"][0]["config_version"]
+        })
+        .expect("a retired Bitcoin Core release");
+    cell["components"][0]["version"] = json!(retired.version);
+    let id = format!(
+        "preview-{}",
+        &digest_json(&("alpha", "designer", "retired"))[7..39]
+    );
+    for applying in [false, true] {
+        let error = mcp
+            .prepare_submission(
+                request(json!({"name":"retired-cell", "request_id":"retired", "cell":cell})),
+                applying,
+            )
+            .unwrap_err();
+        assert!(
+            error.message.contains("catalog_version_retired")
+                && error.message.contains("supported versions are ")
+                && !error.message.contains("Some("),
+            "{} {:?}",
+            error.message,
+            error.data
+        );
+    }
+    assert_eq!(store.cell_preview("alpha", "designer", &id).unwrap(), None);
+    assert!(store.read_draft("alpha", "designer", &id).is_err());
+}
+
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,

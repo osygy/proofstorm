@@ -23,6 +23,13 @@ pub fn prepare_plan(
     cell: &CellSpec,
     target: Option<CellUpdateTarget>,
 ) -> Result<PreparedPlan, Error> {
+    // A new cell must pass the same support policy `up` enforces, before anything
+    // is saved; a plan that `up` would then refuse is no plan (PS-49).
+    if target.is_none() {
+        let catalog = store.effective_catalog(workspace, principal)?;
+        proofstorm_core::validate_new_cell_versions(cell, &catalog)
+            .map_err(|e| Error::problem("cell_invalid", e))?;
+    }
     store.create_draft(
         workspace,
         principal,

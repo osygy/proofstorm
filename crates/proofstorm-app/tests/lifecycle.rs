@@ -1071,6 +1071,47 @@ async fn accepted_edits_resume_from_the_journal_after_the_control_client_restart
 }
 
 #[tokio::test]
+async fn a_ready_edit_admits_commands_without_a_cell_wait() {
+    // Agent sessions run no recovery loop; an edit the runtime already reports
+    // ready must not keep refusing commands until someone calls cell_wait.
+    let store = Store::memory().unwrap();
+    seed(&store);
+    let cluster = Arc::new(Mutex::new(Cluster::default()));
+    let cells = service(store.clone(), cluster.clone());
+    cells.up("edit-exec", &spec()).await.unwrap();
+    environment_tests::ready(&cluster);
+    let mut edited = spec();
+    edited.components[0].resources =
+        Some(serde_json::from_value(json!({"memory":{"limit":"1Gi"}})).unwrap());
+    cells.up("edit-exec", &edited).await.unwrap();
+    let refused = cells
+        .exec("edit-exec", "chain", command(), "during-edit")
+        .await
+        .unwrap_err();
+    let details = refused.details.unwrap();
+    assert_eq!(details["code"], "component_updating");
+    assert_eq!(details["next_tool"], "cell_wait");
+    assert!(refused.message.contains("cell_wait"), "{}", refused.message);
+    environment_tests::ready(&cluster);
+    for (path, object) in &mut cluster.lock().unwrap().objects {
+        if path.contains("/proofstormcells/") {
+            object["status"]["observedDesiredGeneration"] = json!(2);
+        }
+    }
+    let admitted = cells
+        .exec("edit-exec", "chain", command(), "after-edit")
+        .await
+        .unwrap();
+    assert_eq!(admitted.phase, OperationPhase::Running);
+    assert!(
+        store
+            .pending_updates("local", "developer")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn external_deletion_reclaims_name_and_purges_agent_history() {
     let store = Store::memory().unwrap();
     seed(&store);

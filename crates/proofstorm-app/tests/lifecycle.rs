@@ -36,7 +36,6 @@ struct Cluster {
     deletion_race: Option<DeletionRace>,
     delete_failure: Option<u16>,
     after_cell_delete: Option<ClusterHook>,
-    after_private_access: Option<Box<dyn FnOnce() + Send>>,
 }
 
 type ClusterHook = Box<dyn FnOnce(&mut Cluster) + Send>;
@@ -106,8 +105,6 @@ fn client(cluster: Arc<Mutex<Cluster>>) -> kube::Client {
                         }
                         if value["metadata"].get("uid").is_none() { value["metadata"]["uid"]=json!(format!("uid-{}",value["metadata"]["name"].as_str().unwrap())); }
                         cluster.objects.insert(path,value.clone());
-                        if value["metadata"]["annotations"][proofstorm_core::private_io::PRIVATE_ACCESS_ANNOTATION].is_string()
-                            && let Some(hook) = cluster.after_private_access.take() { hook(); }
                         (200,value)
                     }
                 },
@@ -256,11 +253,11 @@ fn service(store: Store, cluster: Arc<Mutex<Cluster>>) -> Cells {
 }
 fn command() -> NativeCommand {
     NativeCommand {
-        private_io: None,
         script: String::new(),
         argv: vec!["bitcoin-cli".into(), "-help".into()],
         timeout_seconds: 10,
         output: NativeOutput::default(),
+        ..Default::default()
     }
 }
 

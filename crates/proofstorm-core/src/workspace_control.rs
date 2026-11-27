@@ -176,7 +176,7 @@ impl ControlScope {
     }
 
     /// # Errors
-    /// Rejects commands outside this grant, private custody bindings, or oversized requests.
+    /// Rejects commands outside this grant, resolved whisper values, or oversized requests.
     pub fn permits(&self, call: &ControlCall) -> Result<(), &'static str> {
         self.validate()?;
         validate_task_id(&call.call_id)?;
@@ -185,7 +185,8 @@ impl ControlScope {
                 command.validate()?;
                 if !self.components.contains(&call.component)
                     || command.timeout_seconds > self.max_timeout_seconds
-                    || command.private_io.is_some()
+                    // Only the controller resolves whispers into a command.
+                    || !command.whisper_inputs.is_empty()
                 {
                     return Err("call is outside the task's control scope");
                 }

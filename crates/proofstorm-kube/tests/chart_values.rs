@@ -61,12 +61,23 @@ fn chart_defaults_match_the_runtime_settings_defaults() {
             u64::from(limits.start_deadline_seconds),
         ),
         ("reconcileLogMs", u64::from(limits.reconcile_log_ms)),
+        (
+            "whisperCount",
+            proofstorm_core::whisper::DEFAULT_CELL_WHISPERS,
+        ),
+        (
+            "whisperBytes",
+            proofstorm_core::whisper::DEFAULT_CELL_WHISPER_BYTES,
+        ),
     ] {
         assert_eq!(controller[key].as_u64(), Some(expected), "{key}");
     }
     let template =
         fs::read_to_string(root.join("charts/proofstorm/templates/deployment.yaml")).unwrap();
     for (name, _) in limits.env() {
+        assert!(template.contains(name), "{name}");
+    }
+    for name in ["PROOFSTORM_WHISPER_COUNT", "PROOFSTORM_WHISPER_BYTES"] {
         assert!(template.contains(name), "{name}");
     }
 }

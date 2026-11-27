@@ -537,31 +537,20 @@ pub(super) fn workspace(context: &GateContext, variant: &str) -> String {
 }
 
 pub fn run(context: &GateContext) -> Result<()> {
-    run_scoped(context, false, false, false)
+    run_scoped(context, false, false)
 }
 
 pub fn run_projection(context: &GateContext) -> Result<()> {
-    run_scoped(context, true, false, false)
+    run_scoped(context, true, false)
 }
 
-pub fn run_transfer(context: &GateContext) -> Result<()> {
-    run_scoped(context, false, true, false)
+pub fn run_whispers(context: &GateContext) -> Result<()> {
+    run_scoped(context, false, true)
 }
 
-pub fn run_handoff(context: &GateContext) -> Result<()> {
-    run_scoped(context, false, true, true)
-}
-
-fn run_scoped(
-    context: &GateContext,
-    projection_only: bool,
-    transfer: bool,
-    handoff: bool,
-) -> Result<()> {
-    let variant = if handoff {
-        "private-handoff"
-    } else if transfer {
-        "private-transfer"
+fn run_scoped(context: &GateContext, projection_only: bool, transfer: bool) -> Result<()> {
+    let variant = if transfer {
+        "whispers"
     } else if projection_only {
         "cocod-projection"
     } else {
@@ -605,16 +594,12 @@ fn run_scoped(
         )?;
 
         if transfer {
-            super::private_transfer::exercise(
+            return super::whispers::exercise(
                 context,
                 &mut client,
                 &directory,
                 expect::string(&ready, "/instance_namespace")?,
-            )?;
-            if handoff {
-                super::private_handoff::exercise(context, &mut client, &directory)?;
-            }
-            return Ok(());
+            );
         }
         if projection_only {
             return projection_checkpoint(&mut client, &directory);

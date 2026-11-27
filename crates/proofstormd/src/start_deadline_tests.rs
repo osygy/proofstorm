@@ -14,7 +14,6 @@ fn exec_action(accepted_at_unix: i64) -> ProofstormCellAction {
     let mut action = ProofstormCellAction::new(
         "op-stale",
         ProofstormCellActionSpec {
-            access_scope: None,
             cell_name: "cell".into(),
             workspace_id: "workspace".into(),
             instance_id: "instance".into(),
@@ -28,12 +27,12 @@ fn exec_action(accepted_at_unix: i64) -> ProofstormCellAction {
             capability: proofstorm_core::Capability::ComponentExecLive,
             accepted_at_unix,
             action: CellAction::ComponentExecLive(ComponentExecLiveAction {
-                private_payload: None,
                 component: "cln-hub".into(),
                 script: String::new(),
                 argv: vec!["lightning-cli".into(), "pay".into(), "lnbcrt1".into()],
                 timeout_seconds: 30,
                 output: proofstorm_core::native::NativeOutput::default(),
+                ..Default::default()
             }),
         },
     );

@@ -63,11 +63,11 @@ impl TaskStart {
         validate_task_id(&self.task_id)?;
         validate_path(&self.source)?;
         crate::native::NativeCommand {
-            private_io: None,
             script: self.script.clone(),
             argv: self.argv.clone(),
             timeout_seconds: 300,
             output: crate::native::NativeOutput::default(),
+            ..Default::default()
         }
         .validate()?;
         if self.timeout_seconds == Some(0) {
@@ -311,11 +311,11 @@ mod tests {
         start.timeout_seconds = Some(0);
         assert!(start.validate().is_err());
         let native = crate::native::NativeCommand {
-            private_io: None,
             script: "sleep 301".into(),
             argv: vec![],
             timeout_seconds: 301,
             output: crate::native::NativeOutput::default(),
+            ..Default::default()
         };
         assert!(native.validate().is_err());
     }

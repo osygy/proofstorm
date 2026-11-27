@@ -104,7 +104,7 @@ impl Cells {
         &self,
         instance: &CellInstance,
         operation: CellOperation,
-        mut resource: ProofstormCellAction,
+        resource: ProofstormCellAction,
     ) -> Result<CellOperation, Error> {
         if operation.phase != OperationPhase::Pending {
             return Ok(operation);
@@ -114,20 +114,6 @@ impl Cells {
                 .operation_for_submission(&self.workspace, &self.principal, &operation.id)?;
         if current.phase != OperationPhase::Pending {
             return Ok(current);
-        }
-        resource.spec.access_scope = self.store.operation_access_scope(&current)?;
-        if let Some(grant) = &resource.spec.access_scope {
-            self.runtime.private_access(grant).await?;
-            // Publishing permission is asynchronous. Cancellation or revocation
-            // during that call must prevent the pending action from being sent.
-            let current = self.store.operation_for_submission(
-                &self.workspace,
-                &self.principal,
-                &operation.id,
-            )?;
-            if current.phase != OperationPhase::Pending {
-                return Ok(current);
-            }
         }
         self.runtime.apply_action(instance, &resource).await?;
         Ok(self.store.update_operation_phase(

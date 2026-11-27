@@ -32,7 +32,6 @@ mod tests;
 
 fn requested_start(action: &ProofstormCellAction) -> Option<TaskStart> {
     if action.annotations().contains_key(PARENT_ANNOTATION)
-        || action.spec.access_scope.is_some()
         || action.spec.capability != Capability::ComponentExecLive
     {
         return None;
@@ -258,7 +257,8 @@ fn child_action_at(
             argv: command.argv.clone(),
             timeout_seconds: command.timeout_seconds,
             output: command.output.clone(),
-            private_payload: None,
+            whisper: command.whisper.clone(),
+            stdin: command.stdin.clone(),
         })
     };
     let mut child = ProofstormCellAction::new(&spec.operation_id.clone(), spec);

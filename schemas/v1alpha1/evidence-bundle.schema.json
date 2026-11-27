@@ -1255,7 +1255,7 @@
         "reachability_oracle",
         "component_forensics",
         "component_exec_live",
-        "private_transfer",
+        "whisper",
         "component_logs",
         "authentication_conformance",
         "authentication_protected_spend",

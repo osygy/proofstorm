@@ -1,7 +1,7 @@
 use super::*;
 use proofstorm_app::cell::{
     ComponentExecRequest, ComponentLogsRequest, NetworkHealRequest, NetworkPartitionRequest,
-    NetworkProbeRequest, PrivateTransferRequest,
+    NetworkProbeRequest,
 };
 use proofstorm_core::{CellOperation, OperationKind};
 
@@ -50,7 +50,7 @@ async fn start(cells: &Cells, run: &str) -> String {
     instance
 }
 
-fn cases() -> [(OperationKind, Capability, &'static str, Value); 6] {
+fn cases() -> [(OperationKind, Capability, &'static str, Value); 5] {
     [
         (
             OperationKind::ComponentLogs,
@@ -81,12 +81,6 @@ fn cases() -> [(OperationKind, Capability, &'static str, Value); 6] {
             Capability::NetworkHeal,
             "heal",
             json!({"partition_operation_id":"partition"}),
-        ),
-        (
-            OperationKind::PrivateTransfer,
-            Capability::ComponentExecLive,
-            "transfer",
-            json!({"transfer":{"transferMethod":"prepare","component":"wallet-a","destinationComponent":"wallet-b","maximumBytes":65536}}),
         ),
     ]
 }
@@ -130,11 +124,6 @@ async fn submit(
             cells.network_probe(request!(NetworkProbeRequest)).await
         }
         OperationKind::NetworkHeal => cells.network_heal(request!(NetworkHealRequest)).await,
-        OperationKind::PrivateTransfer => {
-            cells
-                .private_transfer(request!(PrivateTransferRequest))
-                .await
-        }
         _ => panic!("unexpected fixture kind"),
     }
 }
@@ -194,7 +183,7 @@ async fn legacy_actions_resume_with_identical_requests_and_do_not_reapply_on_rep
         .filter(|v| v["kind"] == "ProofstormCellAction")
         .cloned()
         .collect::<Vec<_>>();
-    assert_eq!(actions.len(), 6);
+    assert_eq!(actions.len(), 5);
     let forensics = actions
         .iter()
         .find(|v| v["spec"]["operationId"] == "forensics")
@@ -244,11 +233,6 @@ async fn permissions_and_invalid_inputs_fail_before_admission_or_runtime_access(
             OperationKind::ReachabilityOracle,
             "bad-probe",
             json!({"from_component":"chain","to_component":"mint","service":"not-a-service","timeout_seconds":2,"attempts":3}),
-        ),
-        (
-            OperationKind::PrivateTransfer,
-            "bad-transfer",
-            json!({"transfer":{"transferMethod":"prepare","component":"wallet-a","destinationComponent":"chain","maximumBytes":65536}}),
         ),
     ] {
         assert!(
@@ -356,61 +340,4 @@ async fn healing_requires_a_readable_succeeded_partition_in_the_same_cell_and_ru
         );
     }
     assert_eq!(cluster.lock().unwrap().requests.len(), before);
-}
-
-#[tokio::test]
-async fn cancellation_and_revocation_during_grant_publication_prevent_action_submission() {
-    for native in [false, true] {
-        for revoke in [false, true] {
-            let (recipient, cluster, request, grant) = native_submission::delegated_fixture().await;
-            let store = recipient.store.clone();
-            cluster.lock().unwrap().after_private_access = Some(Box::new(move || {
-                if revoke {
-                    store
-                        .revoke_private_access("local", "developer", &grant.id)
-                        .unwrap();
-                } else {
-                    store
-                        .record_operation_result(
-                            "local",
-                            "receive",
-                            OperationPhase::Cancelled,
-                            json!({"cancelled":true}),
-                        )
-                        .unwrap();
-                }
-            }));
-            let result = if native {
-                recipient.execute_native(request).await
-            } else {
-                submit(
-                    &recipient,
-                    OperationKind::PrivateTransfer,
-                    scoped(
-                        &request.instance_id,
-                        "",
-                        "receive",
-                        json!({"transfer":{"transferMethod":"status","component":"wallet","reference":"opaque-custody"}}),
-                    ),
-                )
-                .await
-            };
-            if revoke {
-                assert!(result.is_err());
-            } else {
-                assert_eq!(result.unwrap().phase, OperationPhase::Cancelled);
-            }
-            let runtime = cluster.lock().unwrap();
-            assert!(
-                runtime.after_private_access.is_none(),
-                "publication reached"
-            );
-            assert!(
-                !runtime
-                    .requests
-                    .iter()
-                    .any(|(_, path)| path.contains("/proofstormcellactions/"))
-            );
-        }
-    }
 }

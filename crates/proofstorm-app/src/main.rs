@@ -671,7 +671,6 @@ async fn main() -> Result<()> {
             eprintln!("Request: {request_id}; reuse --request-id {request_id} if interrupted");
             output = cli_output::Output::new(args.json, "exec", Some("Running cell command"));
             let command = NativeCommand {
-                private_io: None,
                 script: String::new(),
                 argv,
                 timeout_seconds: timeout,
@@ -683,6 +682,7 @@ async fn main() -> Result<()> {
                     },
                     fields: Vec::new(),
                 },
+                ..Default::default()
             };
             let mut op = cells.exec(&name, &component, command, &request_id).await?;
             let deadline =

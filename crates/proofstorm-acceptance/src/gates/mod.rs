@@ -39,8 +39,6 @@ pub mod nutshell_mint;
 pub mod nutshell_oidc;
 pub mod nutshell_postgres;
 pub mod onboarding;
-pub mod private_handoff;
-pub mod private_transfer;
 pub mod prober;
 pub mod progress;
 pub mod quote_composition;
@@ -55,6 +53,7 @@ pub mod smoke;
 pub mod spark;
 mod stack;
 pub mod surface;
+pub mod whispers;
 
 /// Every gate name the binary accepts, in the plan's port order.
 pub const NAMES: &[&str] = &[
@@ -91,8 +90,7 @@ pub const NAMES: &[&str] = &[
     "cdk-cln",
     "cdk-wallet",
     "cocod-wallet",
-    "private-transfer",
-    "private-handoff",
+    "whispers",
     "cocod-projection",
     "cdk-wallet-fees",
     "slice4",
@@ -204,8 +202,7 @@ pub fn run(name: &str, context: &GateContext) -> Result<()> {
         "nutshell-mint" => nutshell_mint::run(context),
         "cdk-cln" => cdk_cln::run(context),
         "cdk-wallet" => cdk_wallet::run(context),
-        "private-transfer" => cocod_wallet::run_transfer(context),
-        "private-handoff" => cocod_wallet::run_handoff(context),
+        "whispers" => cocod_wallet::run_whispers(context),
         "cocod-wallet" => cocod_wallet::run(context),
         "cocod-projection" => cocod_wallet::run_projection(context),
         "cdk-wallet-fees" => cdk_wallet::run_with_fee(context, 100),

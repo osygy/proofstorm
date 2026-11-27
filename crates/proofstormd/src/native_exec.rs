@@ -289,25 +289,6 @@ async fn exec(
     exec_bounded(pods, pod, container, args, input, 65536).await
 }
 
-pub(super) async fn private_payload(
-    pods: &Api<Pod>,
-    reference: &NativeExecutionRef,
-) -> Result<Vec<u8>, Error> {
-    let pod = pods.get(&reference.pod).await?;
-    if pod.metadata.uid.as_deref() != Some(&reference.pod_uid) {
-        return Err(Error::LiveExec("private source pod changed".into()));
-    }
-    exec_bounded(
-        pods,
-        &reference.pod,
-        &reference.container,
-        helper_args(reference, "payload"),
-        None,
-        proofstorm_core::private_io::MAX_PRIVATE_BYTES as usize,
-    )
-    .await
-}
-
 fn cached_native_receipt(
     artifact: Option<&std::collections::BTreeMap<String, Value>>,
 ) -> Option<Value> {
@@ -317,7 +298,7 @@ fn cached_native_receipt(
     }
     // Retain supervisor facts, retry only custody. Previous attempt diagnostics
     // must not make a subsequently successful collection permanently pending.
-    for key in ["transfer_error", "private_files_retired", "transfer"] {
+    for key in ["private_files_retired", "whisper_error"] {
         receipt.as_object_mut()?.remove(key);
     }
     Some(receipt)
@@ -332,7 +313,7 @@ fn is_exec_directory(directory: &str) -> bool {
         })
 }
 
-fn helper_args(reference: &NativeExecutionRef, mode: &str) -> Vec<String> {
+pub(super) fn helper_args(reference: &NativeExecutionRef, mode: &str) -> Vec<String> {
     vec![
         format!("{}/runner", reference.directory),
         mode.into(),
@@ -356,11 +337,13 @@ pub async fn reconcile(
         return patch_invalid_action(action, context, "native execution capability required").await;
     }
     let mut command = NativeCommand {
-        private_io: None,
         script: request.script.clone(),
         argv: request.argv.clone(),
         timeout_seconds: request.timeout_seconds,
         output: request.output.clone(),
+        whisper: request.whisper.clone(),
+        stdin: request.stdin.clone(),
+        ..Default::default()
     };
     if let Some(start) = super::workspace_bridge::controlled_start(action, cell) {
         command.argv = vec![
@@ -442,35 +425,50 @@ pub async fn reconcile(
             && let Ok(mut receipt) = serde_json::from_slice::<Value>(&bytes)
         {
             if receipt.get("supervisor_version") == Some(&json!("proofstorm-exec/v1")) {
-                if request.private_payload.is_some() {
-                    match super::private_transfer::complete(action, context, &receipt).await {
-                        Ok(Some(transfer)) => {
-                            receipt["transfer"] = json!(transfer);
-                            if transfer.capture == proofstorm_transfer::CapturePhase::Ready
-                                || transfer.receiver.receipt.is_some()
-                            {
-                                let retired = !same_pod
-                                    || exec(
-                                        &pods,
-                                        &reference.pod,
-                                        &reference.container,
-                                        helper_args(reference, "retire"),
-                                        None,
-                                    )
-                                    .await
-                                    .is_ok();
-                                receipt["private_files_retired"] = json!(retired);
+                // Saved whispers move to the vault; then the pod's copies, and any
+                // whispers this command used, are retired with its streams.
+                let uses_whispers = !proofstorm_core::whisper::used_names(
+                    &request.argv,
+                    &request.script,
+                    request.stdin.as_deref(),
+                )
+                .is_empty();
+                if !request.whisper.is_empty() || uses_whispers {
+                    if !request.whisper.is_empty() && receipt["whispers"]["stored"] != json!(true) {
+                        match super::whispers::collect(
+                            &pods,
+                            reference,
+                            cell,
+                            &action.spec.principal_id,
+                            &action.spec.operation_id,
+                            request,
+                            &receipt,
+                        )
+                        .await
+                        {
+                            Ok(section) => receipt["whispers"] = section,
+                            Err(_) => {
+                                receipt["whisper_error"] = json!(
+                                    "whisper_storage_incomplete; retrying without rerunning the command"
+                                );
                             }
                         }
-                        Ok(None) => (),
-                        Err(_) => {
-                            receipt["transfer_error"] = json!(
-                                "private_custody_incomplete; reconcile original operation without replay"
-                            );
-                        }
+                    }
+                    if receipt.get("whisper_error").is_none() {
+                        let retired = !same_pod
+                            || exec(
+                                &pods,
+                                &reference.pod,
+                                &reference.container,
+                                helper_args(reference, "retire"),
+                                None,
+                            )
+                            .await
+                            .is_ok();
+                        receipt["private_files_retired"] = json!(retired);
                     }
                 }
-                let custody_pending = receipt.get("transfer_error").is_some()
+                let custody_pending = receipt.get("whisper_error").is_some()
                     || receipt.get("private_files_retired") == Some(&json!(false));
                 let started = action
                     .status
@@ -614,17 +612,14 @@ pub async fn reconcile(
         .ok_or(Error::ControllerInvariant("container missing"))?
         .name
         .clone();
-    match super::private_transfer::configure(action, context).await {
-        Ok(binding) => command.private_io = binding,
-        Err(_) => {
-            return patch_action_failure(
-                action,
-                context,
-                "private_transfer_refused",
-                "private payload binding or private access permission refused; command not started",
-            )
-            .await;
+    let inputs = match super::whispers::prepare(&action.spec.principal_id, cell, &command) {
+        Ok(inputs) => inputs,
+        Err(refusal) => {
+            return patch_action_failure(action, context, refusal.code, &refusal.message).await;
         }
+    };
+    if let Some(inputs) = &inputs {
+        command.whisper_inputs.clone_from(&inputs.list);
     }
     if let Err(message) = command.validate() {
         return patch_invalid_action(action, context, message).await;
@@ -709,40 +704,14 @@ pub async fn reconcile(
         remove_directory(&pods, &reference).await;
         return Err(error.into());
     }
-    let Ok(private_input) = super::private_transfer::start(action, context).await else {
-        remove_directory(&pods, &reference).await;
-        return patch_action_failure(
-            action,
-            context,
-            "private_transfer_refused",
-            "private custody admission refused; native command not started",
-        )
-        .await;
-    };
-    if let Some(input) = private_input {
-        let Some(proofstorm_core::private_io::PrivateIo::Consume { bytes, sha256, .. }) =
-            &command.private_io
-        else {
-            return Err(Error::ControllerInvariant("private input contract missing"));
-        };
-        let mut args = helper_args(&reference, "input");
-        args.extend([bytes.to_string(), sha256.clone()]);
-        if exec(
-            &pods,
-            &reference.pod,
-            &reference.container,
-            args,
-            Some(&input),
-        )
-        .await
-        .is_err()
-        {
-            return patch_action_failure(action,context,"private_input_interrupted","private input transport interrupted; input was not replayed and native command was not started").await;
-        }
-    }
     // An uncertain start is polled through the persisted handle, never retried.
-    let input = serde_json::to_vec(&command)
+    let mut input = serde_json::to_vec(&command)
         .map_err(|_| Error::LiveExec("invalid native request".into()))?;
+    if let Some(inputs) = &inputs {
+        super::whispers::used(&action.spec.principal_id, cell, inputs);
+        input.push(b'\n');
+        input.extend_from_slice(&inputs.bytes);
+    }
     let _ = exec(
         &pods,
         &reference.pod,
@@ -979,12 +948,12 @@ mod tests {
     }
     #[test]
     fn known_native_completion_survives_failed_collection_and_status_loss() {
-        let first = json!({"supervisor_version":"proofstorm-exec/v1","exit_code":0,"exit_signal":null,"cleanup_verified":true,"payload_manifest":{"bytes":3,"sha256":"source-hash"},"transfer_error":"temporary collection failure","private_files_retired":false});
+        let first = json!({"supervisor_version":"proofstorm-exec/v1","exit_code":0,"exit_signal":null,"cleanup_verified":true,"whispers":{"saved":{"tok":{"kind":"cashu_token","bytes":3,"sha256":"source-hash"}},"missed":{}},"whisper_error":"temporary collection failure","private_files_retired":false});
         let saved = status_object(first);
         let retried = cached_native_receipt(Some(&saved)).unwrap();
         assert_eq!(retried["exit_code"], 0);
-        assert_eq!(retried["payload_manifest"]["sha256"], "source-hash");
-        assert!(retried.get("transfer_error").is_none());
+        assert_eq!(retried["whispers"]["saved"]["tok"]["sha256"], "source-hash");
+        assert!(retried.get("whisper_error").is_none());
         assert!(retried.get("private_files_retired").is_none());
         assert!(cached_native_receipt(Some(&status_object(json!({"running":true})))).is_none());
     }

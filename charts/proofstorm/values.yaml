@@ -34,3 +34,7 @@ controller:
   startDeadlineSeconds: 120
   # Log each reconcile that takes at least this long; 0 logs every reconcile.
   reconcileLogMs: 5000
+  # Caps on whispers (named private values agents pass between commands), per
+  # cell. Large enough for big swarms; lower them to bound controller storage.
+  whisperCount: 1000000
+  whisperBytes: 1073741824

@@ -80,5 +80,5 @@ pub use revision::{
 };
 
 pub use adapter::{RPC_PASSWORD as BITCOIN_RPC_PASSWORD, RPC_USER as BITCOIN_RPC_USER};
-pub use api::{PrivateTransferAction, TransferMethod};
+pub use api::{WhisperAction, WhisperMethod};
 pub mod drivers;

@@ -5,7 +5,6 @@
 
 mod environment;
 pub use environment::{EnvironmentEntry, PendingObservationPage};
-mod delegation;
 mod onboarding;
 mod previews;
 mod runs;
@@ -304,10 +303,6 @@ impl Store {
                ON actions(workspace_id, instance_id, sequence);
              CREATE INDEX IF NOT EXISTS sessions_by_instance
                ON sessions(workspace_id, instance_id, id);
-             CREATE TABLE IF NOT EXISTS private_access_grants (
-               workspace_id TEXT NOT NULL, id TEXT NOT NULL, grant_json TEXT NOT NULL,
-               PRIMARY KEY(workspace_id,id)
-             );
              CREATE TABLE IF NOT EXISTS idempotency (
                workspace_id TEXT NOT NULL,
                principal_id TEXT NOT NULL,
@@ -1470,7 +1465,7 @@ impl Store {
         )? {
             return self.operation_unchecked(workspace, &response.id);
         }
-        self.authorize_operation_access(workspace, principal, instance_id, kind, request)?;
+        self.authorize(workspace, principal, Capability::CellOperate)?;
         if implicit {
             self.ensure_implicit_run(workspace, principal, instance_id, experiment_id)?;
         }
@@ -1672,13 +1667,7 @@ impl Store {
             });
         }
         if operation.phase == OperationPhase::Pending {
-            self.authorize_operation_access(
-                workspace,
-                principal,
-                &operation.instance_id,
-                operation.kind,
-                &operation.request,
-            )?;
+            self.authorize(workspace, principal, Capability::CellOperate)?;
         }
         Ok(operation)
     }

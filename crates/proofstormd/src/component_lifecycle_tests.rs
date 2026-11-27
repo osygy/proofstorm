@@ -115,7 +115,6 @@ fn fixture(
     let mut action = ProofstormCellAction::new(
         "action",
         proofstorm_kube::ProofstormCellActionSpec {
-            access_scope: None,
             cell_name: "cell".into(),
             workspace_id: "local".into(),
             instance_id: "cell".into(),

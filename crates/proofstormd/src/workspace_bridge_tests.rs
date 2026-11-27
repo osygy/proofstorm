@@ -130,7 +130,6 @@ fn fixture() -> (ProofstormCellAction, Arc<Mutex<Cluster>>, Context, Mailbox) {
     let mut parent = ProofstormCellAction::new(
         "start-miner",
         ProofstormCellActionSpec {
-            access_scope: None,
             cell_name: "cell".into(),
             workspace_id: cell.spec.workspace_id.clone(),
             instance_id: cell.spec.instance_id.clone(),
@@ -154,7 +153,7 @@ fn fixture() -> (ProofstormCellAction, Arc<Mutex<Cluster>>, Context, Mailbox) {
                 script: String::new(),
                 timeout_seconds: 25,
                 output: proofstorm_core::native::NativeOutput::default(),
-                private_payload: None,
+                ..Default::default()
             }),
         },
     );

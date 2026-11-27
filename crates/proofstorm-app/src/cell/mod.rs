@@ -28,8 +28,8 @@ mod planning;
 pub use planning::{PreparedPlan, prepare_plan};
 mod submission;
 pub use diagnostics::{ComponentExecRequest, ComponentLogsRequest};
-mod private_transfer;
-pub use private_transfer::{PrivateTransferInput, PrivateTransferRequest};
+mod whispers;
+pub use whispers::WhisperRequest;
 mod network;
 pub use network::{NetworkHealRequest, NetworkPartitionRequest, NetworkProbeRequest};
 #[cfg(test)]

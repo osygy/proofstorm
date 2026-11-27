@@ -3119,10 +3119,8 @@ dependencies = [
 name = "proofstorm-transfer"
 version = "0.1.0-alpha.16"
 dependencies = [
- "getrandom 0.3.4",
  "rusqlite",
  "serde",
- "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.20",
@@ -3178,6 +3176,7 @@ name = "proofstormd"
 version = "0.1.0-alpha.16"
 dependencies = [
  "bip39",
+ "cashu",
  "futures",
  "getrandom 0.3.4",
  "http",

@@ -10,7 +10,7 @@ use kube::{
 };
 use proofstorm_core::{
     CellInstance, CellInstanceStatus, CellOperation, InstancePhase, OperationPhase,
-    PrivateAccessGrant, PublishedRevision, TeardownReceipt as CoreTeardownReceipt,
+    PublishedRevision, TeardownReceipt as CoreTeardownReceipt,
 };
 use proofstorm_kube::{
     ACTION_CANCEL_ANNOTATION, ActionPhase, CellAction, CellPhase,
@@ -140,75 +140,6 @@ impl Runtime {
                 .unwrap_or_else(|| "default".into()),
             control_namespace,
         }
-    }
-    /// Publish private-transfer permissions independently of activity sessions.
-    pub async fn private_access(&self, grant: &PrivateAccessGrant) -> Result<(), Error> {
-        for attempt in 0..5 {
-            match self.private_access_once(grant).await {
-                Err(error)
-                    if error
-                        .details
-                        .as_ref()
-                        .is_some_and(|d| d["http_status"] == 409)
-                        && attempt < 4 =>
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
-                }
-                result => return result,
-            }
-        }
-        unreachable!()
-    }
-    async fn private_access_once(&self, grant: &PrivateAccessGrant) -> Result<(), Error> {
-        use proofstorm_core::private_io::PRIVATE_ACCESS_ANNOTATION;
-        let cells = Api::<ProofstormCell>::namespaced(self.client.clone(), &self.control_namespace);
-        let matches = cells
-            .list(&kube::api::ListParams::default())
-            .await
-            .map_err(kube_error)?
-            .items
-            .into_iter()
-            .filter(|cell| {
-                cell.spec.workspace_id == grant.workspace_id
-                    && cell.spec.instance_id == grant.instance_id
-            })
-            .collect::<Vec<_>>();
-        let [cell] = matches.as_slice() else {
-            return Err(invalid_operation("private access cell unavailable"));
-        };
-        proofstorm_kube::require_open_cell(cell)
-            .map_err(|e| Error::problem(e.code(), e.to_string()))?;
-        let mut grants: BTreeMap<String, PrivateAccessGrant> = cell
-            .annotations()
-            .get(PRIVATE_ACCESS_ANNOTATION)
-            .map(|s| serde_json::from_str(s))
-            .transpose()
-            .map_err(|_| invalid_operation("private access registry invalid"))?
-            .unwrap_or_default();
-        if let Some(previous) = grants.get(&grant.id) {
-            if previous.scope != grant.scope
-                || previous.principal_id != grant.principal_id
-                || previous.instance_id != grant.instance_id
-            {
-                return Err(invalid_operation("private access identity conflict"));
-            }
-            if previous.revoked_at_unix.is_some() && grant.revoked_at_unix.is_none() {
-                return Err(invalid_operation("private access was revoked"));
-            }
-            if previous == grant {
-                return Ok(());
-            }
-        }
-        grants.insert(grant.id.clone(), grant.clone());
-        let encoded = serde_json::to_string(&grants)
-            .map_err(|_| invalid_operation("private access serialization failed"))?;
-        if encoded.len() > 128 * 1024 {
-            return Err(invalid_operation(
-                "private access registry exceeds runtime metadata capacity",
-            ));
-        }
-        cells.patch(&cell.name_any(),&PatchParams::default(),&Patch::Merge(serde_json::json!({"metadata":{"resourceVersion":cell.resource_version(),"annotations":{PRIVATE_ACCESS_ANNOTATION:encoded}}}))).await.map_err(kube_error)?;
-        Ok(())
     }
     pub async fn apply_action(
         &self,
@@ -740,9 +671,6 @@ pub fn missing_action_artifact(operation: &CellOperation) -> serde_json::Value {
 fn coded_invalid_request(code: &str, message: impl Into<String>) -> Error {
     Error::problem(code, message)
 }
-fn invalid_operation(message: &str) -> Error {
-    Error::problem("invalid_operation", message)
-}
 fn kube_error(error: kube::Error) -> Error {
     error.into()
 }
@@ -756,7 +684,6 @@ pub fn runtime_action_resource(
     let mut resource = ProofstormCellAction::new(
         &operation.resource_name,
         ProofstormCellActionSpec {
-            access_scope: None,
             cell_name: instance.resource_name.clone(),
             workspace_id: operation.workspace_id.clone(),
             instance_id: operation.instance_id.clone(),

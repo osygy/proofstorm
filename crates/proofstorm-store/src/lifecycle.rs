@@ -238,7 +238,6 @@ impl Store {
             "DELETE FROM automatic_runs WHERE workspace_id=?1 AND instance_key=?2",
             params![ws, instance.instance_key],
         )?;
-        tx.execute("DELETE FROM private_access_grants WHERE workspace_id=?1 AND json_extract(grant_json,'$.instance_id')=?2",params![ws,id])?;
         tx.execute("DELETE FROM operation_revisions WHERE workspace_id=?1 AND operation_id IN (SELECT id FROM actions WHERE workspace_id=?1 AND instance_id=?2)",params![ws,id])?;
         // Retired wallet indexes can exist in older installations. Preserve them
         // on open; remove only this cell's rows during its explicit teardown.

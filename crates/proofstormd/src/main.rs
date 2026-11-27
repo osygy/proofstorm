@@ -798,20 +798,6 @@ async fn reconcile_action(
     {
         return Box::pin(native_exec::reconcile(action.as_ref(), &cell, &context)).await;
     }
-    if !action
-        .status
-        .as_ref()
-        .is_some_and(|status| status.phase == ActionPhase::Running)
-        && private_transfer::validate_delegated_action(action.as_ref(), &cell).is_err()
-    {
-        return patch_action_failure(
-            action.as_ref(),
-            &context,
-            "private_access_refused",
-            "private access unavailable or action outside its scope; no new command started",
-        )
-        .await;
-    }
     if let Err(error) = evaluate_action_admission(action.as_ref(), &cell) {
         patch_action_status(
             action.as_ref(),
@@ -847,8 +833,8 @@ async fn reconcile_action(
     if matches!(action.spec.action, CellAction::ComponentLogs(_)) {
         return reconcile_component_logs(action.as_ref(), &cell, &context).await;
     }
-    if matches!(action.spec.action, CellAction::PrivateTransfer(_)) {
-        return private_transfer::reconcile(action.as_ref(), &context).await;
+    if matches!(action.spec.action, CellAction::Whisper(_)) {
+        return whispers::reconcile(action.as_ref(), &context).await;
     }
     if matches!(action.spec.action, CellAction::ComponentExecLive(_)) {
         return Box::pin(reconcile_component_exec_live(
@@ -1080,7 +1066,8 @@ async fn reconcile_component_logs(
 
 mod management_tls;
 mod native_exec;
-mod private_transfer;
+mod private_store;
+mod whispers;
 const LIVE_EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 
 async fn reconcile_component_exec_live(
@@ -1492,20 +1479,19 @@ const fn is_terminal_action(phase: ActionPhase) -> bool {
 }
 
 /// When a finished action may be deleted. Only one-off actions qualify: nothing
-/// replays them later. Network faults, component controls, workspace task records
-/// and private custody stay for the life of the cell.
+/// replays them later. Network faults, component controls and workspace task
+/// records stay for the life of the cell.
 fn finished_action_expiry(action: &ProofstormCellAction) -> Option<i64> {
     let one_off = match &action.spec.action {
-        CellAction::ComponentExecLive(request) => {
-            request.private_payload.is_none()
-                && action.spec.access_scope.is_none()
-                && !workspace_bridge::is_controlled_start(action)
+        CellAction::ComponentExecLive(_) => {
+            !workspace_bridge::is_controlled_start(action)
                 && !action
                     .annotations()
                     .contains_key(workspace_bridge::PARENT_ANNOTATION)
         }
         CellAction::ComponentLogs(_)
         | CellAction::ComponentForensics(_)
+        | CellAction::Whisper(_)
         | CellAction::ReachabilityOracle(_)
         | CellAction::AuthenticationConformance(_)
         | CellAction::AuthenticationProtectedSpend(_)
@@ -1548,8 +1534,8 @@ async fn expire_finished_action(
 }
 
 /// Whether this is a one-off read or command a caller waits on, not yet started.
-/// Only these have a start deadline. Component controls, network faults and
-/// private transfers keep their own lifecycles.
+/// Only these have a start deadline. Component controls and network faults keep
+/// their own lifecycles.
 fn awaits_start(action: &ProofstormCellAction) -> bool {
     matches!(
         action.spec.action,
@@ -1964,7 +1950,6 @@ fn reconciliation_failure_status(
 )]
 async fn apply(cell: Arc<LoadedCell>, context: &Context) -> Result<Action, Error> {
     validate_instance_key(&cell.spec.instance_key)?;
-    private_transfer::expire(&cell)?;
     let previous = skippable(
         context.probes.last_applied(&cell),
         &probes::signature(&cell),
@@ -2494,7 +2479,6 @@ fn deployment_apply_document(deployment: &Deployment) -> serde_json::Value {
 
 async fn cleanup(cell: Arc<ProofstormCell>, context: &Context) -> Result<Action, Error> {
     context.probes.remove(&cell.spec.instance_key);
-    private_transfer::close(&cell)?;
     let instance_namespace = instance_namespace(&cell.spec.instance_key);
     let control_namespace = cell
         .namespace()
@@ -2589,7 +2573,7 @@ async fn cleanup(cell: Arc<ProofstormCell>, context: &Context) -> Result<Action,
         }
     }
 
-    private_transfer::remove_closed(&cell)?;
+    private_store::remove_closed(&cell)?;
     write_teardown_receipt(cell.as_ref(), context, &instance_namespace).await?;
     Ok(Action::await_change())
 }
@@ -3749,7 +3733,6 @@ mod tests {
         ProofstormCellAction::new(
             "op-auth-spend-resource",
             proofstorm_kube::ProofstormCellActionSpec {
-                access_scope: None,
                 cell_name: "cell-auth".into(),
                 workspace_id: "workspace".into(),
                 instance_id: "instance".into(),
@@ -3791,12 +3774,12 @@ mod tests {
         let mut exec = spend.clone();
         exec.spec.action =
             CellAction::ComponentExecLive(proofstorm_kube::ComponentExecLiveAction {
-                private_payload: None,
                 component: "wallet".into(),
                 script: "true".into(),
                 argv: vec![],
                 timeout_seconds: 30,
                 output: proofstorm_core::native::NativeOutput::default(),
+                ..Default::default()
             });
         assert!(finished_action_expiry(&finished(exec.clone())).is_some());
         let mut child = exec;
@@ -4658,7 +4641,6 @@ mod tests {
         let mut resource = ProofstormCellAction::new(
             &format!("action-{sequence}"),
             proofstorm_kube::ProofstormCellActionSpec {
-                access_scope: None,
                 cell_name: "cell-1".into(),
                 workspace_id: "workspace".into(),
                 instance_id: "instance".into(),

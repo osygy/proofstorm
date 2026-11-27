@@ -10,12 +10,15 @@ use nix::{
 use proofstorm_core::native::{
     NativeCommand, OutputMode, cap_public_streams, project_invoice, project_receipt,
 };
-use proofstorm_core::private_io::{InputBinding, MAX_PRIVATE_BYTES, PrivateIo, select_capture};
+use proofstorm_core::whisper::{
+    MAX_PER_COMMAND, MAX_WHISPER_BYTES, Placement, WhisperFrom, WhisperMiss, WhisperShape,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -29,6 +32,8 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// Whisper names and values, for output redaction.
+type Values = Vec<(String, Vec<u8>)>;
 const CAPTURE_LIMIT: usize = 16 * 1024;
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -66,26 +71,7 @@ pub fn entry() -> Result<()> {
     let mode = arguments.next().ok_or("mode missing")?;
     let directory = PathBuf::from(arguments.next().ok_or("directory missing")?);
     match mode.as_str() {
-        "start" => {
-            let mut bytes = Vec::new();
-            std::io::stdin().take(65537).read_to_end(&mut bytes)?;
-            if bytes.len() > 65536 {
-                return Err("request too large".into());
-            }
-            let command: NativeCommand = serde_json::from_slice(&bytes)?;
-            command.validate()?;
-            // create_new is an additional local replay fence.
-            write_private(&directory.join("request.json"), &bytes)?;
-            Command::new(std::env::current_exe()?)
-                .arg("run")
-                .arg(&directory)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .spawn()?;
-            println!("{{\"started\":true}}");
-        }
+        "start" => start(&directory)?,
         "run" => {
             if supervise(&directory, None).is_err() {
                 finish(
@@ -104,24 +90,17 @@ pub fn entry() -> Result<()> {
                 spec(&directory)?
             };
             pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), None)?;
-            let mut argv = if command.argv.is_empty() {
-                vec!["/bin/sh".into(), "-c".into(), command.script]
+            let values = whisper_values(&directory, &command)?;
+            let argv: Vec<String> = if command.argv.is_empty() {
+                let script = whisper_text(&command.script, &values, Placement::Script)?;
+                vec!["/bin/sh".into(), "-c".into(), script]
             } else {
-                command.argv
+                command
+                    .argv
+                    .iter()
+                    .map(|arg| whisper_text(arg, &values, Placement::Argument))
+                    .collect::<Result<_>>()?
             };
-            if let Some(PrivateIo::Consume {
-                bytes,
-                sha256,
-                input: InputBinding::Argv { index },
-            }) = &command.private_io
-            {
-                let input = read_input(&directory, *bytes, sha256)?;
-                let text = String::from_utf8(input)?;
-                if text.contains('\0') {
-                    return Err("private input invalid".into());
-                }
-                argv[*index as usize] = text;
-            }
             let mut process = Command::new(&argv[0]);
             process.args(&argv[1..]);
             if let Some(task) = task {
@@ -136,12 +115,7 @@ pub fn entry() -> Result<()> {
             }
             Err(error) => return Err(error.into()),
         },
-        "input" => {
-            let expected: u32 = arguments.next().ok_or("input length missing")?.parse()?;
-            let digest = arguments.next().ok_or("input digest missing")?;
-            store_input(&directory, expected, &digest)?;
-        }
-        "payload" => emit_payload(&directory)?,
+        "whispers" => emit_whispers(&directory)?,
         "retire" => retire(&directory)?,
         "cancel" => {
             match write_private(&directory.join("cancel"), b"cancel") {
@@ -153,6 +127,37 @@ pub fn entry() -> Result<()> {
         }
         _ => return Err("unknown mode".into()),
     }
+    Ok(())
+}
+
+/// One JSON line, then the bytes of each resolved whisper in order.
+fn start(directory: &Path) -> Result<()> {
+    let mut stdin = BufReader::new(std::io::stdin().lock());
+    let mut bytes = Vec::new();
+    stdin.by_ref().take(65537).read_until(b'\n', &mut bytes)?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.len() > 65536 {
+        return Err("request too large".into());
+    }
+    let command: NativeCommand = serde_json::from_slice(&bytes)?;
+    command.validate()?;
+    let inputs = read_inputs(&mut stdin, &command)?;
+    if !inputs.is_empty() {
+        write_private(&directory.join("whispers-in"), &inputs)?;
+    }
+    // create_new is an additional local replay fence.
+    write_private(&directory.join("request.json"), &bytes)?;
+    Command::new(std::env::current_exe()?)
+        .arg("run")
+        .arg(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    println!("{{\"started\":true}}");
     Ok(())
 }
 
@@ -182,41 +187,179 @@ fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn store_input(directory: &Path, expected: u32, digest: &str) -> Result<()> {
-    if !(1..=MAX_PRIVATE_BYTES).contains(&expected) {
-        return Err("input bounds".into());
+/// Read the resolved whisper bytes that follow the start request, checking each.
+fn read_inputs(stdin: &mut impl Read, command: &NativeCommand) -> Result<Vec<u8>> {
+    let total: usize = command
+        .whisper_inputs
+        .iter()
+        .map(|input| input.bytes as usize)
+        .sum();
+    if total > MAX_PER_COMMAND * MAX_WHISPER_BYTES {
+        return Err("whisper inputs too large".into());
     }
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .take(u64::from(expected) + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() != expected as usize || format!("{:x}", Sha256::digest(&bytes)) != digest {
-        return Err("input integrity".into());
+    let mut bytes = Vec::with_capacity(total);
+    stdin.take(total as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() != total {
+        return Err("whisper input integrity".into());
     }
-    write_private(&directory.join("input"), &bytes)?;
-    println!("{{\"input_stored\":true}}");
-    Ok(())
+    let mut from = 0;
+    for input in &command.whisper_inputs {
+        let to = from + input.bytes as usize;
+        if format!("{:x}", Sha256::digest(&bytes[from..to])) != input.sha256 {
+            return Err("whisper input integrity".into());
+        }
+        from = to;
+    }
+    Ok(bytes)
 }
-fn emit_payload(directory: &Path) -> Result<()> {
+
+/// The resolved whispers this command uses, by name.
+fn whisper_values(directory: &Path, command: &NativeCommand) -> Result<BTreeMap<String, Vec<u8>>> {
+    if command.whisper_inputs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let bytes = read_inputs(&mut fs::File::open(directory.join("whispers-in"))?, command)?;
+    let mut values = BTreeMap::new();
+    let mut from = 0;
+    for input in &command.whisper_inputs {
+        let to = from + input.bytes as usize;
+        values.insert(input.name.clone(), bytes[from..to].to_vec());
+        from = to;
+    }
+    Ok(values)
+}
+
+fn whisper_text(
+    text: &str,
+    values: &BTreeMap<String, Vec<u8>>,
+    placement: Placement,
+) -> Result<String> {
+    if values.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let filled = proofstorm_core::whisper::fill(text, values, placement)?;
+    Ok(String::from_utf8(filled)?)
+}
+
+/// Saved whisper bytes in name order, as the receipt lists them; never in the receipt.
+fn emit_whispers(directory: &Path) -> Result<()> {
     let receipt: Value =
         serde_json::from_slice(&bounded_file(&directory.join("receipt.json"), 65536)?)?;
-    let manifest = &receipt["payload_manifest"];
-    let bytes = bounded_file(&directory.join("payload"), MAX_PRIVATE_BYTES as usize)?;
-    if manifest["bytes"].as_u64() != Some(bytes.len() as u64)
-        || manifest["sha256"].as_str() != Some(format!("{:x}", Sha256::digest(&bytes)).as_str())
-    {
-        return Err("payload integrity".into());
+    let saved: BTreeMap<String, WhisperShape> =
+        serde_json::from_value(receipt["whispers"]["saved"].clone())?;
+    let total: usize = saved.values().map(|shape| shape.bytes as usize).sum();
+    let bytes = bounded_file(&directory.join("whispers-out"), total)?;
+    let mut from = 0;
+    for shape in saved.values() {
+        let to = from + shape.bytes as usize;
+        if bytes.len() < to || format!("{:x}", Sha256::digest(&bytes[from..to])) != shape.sha256 {
+            return Err("whisper integrity".into());
+        }
+        from = to;
+    }
+    if from != bytes.len() {
+        return Err("whisper integrity".into());
     }
     std::io::stdout().write_all(&bytes)?;
     Ok(())
 }
+
+/// Take each requested whisper from a finished command. Values go to a private
+/// file in name order; the receipt gets their shapes, or why each was missed.
+fn save_whispers(
+    directory: &Path,
+    command: &NativeCommand,
+    out: &[u8],
+    complete: bool,
+    succeeded: bool,
+) -> Result<(Value, Values)> {
+    let mut saved = BTreeMap::new();
+    let mut missed = BTreeMap::new();
+    let mut values = Vec::new();
+    let mut body = Vec::new();
+    for (name, save) in &command.whisper {
+        let value = if !succeeded {
+            Err(WhisperMiss {
+                code: "whisper_command_unsuccessful",
+                matches: None,
+            })
+        } else if save.from == WhisperFrom::File {
+            read_whisper_file(save.path.as_deref().unwrap_or_default())
+        } else if !complete {
+            Err(WhisperMiss {
+                code: "whisper_output_incomplete",
+                matches: None,
+            })
+        } else {
+            proofstorm_core::whisper::extract(save, out)
+        };
+        match value {
+            Ok(value) => {
+                saved.insert(name.clone(), WhisperShape::of(&value, save.share));
+                body.extend_from_slice(&value);
+                values.push((name.clone(), value));
+            }
+            Err(miss) => {
+                missed.insert(name.clone(), miss);
+            }
+        }
+    }
+    if !body.is_empty() {
+        write_private(&directory.join("whispers-out"), &body)?;
+    }
+    Ok((json!({"saved": saved, "missed": missed}), values))
+}
+
+fn read_whisper_file(path: &str) -> std::result::Result<Vec<u8>, WhisperMiss> {
+    let miss = |code| WhisperMiss {
+        code,
+        matches: None,
+    };
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|_| miss("whisper_file_missing"))?
+        .take(MAX_WHISPER_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| miss("whisper_file_unreadable"))?;
+    proofstorm_core::whisper::bounded(bytes)
+}
+
+/// Replace whisper values in the receipt's public output with `{{name}}`.
+fn redact_receipt(receipt: &mut Value, values: &Values) {
+    if values.is_empty() {
+        return;
+    }
+    for key in ["stdout", "stderr", "selected_output"] {
+        if let Some(field) = receipt.get_mut(key) {
+            redact_value(field, values);
+        }
+    }
+}
+
+fn redact_value(value: &mut Value, values: &[(String, Vec<u8>)]) {
+    match value {
+        Value::String(text) => *text = proofstorm_core::whisper::redact(text, values),
+        Value::Array(items) => items.iter_mut().for_each(|item| redact_value(item, values)),
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|item| redact_value(item, values)),
+        _ => (),
+    }
+}
+
 fn retire(directory: &Path) -> Result<()> {
     let receipt: Value =
         serde_json::from_slice(&bounded_file(&directory.join("receipt.json"), 65536)?)?;
     if receipt["cleanup_verified"] != json!(true) {
         return Err("cleanup unverified".into());
     }
-    for name in ["input", "payload", "stdout", "stderr"] {
+    for name in [
+        "stdout",
+        "stderr",
+        "stdin-in",
+        "whispers-in",
+        "whispers-out",
+    ] {
         match fs::remove_file(directory.join(name)) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -320,11 +463,11 @@ fn workspace_spec(directory: &Path) -> Result<proofstorm_core::workspace::TaskSt
 
 fn workspace_command(task: &proofstorm_core::workspace::TaskStart) -> NativeCommand {
     NativeCommand {
-        private_io: None,
         script: task.script.clone(),
         argv: task.argv.clone(),
         timeout_seconds: 300,
         output: proofstorm_core::native::NativeOutput::default(),
+        ..Default::default()
     }
 }
 
@@ -353,14 +496,6 @@ fn signal_children(signal: Signal) -> Result<()> {
     Ok(())
 }
 
-fn read_input(directory: &Path, expected: u32, digest: &str) -> Result<Vec<u8>> {
-    let bytes = bounded_file(&directory.join("input"), MAX_PRIVATE_BYTES as usize)?;
-    if bytes.len() != expected as usize || format!("{:x}", Sha256::digest(&bytes)) != digest {
-        return Err("private input integrity".into());
-    }
-    Ok(bytes)
-}
-
 #[allow(
     clippy::too_many_lines,
     reason = "supervision keeps process ownership, cleanup and receipt construction together"
@@ -385,24 +520,23 @@ fn supervise(directory: &Path, task: Option<&proofstorm_core::workspace::TaskSta
         }
     });
     let started = Instant::now();
-    let input = if let Some(PrivateIo::Consume {
-        bytes,
-        sha256,
-        input,
-    }) = &command.private_io
-    {
-        read_input(directory, *bytes, sha256)?;
-        if *input == InputBinding::Stdin {
-            Stdio::from(fs::File::open(directory.join("input"))?)
-        } else {
-            Stdio::null()
-        }
+    let inputs = whisper_values(directory, &command)?;
+    let input = if let Some(text) = &command.stdin {
+        let bytes = proofstorm_core::whisper::fill(text, &inputs, Placement::Stdin)?;
+        write_private(&directory.join("stdin-in"), &bytes)?;
+        Stdio::from(fs::File::open(directory.join("stdin-in"))?)
     } else {
         Stdio::null()
     };
-    let capture_limit = match &command.private_io {
-        Some(PrivateIo::Capture { maximum_bytes, .. }) => *maximum_bytes as usize + CAPTURE_LIMIT,
-        _ => CAPTURE_LIMIT,
+    // Whispers taken from stdout need the whole of it, up to one whisper's size.
+    let capture_limit = if command
+        .whisper
+        .values()
+        .any(|save| save.from != WhisperFrom::File)
+    {
+        MAX_WHISPER_BYTES + CAPTURE_LIMIT
+    } else {
+        CAPTURE_LIMIT
     };
     let mut child = Command::new(std::env::current_exe()?)
         .arg(if task.is_some() {
@@ -544,32 +678,20 @@ fn supervise(directory: &Path, task: Option<&proofstorm_core::workspace::TaskSta
         }
         _ => (),
     }
-    if let Some(PrivateIo::Capture {
-        maximum_bytes,
-        format,
-    }) = &command.private_io
-    {
-        let selected =
-            if exit_code == Some(0) && !timed_out && !cancelled && cleanup_verified && !truncated {
-                select_capture(&out, *format).and_then(|bytes| {
-                    if !bytes.is_empty() && bytes.len() <= *maximum_bytes as usize {
-                        Ok(bytes)
-                    } else {
-                        Err("private_capture_bounds")
-                    }
-                })
-            } else {
-                Err("private_capture_unsuccessful")
-            };
-        match selected {
-            Ok(bytes) => {
-                write_private(&directory.join("payload"), &bytes)?;
-                receipt["payload_manifest"] =
-                    json!({"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))});
-            }
-            Err(error) => receipt["payload_error"] = json!(error),
-        }
+    let mut values: Values = inputs.into_iter().collect();
+    if !command.whisper.is_empty() {
+        let succeeded = exit_code == Some(0) && !timed_out && !cancelled && cleanup_verified;
+        let (whispers, saved) = save_whispers(
+            directory,
+            &command,
+            &out,
+            out_bytes == out.len() && streams_complete,
+            succeeded,
+        )?;
+        receipt["whispers"] = whispers;
+        values.extend(saved);
     }
+    redact_receipt(&mut receipt, &values);
     // Bound encoded streams before status transport; control bytes can expand sixfold in JSON.
     finish(directory, &cap_public_streams(receipt))
 }

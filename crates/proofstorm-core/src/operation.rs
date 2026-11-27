@@ -45,7 +45,8 @@ pub enum OperationKind {
     ReachabilityOracle,
     ComponentForensics,
     ComponentExecLive,
-    PrivateTransfer,
+    // List, peek at or delete whispers; the controller answers from the vault.
+    Whisper,
     ComponentLogs,
     AuthenticationConformance,
     AuthenticationProtectedSpend,

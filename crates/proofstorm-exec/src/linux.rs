@@ -127,8 +127,7 @@ pub fn entry() -> Result<()> {
             if let Some(task) = task {
                 process.current_dir(directory.join("source")).envs(task.env);
             }
-            let error = process.exec();
-            return Err(error.into());
+            return exec_failed(&argv[0], process.exec());
         }
         "status" => match fs::read(directory.join("receipt.json")) {
             Ok(bytes) => std::io::stdout().write_all(&bytes)?,
@@ -155,6 +154,22 @@ pub fn entry() -> Result<()> {
         _ => return Err("unknown mode".into()),
     }
     Ok(())
+}
+
+/// `exec` returns only on failure. A program missing from the image is the
+/// command's fault, not the runner's: say so in its own stderr, with the shell's
+/// exit codes (PS-51).
+fn exec_failed(program: &str, error: std::io::Error) -> Result<()> {
+    let (code, runner_error) = match error.kind() {
+        std::io::ErrorKind::NotFound => (127, "command_not_found"),
+        std::io::ErrorKind::PermissionDenied => (126, "command_not_executable"),
+        _ => return Err(error.into()),
+    };
+    eprintln!(
+        "{}",
+        json!({"runner_error": runner_error, "command": program})
+    );
+    std::process::exit(code);
 }
 
 fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
@@ -515,6 +530,15 @@ fn supervise(directory: &Path, task: Option<&proofstorm_core::workspace::TaskSta
                 Err(error) => {
                     receipt["projection_succeeded"] = json!(false);
                     receipt["projection_error"] = json!(error);
+                    // No invoice was extracted, so say why, bounded as public output is
+                    // (PS-51). An LND response can carry secrets beside the invoice, so
+                    // only a lone BOLT11 producer's stdout is shown.
+                    if command.output.mode != OutputMode::JsonFields && streams_complete {
+                        receipt["stderr"] = json!(String::from_utf8_lossy(&err));
+                        if command.output.mode == OutputMode::Bolt11 {
+                            receipt["stdout"] = json!(String::from_utf8_lossy(&out));
+                        }
+                    }
                 }
             }
         }

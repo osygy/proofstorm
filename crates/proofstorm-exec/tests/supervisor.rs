@@ -322,9 +322,11 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
             & 0o777,
         0o600
     );
+    // PS-51: with no invoice extracted, the receipt says why. Stderr shows in both
+    // invoice modes; stdout only for bolt11, as an LND response can carry secrets.
     for (body, mode, code, padding) in [
         (request.into(), "bolt11", 3, 0),
-        ("private-canary".into(), "bolt11", 0, 0),
+        ("no invoice here".into(), "bolt11", 0, 0),
         (response.repeat(2), "lnd_invoice", 0, 0),
         (
             json!([request, fixture["r_hash"]]).to_string(),
@@ -338,7 +340,7 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
             crate::fixture(&[
                 "emit",
                 &body,
-                "",
+                "usage: invoice AMOUNT",
                 &code.to_string(),
                 "0",
                 &padding.to_string(),
@@ -350,9 +352,13 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
         assert_eq!(receipt["exit_code"], code);
         assert_eq!(receipt["projection_succeeded"], false);
         assert!(receipt.get("selected_output").is_none());
-        assert_eq!(receipt["stdout"], "");
-        assert_eq!(receipt["stderr"], "");
-        assert!(!receipt.to_string().contains("private-canary"));
+        assert_eq!(receipt["stderr"], "usage: invoice AMOUNT");
+        if mode == "bolt11" {
+            assert!(receipt["stdout"].as_str().unwrap().starts_with(&body));
+        } else {
+            assert_eq!(receipt["stdout"], "");
+            assert!(!receipt.to_string().contains("private-canary"));
+        }
     }
     for cancel in [false, true] {
         let path = h.start(
@@ -372,6 +378,36 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
         assert_eq!(receipt["exit_signal"], 15);
         assert_eq!(receipt["projection_succeeded"], false);
         assert!(receipt.get("selected_output").is_none());
+        // The invoice a stopped producer printed stays readable (PS-51).
+        assert_eq!(receipt["stdout"], request);
+    }
+}
+
+#[test]
+fn a_missing_program_is_named_instead_of_a_runner_failure() {
+    // PS-51: running a program the image lacks reported native_runner_failed.
+    let scratch = tempfile::tempdir().unwrap();
+    let unexecutable = scratch.path().join("tool");
+    fs::write(&unexecutable, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&unexecutable, fs::Permissions::from_mode(0o644)).unwrap();
+    let unexecutable = unexecutable.to_str().unwrap();
+    let mut h = Harness::new();
+    for (program, code, error) in [
+        ("curl-not-in-this-image", 127, "command_not_found"),
+        ("/opt/missing/curl", 127, "command_not_found"),
+        (unexecutable, 126, "command_not_executable"),
+    ] {
+        let path = h.start(
+            json!([program, "-sS"]),
+            json!({"output":{"mode":"public"}}),
+            None,
+        );
+        let receipt = Harness::receipt(&path);
+        assert_eq!(receipt["exit_code"], code);
+        assert_eq!(
+            serde_json::from_str::<Value>(receipt["stderr"].as_str().unwrap()).unwrap(),
+            json!({"runner_error": error, "command": program})
+        );
     }
 }
 

@@ -1,4 +1,5 @@
-//! Native execution contracts. Raw output is private unless explicitly requested.
+//! Native execution contracts. Raw output is private unless explicitly requested,
+//! or an invoice mode extracted no invoice and shows why.
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;

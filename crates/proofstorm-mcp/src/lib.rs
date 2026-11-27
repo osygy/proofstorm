@@ -124,8 +124,9 @@ pub struct CellExecRequest {
     /// `num_active_channels`, `balance`, `confirmed_balance`, `unconfirmed_balance`,
     /// `seedAccess.state`, `seedAccess.requiresPassphrase`, cocoSession.state.
     /// It is not an arbitrary JSON query. `bolt11` extracts an invoice from
-    /// text; `lnd_invoice` extracts one from LND addinvoice JSON. Omit fields
-    /// except in `json_fields` mode. Private output cannot be read from the receipt.
+    /// text; `lnd_invoice` extracts one from LND addinvoice JSON. When no invoice
+    /// is extracted, the receipt shows bounded stderr, plus stdout for `bolt11`.
+    /// Omit fields except in `json_fields` mode. Private output cannot be read from the receipt.
     #[serde(default)]
     pub output: proofstorm_core::native::NativeOutput,
 }

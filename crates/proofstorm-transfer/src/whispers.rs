@@ -118,6 +118,43 @@ impl Whispers {
         Ok(Self { db, limits })
     }
 
+    /// Whether `owner` may start a command that saves `names`: every name it
+    /// doesn't already hold must fit the count cap, and the cell must not be full.
+    pub fn room(&self, owner: &str, names: &[&str]) -> Result<()> {
+        let (count, bytes, limits) = self.usage()?;
+        let mut new = 0;
+        for name in names {
+            let held: bool = self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM whispers WHERE owner=?1 AND name=?2)",
+                    params![owner, name],
+                    |r| r.get(0),
+                )
+                .map_err(storage)?;
+            new += u64::from(!held);
+        }
+        if count + new > limits.count {
+            return Err(WhisperError::Capacity("whisper count"));
+        }
+        if bytes >= limits.bytes {
+            return Err(WhisperError::Capacity("whisper bytes"));
+        }
+        Ok(())
+    }
+
+    /// Whisper count and bytes in the cell, with its caps.
+    pub fn usage(&self) -> Result<(u64, u64, WhisperLimits)> {
+        self.db
+            .query_row(
+                "SELECT count, bytes FROM whisper_usage WHERE singleton=1",
+                [],
+                |r| Ok((unsigned(r, 0)?, unsigned(r, 1)?)),
+            )
+            .map(|(count, bytes)| (count, bytes, self.limits))
+            .map_err(storage)
+    }
+
     /// Save or replace `owner`'s whisper. Replacing keeps the name's owner; a shared
     /// name stays unique in the cell.
     pub fn save(
@@ -173,12 +210,9 @@ impl Whispers {
         let size = value.len() as u64;
         let count = count + u64::from(previous.is_none());
         let bytes = bytes - previous.unwrap_or(0) + size;
-        if count > self.limits.count {
-            return Err(WhisperError::Capacity("whisper count"));
-        }
-        if bytes > self.limits.bytes {
-            return Err(WhisperError::Capacity("whisper bytes"));
-        }
+        // Caps are checked by `room` before a command runs. A save after the
+        // command ran is never refused for size: refusing would lose a value the
+        // command already made, such as a token a wallet sent.
         let sha256 = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(value));
         let saved_at = now().map_err(storage)?;
         tx.execute(
@@ -489,18 +523,26 @@ mod tests {
             count: 2,
             bytes: 10,
         });
+        w.room("a", &["x"]).unwrap();
         w.save("a", "x", false, "text", "op-1", b"12345").unwrap();
         w.save("a", "x", false, "text", "op-2", b"1234567").unwrap();
+        w.room("a", &["x", "y"])
+            .expect("one new name fits the count cap");
         w.save("a", "y", false, "text", "op-3", b"123").unwrap();
         assert_eq!(
-            w.save("a", "z", false, "text", "op-4", b"1"),
+            w.room("a", &["z"]),
             Err(WhisperError::Capacity("whisper count"))
         );
         assert_eq!(
-            w.save("a", "y", false, "text", "op-5", b"12345"),
-            Err(WhisperError::Capacity("whisper bytes"))
+            w.room("a", &["x"]),
+            Err(WhisperError::Capacity("whisper bytes")),
+            "a full cell starts no saving command, even a replacement"
         );
+        // A command that already ran still saves: a value is never lost to a cap.
+        w.save("a", "y", false, "text", "op-5", b"12345").unwrap();
+        assert_eq!(w.usage().unwrap().1, 12);
         w.delete("a", "y").unwrap();
+        w.room("a", &["z"]).unwrap();
         w.save("a", "z", false, "text", "op-6", b"123").unwrap();
         let (seen, value) = w.read("a", "x", true).unwrap();
         assert_eq!(value, b"1234567");

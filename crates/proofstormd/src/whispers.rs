@@ -75,7 +75,7 @@ pub(super) fn prepare(
         .filter(|(_, save)| save.share)
         .map(|(name, _)| name)
         .collect();
-    if names.is_empty() && shared.is_empty() {
+    if names.is_empty() && command.whisper.is_empty() {
         return Ok(None);
     }
     let unavailable = || {
@@ -85,6 +85,16 @@ pub(super) fn prepare(
         )
     };
     let store = open(cell, limits).map_err(|_| unavailable())?;
+    // Room is checked before running: once a command has run, its saves always
+    // land, because refusing then would lose a value it already made.
+    let saves: Vec<&str> = command.whisper.keys().map(String::as_str).collect();
+    if !saves.is_empty() {
+        match store.room(principal, &saves) {
+            Ok(()) => {}
+            Err(WhisperError::Capacity(limit)) => return Err(full(&store, limit)),
+            Err(_) => return Err(unavailable()),
+        }
+    }
     for name in shared {
         if store.taken(principal, name).map_err(|_| unavailable())? {
             return Err(refuse(
@@ -199,7 +209,8 @@ pub(super) async fn collect(
     let section = &receipt["whispers"];
     let saved: BTreeMap<String, WhisperShape> =
         serde_json::from_value(section["saved"].clone()).unwrap_or_default();
-    let mut missed = section["missed"].as_object().cloned().unwrap_or_default();
+    let missed = section["missed"].as_object().cloned().unwrap_or_default();
+    let mut notes = serde_json::Map::new();
     let mut kept = BTreeMap::new();
     if !saved.is_empty() {
         let total = saved.values().map(|shape| shape.bytes as usize).sum();
@@ -237,28 +248,93 @@ pub(super) async fn collect(
                     kept.insert(name, WhisperShape::of(value, save.share));
                 }
                 Err(WhisperError::Taken(_)) => {
-                    missed.insert(name, json!({"code":"whisper_name_taken"}));
-                }
-                Err(WhisperError::Capacity(limit)) => {
-                    let setting = if limit == "whisper count" {
-                        "controller.whisper_count"
-                    } else {
-                        "controller.whisper_bytes"
-                    };
-                    missed.insert(
+                    // Another agent shared this name while the command ran. Keep the
+                    // value as this agent's own whisper rather than lose it.
+                    store
+                        .save(
+                            &action.spec.principal_id,
+                            &name,
+                            false,
+                            whisper::kind(value),
+                            &action.spec.operation_id,
+                            value,
+                        )
+                        .map_err(|_| Error::LiveExec("whisper storage unavailable".into()))?;
+                    kept.insert(name.clone(), WhisperShape::of(value, false));
+                    notes.insert(
                         name,
-                        json!({"code":"whisper_limit_reached","limit":limit,"setting":setting}),
+                        json!("another agent shared this name while the command ran; saved as your private whisper"),
                     );
                 }
                 Err(_) => return Err(Error::LiveExec("whisper storage unavailable".into())),
             }
         }
     }
-    Ok(json!({"saved": kept, "missed": missed, "stored": true}))
+    let mut section = json!({"saved": kept, "missed": missed, "stored": true});
+    if !notes.is_empty() {
+        section["notes"] = json!(notes);
+    }
+    Ok(section)
+}
+
+/// A refusal that says how full the cell is and which setting raises the cap.
+fn full(store: &Whispers, limit: &str) -> Refusal {
+    let (count, bytes, caps) = store.usage().unwrap_or((0, 0, WhisperLimits::default()));
+    let (held, setting) = if limit == "whisper count" {
+        (
+            format!("{count} of {} whispers", caps.count),
+            "controller.whisper_count",
+        )
+    } else {
+        (
+            format!("{bytes} of {} whisper bytes", caps.bytes),
+            "controller.whisper_bytes",
+        )
+    };
+    refuse(
+        "whisper_limit_reached",
+        format!(
+            "this cell holds {held}; delete some with whisper_delete, or raise {setting} with storm config. The command was not started."
+        ),
+    )
 }
 
 /// Largest raw value a peek returns; larger ones go through a command's stdin.
-const MAX_PEEK_BYTES: usize = 64 * 1024;
+/// MCP results carry their content twice (structured and as text) inside a
+/// 32 KiB response, and the journal stores at most 32 KiB per result. Whisper
+/// answers stay under this, measured as JSON (escapes included).
+const ANSWER_BYTES: usize = 12 * 1024;
+/// Most whispers one list page returns, however small they are.
+const LIST_PAGE: u32 = 200;
+
+/// One list page from one more than a page of records: it stops at
+/// `LIST_PAGE` records or before its JSON passes `ANSWER_BYTES`, and names
+/// where the next page starts when more remain.
+fn list_page(
+    found: Vec<proofstorm_transfer::WhisperRecord>,
+) -> (Vec<proofstorm_transfer::WhisperRecord>, Option<String>) {
+    let total = found.len();
+    let mut page = Vec::new();
+    let mut size = 64;
+    for record in found {
+        let record_size = json_size(&record) + 1;
+        if page.len() == LIST_PAGE as usize
+            || (size + record_size > ANSWER_BYTES && !page.is_empty())
+        {
+            break;
+        }
+        size += record_size;
+        page.push(record);
+    }
+    let next = (page.len() < total)
+        .then(|| page.last().map(|record| record.name.clone()))
+        .flatten();
+    (page, next)
+}
+
+fn json_size(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |encoded| encoded.len())
+}
 
 /// Answer a list, peek or delete from the vault. No component runs.
 pub(super) async fn reconcile(
@@ -345,18 +421,20 @@ fn answer(
     };
     match request.method {
         WhisperMethod::List => {
-            const PAGE: u32 = 200;
-            let list = store
-                .list(principal, request.after.as_deref().unwrap_or(""), PAGE)
+            let found = store
+                .list(
+                    principal,
+                    request.after.as_deref().unwrap_or(""),
+                    LIST_PAGE + 1,
+                )
                 .map_err(|_| unavailable())?;
-            let next = (list.len() == PAGE as usize)
-                .then(|| list.last().map(|record| record.name.clone()))
-                .flatten();
-            Ok(json!({"whispers": list, "next_after": next}))
+            let (page, next) = list_page(found);
+            Ok(json!({"whispers": page, "next_after": next}))
         }
         WhisperMethod::Peek => {
             let name = named()?;
-            let (record, value) = match store.read(principal, name, request.raw) {
+            // Only a raw peek that returns the value records a reveal.
+            let (record, value) = match store.read(principal, name, false) {
                 Ok(found) => found,
                 Err(WhisperError::NotFound(_)) => return Err(not_found(&store, name)),
                 Err(_) => return Err(unavailable()),
@@ -373,12 +451,16 @@ fn answer(
                         "this whisper is binary; pass it to a command through stdin",
                     )
                 })?;
-                if value.len() > MAX_PEEK_BYTES {
+                if json_size(&text) > ANSWER_BYTES {
                     return Err(refuse(
                         "whisper_too_large_to_peek",
-                        "a raw peek returns at most 64 KiB; pass this whisper to a command through stdin",
+                        "a raw peek returns values up to about 12 KiB; use this whisper in a command as {{name}} instead",
                     ));
                 }
+                let (record, _) = store
+                    .read(principal, name, true)
+                    .map_err(|_| unavailable())?;
+                content["whisper"] = json!(record);
                 content["value"] = json!(text);
                 content["reminder"] = json!(format!(
                     "use {} in commands; never retype this value",
@@ -483,6 +565,31 @@ mod tests {
             .unwrap();
         assert_eq!(refused.code, "whisper_not_text");
         assert!(refused.message.contains("{{bin}}"));
+    }
+
+    #[test]
+    fn list_pages_fit_the_answer_size_and_say_where_to_continue() {
+        let record = |i: usize| proofstorm_transfer::WhisperRecord {
+            name: format!("page-whisper-{i:04}"),
+            mine: true,
+            shared: false,
+            kind: "cashu_token".into(),
+            bytes: 1800,
+            sha256: "a".repeat(64),
+            saved_at_unix: 1_795_000_000,
+            saved_by_operation: format!("seat-save-{i:08}-long-request-id"),
+            uses: 3,
+            revealed: false,
+        };
+        let (page, next) = list_page((0..201).map(record).collect());
+        assert!(
+            page.len() < 200,
+            "a full page of large records is cut by size"
+        );
+        assert!(json_size(&json!({"whispers": page, "next_after": next})) <= ANSWER_BYTES);
+        assert_eq!(next.as_deref(), Some(page.last().unwrap().name.as_str()));
+        let (all, none) = list_page((0..3).map(record).collect());
+        assert_eq!((all.len(), none), (3, None));
     }
 
     #[test]

@@ -106,7 +106,7 @@ pub fn entry() -> Result<()> {
             if let Some(task) = task {
                 process.current_dir(directory.join("source")).envs(task.env);
             }
-            return exec_failed(&argv[0], process.exec());
+            return exec_failed(&directory, &argv[0], process.exec());
         }
         "status" => match fs::read(directory.join("receipt.json")) {
             Ok(bytes) => std::io::stdout().write_all(&bytes)?,
@@ -164,7 +164,9 @@ fn start(directory: &Path) -> Result<()> {
 /// `exec` returns only on failure. A program missing from the image is the
 /// command's fault, not the runner's: say so in its own stderr, with the shell's
 /// exit codes (PS-51).
-fn exec_failed(program: &str, error: std::io::Error) -> Result<()> {
+/// The supervisor also puts the reason in the receipt as `command_error`, so an
+/// agent sees it in private output mode too, where stderr stays hidden.
+fn exec_failed(directory: &Path, program: &str, error: std::io::Error) -> Result<()> {
     let (code, runner_error) = match error.kind() {
         std::io::ErrorKind::NotFound => (127, "command_not_found"),
         std::io::ErrorKind::PermissionDenied => (126, "command_not_executable"),
@@ -174,6 +176,8 @@ fn exec_failed(program: &str, error: std::io::Error) -> Result<()> {
         "{}",
         json!({"runner_error": runner_error, "command": program})
     );
+    let note = json!({"code": runner_error, "command": program}).to_string();
+    let _ = write_private(&directory.join("command-error.json"), note.as_bytes());
     std::process::exit(code);
 }
 
@@ -279,17 +283,11 @@ fn save_whispers(
     let mut body = Vec::new();
     for (name, save) in &command.whisper {
         let value = if !succeeded {
-            Err(WhisperMiss {
-                code: "whisper_command_unsuccessful",
-                matches: None,
-            })
+            Err(WhisperMiss::code("whisper_command_unsuccessful"))
         } else if save.from == WhisperFrom::File {
             read_whisper_file(save.path.as_deref().unwrap_or_default())
         } else if !complete {
-            Err(WhisperMiss {
-                code: "whisper_output_incomplete",
-                matches: None,
-            })
+            Err(WhisperMiss::output_incomplete())
         } else {
             proofstorm_core::whisper::extract(save, out)
         };
@@ -311,10 +309,7 @@ fn save_whispers(
 }
 
 fn read_whisper_file(path: &str) -> std::result::Result<Vec<u8>, WhisperMiss> {
-    let miss = |code| WhisperMiss {
-        code,
-        matches: None,
-    };
+    let miss = WhisperMiss::code;
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(|_| miss("whisper_file_missing"))?
@@ -329,7 +324,7 @@ fn redact_receipt(receipt: &mut Value, values: &Values) {
     if values.is_empty() {
         return;
     }
-    for key in ["stdout", "stderr", "selected_output"] {
+    for key in ["stdout", "stderr", "selected_output", "command_error"] {
         if let Some(field) = receipt.get_mut(key) {
             redact_value(field, values);
         }
@@ -677,6 +672,11 @@ fn supervise(directory: &Path, task: Option<&proofstorm_core::workspace::TaskSta
             }
         }
         _ => (),
+    }
+    if let Ok(bytes) = bounded_file(&directory.join("command-error.json"), 8192)
+        && let Ok(note) = serde_json::from_slice::<Value>(&bytes)
+    {
+        receipt["command_error"] = note;
     }
     let mut values: Values = inputs.into_iter().collect();
     if !command.whisper.is_empty() {

@@ -151,7 +151,7 @@ spec:
                               type: string
                             line:
                               format: uint32
-                              minimum: 0.0
+                              minimum: 1.0
                               nullable: true
                               type: integer
                             path:

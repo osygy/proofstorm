@@ -311,6 +311,14 @@ fn a_missing_program_is_named_instead_of_a_runner_failure() {
             serde_json::from_str::<Value>(receipt["stderr"].as_str().unwrap()).unwrap(),
             json!({"runner_error": error, "command": program})
         );
+        // Private output hides stderr; the receipt still says why (QA 2026-11-27).
+        let private = h.start(json!([program, "-sS"]), json!({}));
+        let receipt = Harness::receipt(&private);
+        assert_eq!(receipt["stderr"], "");
+        assert_eq!(
+            receipt["command_error"],
+            json!({"code": error, "command": program})
+        );
     }
 }
 

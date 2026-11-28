@@ -117,6 +117,7 @@ pub struct WhisperSave {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
     pub line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -211,13 +212,30 @@ pub struct WhisperMiss {
     pub code: &'static str,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matches: Option<usize>,
+    /// What to do instead, when the code alone doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'static str>,
 }
 
 impl WhisperMiss {
-    const fn code(code: &'static str) -> Self {
+    #[must_use]
+    pub const fn code(code: &'static str) -> Self {
         Self {
             code,
             matches: None,
+            hint: None,
+        }
+    }
+
+    /// Stdout was cut off before the value could be taken from it.
+    #[must_use]
+    pub const fn output_incomplete() -> Self {
+        Self {
+            code: "whisper_output_incomplete",
+            matches: None,
+            hint: Some(
+                "stdout passed 1 MiB; write the value to a file and save it with from: file",
+            ),
         }
     }
 }
@@ -256,15 +274,28 @@ pub fn placeholders(text: &str) -> BTreeSet<String> {
     spans(text).into_iter().map(|(_, _, n)| n.into()).collect()
 }
 
-/// Every name a command uses, across argv, script and stdin.
+/// Every name a command uses, across argv, script and stdin. Proofstorm's own
+/// workspace requests carry an encoded task or file in their argv, which is data:
+/// a template or a task's control calls may contain `{{name}}` text that must
+/// reach the workspace byte for byte, so they use no whispers.
 #[must_use]
 pub fn used_names(argv: &[String], script: &str, stdin: Option<&str>) -> BTreeSet<String> {
+    if internal_workspace_request(argv) {
+        return BTreeSet::new();
+    }
     argv.iter()
         .map(String::as_str)
         .chain([script])
         .chain(stdin)
         .flat_map(placeholders)
         .collect()
+}
+
+/// A request Proofstorm sends to a workspace runner, not an agent's command.
+#[must_use]
+pub fn internal_workspace_request(argv: &[String]) -> bool {
+    argv.first().map(String::as_str) == Some(crate::workspace::WORKSPACE_RUNNER)
+        && argv.get(1).map(String::as_str) == Some("workspace")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,6 +422,7 @@ fn one<'a>(candidates: impl Iterator<Item = &'a str>) -> Result<Vec<u8>, Whisper
         count => Err(WhisperMiss {
             code: "whisper_ambiguous",
             matches: Some(count),
+            hint: None,
         }),
     }
 }
@@ -646,6 +678,13 @@ mod tests {
             used_names(&["a{{x}}".into()], "{{y}}", Some("{{z}}")).len(),
             3
         );
+        let workspace_request = [
+            crate::workspace::WORKSPACE_RUNNER.to_owned(),
+            "workspace".to_owned(),
+            "request".to_owned(),
+            r#"{"file":{"content":"Hello {{customer}}"}}"#.to_owned(),
+        ];
+        assert!(used_names(&workspace_request, "", None).is_empty());
     }
 
     #[test]
@@ -707,7 +746,8 @@ mod tests {
             extract(&matched, two.as_bytes()),
             Err(WhisperMiss {
                 code: "whisper_ambiguous",
-                matches: Some(2)
+                matches: Some(2),
+                hint: None,
             })
         );
         assert_eq!(

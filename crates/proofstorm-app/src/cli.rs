@@ -93,7 +93,7 @@ enum Command {
     Doctor,
     /// Show or change runtime settings; `setup` applies them.
     #[command(
-        long_about = "Show or change this installation's runtime settings in runtime.toml: the controller's CPU and memory, how much work it runs at once, and how long an action may wait to start. Run setup afterwards to apply them."
+        long_about = "Show or change this installation's runtime settings in runtime.toml: the controller's CPU and memory, how much work it runs at once, how long an action may wait to start, and how many whispers each cell may hold. Run setup afterwards to apply them."
     )]
     Config {
         #[command(subcommand)]

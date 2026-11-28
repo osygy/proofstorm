@@ -96,6 +96,16 @@ pub struct Change {
 ///
 /// Rejects unknown keys, values of the wrong kind and invalid combinations;
 /// nothing is written then.
+/// Bytes from a whole number or a binary size: `268435456`, `256Mi`, `1Gi`, `512Ki`.
+fn byte_size(value: &str) -> Option<i64> {
+    let (digits, unit) = ["Ki", "Mi", "Gi"]
+        .iter()
+        .zip([1_i64 << 10, 1 << 20, 1 << 30])
+        .find_map(|(suffix, unit)| value.strip_suffix(suffix).map(|digits| (digits, unit)))
+        .unwrap_or((value, 1));
+    digits.parse::<i64>().ok()?.checked_mul(unit)
+}
+
 pub fn set(home: &Path, pairs: &[String]) -> Result<Vec<Change>> {
     let mut document = document(home)?;
     let mut changes = Vec::new();
@@ -109,9 +119,24 @@ pub fn set(home: &Path, pairs: &[String]) -> Result<Vec<Change>> {
         let item = if key.quantity {
             toml_edit::value(value)
         } else {
-            let number: i64 = value
-                .parse()
-                .with_context(|| format!("{} must be a whole number, not {value:?}", key.name))?;
+            let bytes = key.name.ends_with("_bytes");
+            let number = if bytes {
+                byte_size(value)
+            } else {
+                value.parse::<i64>().ok()
+            }
+            .filter(|number| *number >= 0)
+            .with_context(|| {
+                format!(
+                    "{} must be a whole number of 0 or more{}, not {value:?}",
+                    key.name,
+                    if bytes {
+                        ", or a size such as 256Mi"
+                    } else {
+                        ""
+                    }
+                )
+            })?;
             toml_edit::value(number)
         };
         table(&mut document, &path).insert(field, item);
@@ -222,6 +247,24 @@ pub fn helm_args(settings: &RuntimeSettings) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_settings_take_sizes_and_counts_refuse_negatives() {
+        let home = tempfile::tempdir().unwrap();
+        set(home.path(), &["controller.whisper_bytes=256Mi".into()]).unwrap();
+        assert_eq!(
+            load(home.path()).unwrap().controller.whisper_bytes,
+            Some(268_435_456)
+        );
+        let error = set(home.path(), &["controller.whisper_count=-5".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("0 or more"), "{error}");
+        let error = set(home.path(), &["controller.whisper_bytes=lots".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("256Mi"), "{error}");
+    }
 
     #[test]
     fn set_keeps_comments_validates_and_round_trips() {

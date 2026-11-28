@@ -503,7 +503,9 @@ pub fn prefetch_cell_images(
 
 /// Only explicit, authorized cell mutations call this. Reads never start downloads.
 /// How long preparing an edit's images waits for another installation operation.
-const IMAGE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Concurrent cells queue behind one another's image pulls, which take minutes on
+/// a fresh runtime; the later pull then finds its images present (PS-50).
+const IMAGE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_mins(20);
 
 pub(crate) async fn prepare_images(
     installation: Installation,

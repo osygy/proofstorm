@@ -44,6 +44,22 @@ impl Cells {
             Capability::ExperimentRead,
             Capability::CellOperate,
         ])?;
+        // Pulling images takes minutes on a fresh runtime. Do it before the
+        // lifecycle guard, so other cells can be created, edited and closed
+        // meanwhile (PS-50). An invalid cell is reported by the checks below.
+        if let Ok(lock) = self
+            .store
+            .effective_catalog(&self.workspace, &self.principal)
+            .map_err(Error::from)
+            .and_then(|catalog| {
+                let effective = proofstorm_core::resolve_effective_cell(spec, &catalog)
+                    .map_err(|e| Error::problem("cell_invalid", e))?;
+                proofstorm_core::resolve_lock(&effective, &catalog)
+                    .map_err(|e| Error::problem("cell_invalid", e))
+            })
+        {
+            self.prepare_lock_images(&lock).await?;
+        }
         let _lifecycle = crate::lifecycle::guard(&self.store).await?;
         if expected_generation.is_some() || expected_instance_key.is_some() {
             let cell = self

@@ -1635,7 +1635,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "whisper_peek",
-        description = "Look at one whisper without its secret parts: kind, size, hash, first and last characters, and decoded facts (a cashu token's mint, unit, amount, proofs and locks; an invoice's amount, network, expiry and payment hash; an address's network and type). raw: true also returns the value itself, for the rare case that needs it (a bug report, a tool outside the cell); it is recorded as revealed. To use a whisper in a command, write {{name}} instead."
+        description = "Look at one whisper without its secret parts: kind, size, hash, first and last characters, and decoded facts (a cashu token's mint, unit, amount, proofs and locks; an invoice's amount, network, expiry and payment hash; an address's network and type). raw: true also returns the value itself (up to about 12 KiB), for the rare case that needs it (a bug report, a tool outside the cell); it is recorded as revealed. To use a whisper in a command, write {{name}} instead."
     )]
     async fn proofstorm_whisper_peek(
         &self,
@@ -2340,8 +2340,12 @@ impl ProofstormMcp {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
+        // Operation IDs are workspace-wide and clocks can be coarse (macOS steps in
+        // microseconds): the agent and the process keep two agents' IDs apart.
+        let agent = &proofstorm_core::digest_json(&self.principal)[7..19];
         let request_id = format!(
-            "whisper-{method}-{nanos:x}-{:x}",
+            "whisper-{method}-{agent}-{:x}-{nanos:x}-{:x}",
+            std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let mut request = proofstorm_app::cell::WhisperRequest {

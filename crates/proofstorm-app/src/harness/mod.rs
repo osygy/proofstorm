@@ -256,7 +256,9 @@ pub(crate) fn plan_confirmed(
 
 /// Apply only to a ready installation. An interrupted apply is safely repeatable.
 pub async fn apply(plan: AttachmentPlan) -> Result<Value> {
-    let _guard = Installation::lock(&plan.home)?;
+    // An image pull for a new cell holds the installation briefly between images;
+    // wait for it rather than fail an attachment at once (PS-50).
+    let _guard = Installation::lock_within(&plan.home, std::time::Duration::from_secs(120))?;
     ensure!(
         Installation::load(&plan.home)? == plan.installation,
         "installation changed while planning"

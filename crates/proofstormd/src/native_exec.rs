@@ -321,11 +321,35 @@ pub(super) fn helper_args(reference: &NativeExecutionRef, mode: &str) -> Vec<Str
     ]
 }
 
+/// Longest one native reconcile may take. Each helper call times out at 20 s, so a
+/// healthy start or poll stays well under this. A runtime call that hangs with no
+/// timeout of its own (QA 2026-11-27: one start held 290 s, then ran late) is cut
+/// off, logged by name and retried.
+const RECONCILE_LIMIT: Duration = Duration::from_secs(90);
+
+pub async fn reconcile(
+    action: &ProofstormCellAction,
+    cell: &proofstorm_kube::LoadedCell,
+    context: &Context,
+) -> Result<Action, Error> {
+    if let Ok(result) =
+        tokio::time::timeout(RECONCILE_LIMIT, reconcile_bounded(action, cell, context)).await
+    {
+        return result;
+    }
+    eprintln!(
+        "native action {} exceeded {} s in one reconcile; a runtime call stalled; retrying",
+        action.name_any(),
+        RECONCILE_LIMIT.as_secs()
+    );
+    Ok(Action::requeue(Duration::from_secs(1)))
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "installation and replay fence must precede the single native start"
 )]
-pub async fn reconcile(
+async fn reconcile_bounded(
     action: &ProofstormCellAction,
     cell: &proofstorm_kube::LoadedCell,
     context: &Context,
@@ -684,6 +708,17 @@ pub async fn reconcile(
         "native action namespace missing",
     ))?;
     let actions = Api::<ProofstormCellAction>::namespaced(context.client.clone(), &namespace);
+    // Preparing the start can take a while; a command whose start deadline passed
+    // meanwhile fails instead of running late (PS-44), like one that never began.
+    if super::start_deadline_passed(
+        action,
+        now_unix(),
+        i64::from(context.limits.start_deadline_seconds),
+    ) && let Some(next) = super::expire_unstarted_action(action, context).await?
+    {
+        remove_directory(&pods, &reference).await;
+        return Ok(next);
+    }
     // A conditional status write is the global start fence. Overlapping
     // controllers or a concurrent cancellation invalidate a stale start claim.
     // No command is launched unless this exact observed version wins the claim.

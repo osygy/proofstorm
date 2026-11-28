@@ -10,8 +10,10 @@ use proofstorm_kube::ProofstormCell;
 use proofstorm_store::{LifecycleGuard, RuntimeBinding, Store, StoreError};
 use std::time::Duration;
 
+/// Wait up to a minute for another lifecycle transition (create, edit, close).
+/// Image pulls happen before the guard, so transitions under it are short.
 pub async fn guard(store: &Store) -> Result<LifecycleGuard, Error> {
-    for _ in 0..100 {
+    for _ in 0..1200 {
         if let Some(guard) = store.try_lifecycle_guard()? {
             return Ok(guard);
         }

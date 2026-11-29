@@ -172,6 +172,38 @@ fn clusters_created_before_node_image_cleanup_keep_their_saved_configuration() {
 }
 
 #[test]
+fn new_clusters_get_a_fixed_subnet_and_older_clusters_keep_theirs() {
+    let root = tempfile::tempdir().unwrap();
+    let installation = Installation::initialize(root.path(), None, None).unwrap();
+    // Without it, Docker before 29.0.4 refuses every address pin.
+    assert_eq!(installation.cluster_config()["subnet"], "auto");
+    let mut saved = installation.cluster_config();
+    saved.as_object_mut().unwrap().remove("subnet");
+    let unchanged = serde_json::to_vec_pretty(&saved).unwrap();
+    fs::write(installation.cluster_config_path(), &unchanged).unwrap();
+    assert_eq!(
+        Installation::initialize(root.path(), None, None).unwrap(),
+        installation
+    );
+    assert_eq!(
+        fs::read(installation.cluster_config_path()).unwrap(),
+        unchanged
+    );
+    // A saved subnet is never replaced, and the missing one excuses nothing else.
+    for (key, value) in [("subnet", json!("172.30.0.0/16")), ("servers", json!(2))] {
+        let mut changed = saved.clone();
+        changed[key] = value;
+        let changed = serde_json::to_vec_pretty(&changed).unwrap();
+        fs::write(installation.cluster_config_path(), &changed).unwrap();
+        assert!(Installation::initialize(root.path(), None, None).is_err());
+        assert_eq!(
+            fs::read(installation.cluster_config_path()).unwrap(),
+            changed
+        );
+    }
+}
+
+#[test]
 fn k3s_pin_changes_explain_the_reset_and_keep_the_saved_configuration() {
     // Clusters created before node image cleanup get the same explanation.
     for predates_cleanup in [false, true] {

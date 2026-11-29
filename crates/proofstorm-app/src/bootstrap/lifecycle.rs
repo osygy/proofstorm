@@ -420,7 +420,7 @@ fn pin_addresses(
             && !pin(&|args| docker(home, args, 30), id, &network, *address)?
         {
             progress(&format!(
-                "Docker refused to pin {name} to {address}; it may change address on the next start"
+                "Docker refused to pin {name} to {address}; it may change address on the next start. Docker 29.0.4 or newer, or a runtime from storm setup --recreate (deletes all cells), keeps addresses fixed"
             ));
         }
     }

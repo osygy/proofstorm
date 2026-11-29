@@ -293,7 +293,7 @@ async fn suspend(
         progress("Waiting for active operations to finish");
         if journal.controller.is_none() {
             workloads::drain(installation, deadline).await?;
-            journal.controller = Some(workloads::controller(installation)?);
+            journal.controller = Some(workloads::controller(installation, deadline).await?);
             save(&installation.home, journal)?;
         }
         let controller = journal
@@ -301,12 +301,12 @@ async fn suspend(
             .as_ref()
             .context("controller snapshot missing")?;
         progress("Stopping controller");
-        workloads::scale(installation, controller, 0)?;
+        workloads::scale(installation, controller, 0, deadline).await?;
         workloads::wait_stopped(installation, std::slice::from_ref(controller), deadline).await?;
         if journal.workloads.is_none() {
             // Recheck after the controller exits; no admitted action may be abandoned.
             workloads::drain(installation, deadline).await?;
-            journal.workloads = Some(workloads::inventory(installation)?);
+            journal.workloads = Some(workloads::inventory(installation, deadline).await?);
             save(&installation.home, journal)?;
         }
         progress("Shutting down cell services; preserving volumes");
@@ -315,7 +315,7 @@ async fn suspend(
             .as_ref()
             .context("workload snapshot missing")?;
         for workload in workloads {
-            workloads::scale(installation, workload, 0)?;
+            workloads::scale(installation, workload, 0, deadline).await?;
         }
         workloads::wait_stopped(installation, workloads, deadline).await?;
         journal.workloads_stopped = true;
@@ -466,28 +466,28 @@ async fn resume(
             .controller
             .as_ref()
             .context("controller snapshot missing")?;
-        workloads::scale(installation, controller, 0)?;
+        workloads::scale(installation, controller, 0, deadline).await?;
         workloads::wait_stopped(installation, std::slice::from_ref(controller), deadline).await?;
         let (persistent, stateless): (Vec<_>, Vec<_>) = workloads
             .iter()
             .cloned()
             .partition(|workload| workload.persistent);
         for workload in &stateless {
-            workloads::scale(installation, workload, 0)?;
+            workloads::scale(installation, workload, 0, deadline).await?;
         }
         workloads::wait_stopped(installation, &stateless, deadline).await?;
         // Volumes fix their pods' nodes, and a pod that mounts another component's
         // volume follows it. Start those first so placement settles before the rest.
         for workload in &persistent {
-            workloads::scale(installation, workload, workload.replicas)?;
+            workloads::scale(installation, workload, workload.replicas, deadline).await?;
         }
         workloads::wait_scheduled(installation, &persistent, deadline).await?;
         for workload in &stateless {
-            workloads::scale(installation, workload, workload.replicas)?;
+            workloads::scale(installation, workload, workload.replicas, deadline).await?;
         }
     }
     if let Some(controller) = &journal.controller {
-        workloads::scale(installation, controller, controller.replicas)?;
+        workloads::scale(installation, controller, controller.replicas, deadline).await?;
     }
     progress("Waiting for controller and cell services");
     workloads::wait_ready(installation, journal.workloads.as_deref(), deadline).await

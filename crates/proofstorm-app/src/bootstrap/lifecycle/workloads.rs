@@ -21,10 +21,41 @@ pub(super) struct Workload {
     selector: BTreeMap<String, String>,
 }
 
+/// Marks a kubectl request that failed, as opposed to a refusal made here.
+#[derive(Debug)]
+struct ApiRequest;
+
+impl std::fmt::Display for ApiRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Kubernetes API request failed")
+    }
+}
+
+fn kubectl(installation: &Installation, args: &[&str]) -> Result<String> {
+    kube(installation, args).context(ApiRequest)
+}
+
+/// Right after the runtime starts, the API can drop a request even once it
+/// reports ready. Retry failed requests until the transition's deadline;
+/// refusals made here (a replaced workload, replicas changed elsewhere) fail
+/// at once.
+async fn steady<T>(deadline: Instant, mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    loop {
+        match attempt() {
+            Err(error)
+                if error.downcast_ref::<ApiRequest>().is_some() && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 fn get(installation: &Installation, args: &[&str]) -> Result<Value> {
     let mut args = args.to_vec();
     args.extend(["-o", "json"]);
-    serde_json::from_str(&kube(installation, &args)?).map_err(Into::into)
+    serde_json::from_str(&kubectl(installation, &args)?).map_err(Into::into)
 }
 
 fn items(value: &Value) -> Result<&Vec<Value>> {
@@ -80,29 +111,38 @@ fn snapshot(value: &Value) -> Result<Workload> {
     })
 }
 
-pub(super) fn controller(installation: &Installation) -> Result<Workload> {
-    snapshot(&get(
-        installation,
-        &[
-            "get",
-            "deployment/proofstormd",
-            "-n",
-            crate::config::DEFAULT_NAMESPACE,
-        ],
-    )?)
+pub(super) async fn controller(installation: &Installation, deadline: Instant) -> Result<Workload> {
+    steady(deadline, || {
+        snapshot(&get(
+            installation,
+            &[
+                "get",
+                "deployment/proofstormd",
+                "-n",
+                crate::config::DEFAULT_NAMESPACE,
+            ],
+        )?)
+    })
+    .await
 }
 
-pub(super) fn inventory(installation: &Installation) -> Result<Vec<Workload>> {
-    let value = get(
-        installation,
-        &[
-            "get",
-            "deployments,statefulsets",
-            "-A",
-            "-l",
-            proofstorm_kube::INSTANCE_LABEL,
-        ],
-    )?;
+pub(super) async fn inventory(
+    installation: &Installation,
+    deadline: Instant,
+) -> Result<Vec<Workload>> {
+    let value = steady(deadline, || {
+        get(
+            installation,
+            &[
+                "get",
+                "deployments,statefulsets",
+                "-A",
+                "-l",
+                proofstorm_kube::INSTANCE_LABEL,
+            ],
+        )
+    })
+    .await?;
     items(&value)?.iter().map(snapshot).collect()
 }
 
@@ -124,7 +164,18 @@ fn object(installation: &Installation, workload: &Workload) -> Result<Value> {
     Ok(value)
 }
 
-pub(super) fn scale(installation: &Installation, workload: &Workload, replicas: u32) -> Result<()> {
+/// Re-reading before every patch makes a retry safe: a patch that landed
+/// though its reply was lost now reads as already scaled.
+pub(super) async fn scale(
+    installation: &Installation,
+    workload: &Workload,
+    replicas: u32,
+    deadline: Instant,
+) -> Result<()> {
+    steady(deadline, || scale_once(installation, workload, replicas)).await
+}
+
+fn scale_once(installation: &Installation, workload: &Workload, replicas: u32) -> Result<()> {
     let value = object(installation, workload)?;
     let current = value["spec"]["replicas"].as_u64().unwrap_or(1);
     ensure!(
@@ -141,7 +192,7 @@ pub(super) fn scale(installation: &Installation, workload: &Workload, replicas: 
         {"op":"replace","path":"/spec/replicas","value":replicas}
     ])
     .to_string();
-    kube(
+    kubectl(
         installation,
         &[
             "patch",
@@ -182,18 +233,21 @@ pub(super) async fn wait_scheduled(
     loop {
         let mut scheduled = true;
         for workload in workloads.iter().filter(|workload| workload.replicas > 0) {
-            object(installation, workload)?;
-            let pods = get(
-                installation,
-                &[
-                    "get",
-                    "pods",
-                    "-n",
-                    &workload.namespace,
-                    "-l",
-                    &selector(workload),
-                ],
-            )?;
+            let pods = steady(deadline, || {
+                object(installation, workload)?;
+                get(
+                    installation,
+                    &[
+                        "get",
+                        "pods",
+                        "-n",
+                        &workload.namespace,
+                        "-l",
+                        &selector(workload),
+                    ],
+                )
+            })
+            .await?;
             scheduled &= items(&pods)?
                 .iter()
                 .filter(|pod| {
@@ -233,12 +287,15 @@ pub(super) async fn wait_stopped(
     loop {
         let mut stopped = true;
         for workload in workloads {
-            object(installation, workload)?;
             let selector = selector(workload);
-            let pods = get(
-                installation,
-                &["get", "pods", "-n", &workload.namespace, "-l", &selector],
-            )?;
+            let pods = steady(deadline, || {
+                object(installation, workload)?;
+                get(
+                    installation,
+                    &["get", "pods", "-n", &workload.namespace, "-l", &selector],
+                )
+            })
+            .await?;
             stopped &= items(&pods)?.is_empty();
         }
         if stopped {
@@ -274,26 +331,29 @@ fn cell_settled(cell: &Value) -> bool {
 
 pub(super) async fn drain(installation: &Installation, deadline: Instant) -> Result<()> {
     loop {
-        let actions = get(
-            installation,
-            &[
-                "get",
-                "proofstormcellactions,proofstormcandidatebuilds",
-                "-n",
-                crate::config::DEFAULT_NAMESPACE,
-            ],
-        )?;
-        let cells = get(
-            installation,
-            &[
-                "get",
-                "proofstormcells",
-                "-n",
-                crate::config::DEFAULT_NAMESPACE,
-            ],
-        )?;
+        let (actions, cells, pods) = steady(deadline, || {
+            let actions = get(
+                installation,
+                &[
+                    "get",
+                    "proofstormcellactions,proofstormcandidatebuilds",
+                    "-n",
+                    crate::config::DEFAULT_NAMESPACE,
+                ],
+            )?;
+            let cells = get(
+                installation,
+                &[
+                    "get",
+                    "proofstormcells",
+                    "-n",
+                    crate::config::DEFAULT_NAMESPACE,
+                ],
+            )?;
+            Ok((actions, cells, get(installation, &["get", "pods", "-A"])?))
+        })
+        .await?;
         let settled = items(&cells)?.iter().all(cell_settled);
-        let pods = get(installation, &["get", "pods", "-A"])?;
         let jobs_idle = items(&pods)?.iter().all(|pod| {
             !pod["metadata"]["ownerReferences"]
                 .as_array()
@@ -337,14 +397,15 @@ pub(super) async fn wait_ready(
     let workloads = if let Some(saved) = saved {
         saved
     } else {
-        current = inventory(installation)?;
+        current = inventory(installation, deadline).await?;
         &current
     };
     loop {
         let controller_health = healthy(installation, &expected);
         let mut unready = Vec::new();
         for workload in workloads {
-            if !ready(workload, &object(installation, workload)?) {
+            let value = steady(deadline, || object(installation, workload)).await?;
+            if !ready(workload, &value) {
                 unready.push(format!("{}/{}", workload.namespace, workload.name));
             }
         }
@@ -363,6 +424,48 @@ pub(super) async fn wait_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dropped() -> anyhow::Error {
+        anyhow::anyhow!("kubectl failed (exit status: 1); check Docker/network access and retry")
+            .context(ApiRequest)
+    }
+
+    #[tokio::test]
+    async fn failed_api_requests_retry_until_the_deadline_and_refusals_fail_at_once() {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut attempts = 0;
+        let value = steady(deadline, || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(dropped())
+            } else {
+                Ok(attempts)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(value, 3);
+
+        let mut refusals = 0;
+        let refused = steady(deadline, || -> Result<()> {
+            refusals += 1;
+            anyhow::bail!("workload chain was replaced; refusing to change it")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refusals, 1);
+        assert!(refused.to_string().contains("was replaced"));
+
+        let mut late = 0;
+        let expired = steady(Instant::now(), || -> Result<()> {
+            late += 1;
+            Err(dropped())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(late, 1);
+        assert!(format!("{expired:#}").contains("check Docker/network access"));
+    }
 
     #[test]
     fn drain_uses_generation_annotation_and_both_action_phase_encodings() {

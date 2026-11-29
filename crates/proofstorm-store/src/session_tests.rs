@@ -1,5 +1,5 @@
 use super::*;
-use proofstorm_core::{CellSpec, PrivateTransferScope, PublishedRevision, SessionPhase};
+use proofstorm_core::{CellSpec, PublishedRevision, SessionPhase};
 use serde_json::json;
 fn seed(store: &Store) {
     store
@@ -201,8 +201,8 @@ fn submit(store: &Store, actor: &str, session: &str, id: &str) -> CellOperation 
             "experiment",
             session,
             id,
-            OperationKind::PrivateTransfer,
-            &json!({"transfer":{"transferMethod":"status","component":"wallet-b","reference":"payload-one"}}),
+            OperationKind::Whisper,
+            &json!({"action":{"method":"list"}}),
             id,
             Capability::ComponentExecLive,
         )
@@ -312,109 +312,6 @@ fn observation_is_pure_and_completion_advances_last_activity() {
             > 0
     );
 }
-#[test]
-fn private_permissions_survive_session_finish_but_explicit_revocation_still_works() {
-    let store = Store::memory().unwrap();
-    seed(&store);
-    store
-        .revoke("workspace", "receiver", Capability::CellOperate)
-        .unwrap();
-    let scope = PrivateTransferScope {
-        issuer_principal_id: "sender".into(),
-        component: "wallet-b".into(),
-        mint: "mint".into(),
-        reference: "payload-one".into(),
-        receive_command_digest: format!("sha256:{}", "a".repeat(64)),
-    };
-    let session = store
-        .start_session(
-            "workspace",
-            "sender",
-            "experiment",
-            "sender-session",
-            "start",
-        )
-        .unwrap();
-    store
-        .issue_private_access(
-            "workspace",
-            "sender",
-            "receiver",
-            "access-one",
-            "instance",
-            &scope,
-            "issue",
-        )
-        .unwrap();
-    store
-        .finish_session("workspace", "sender", &session.id, "finish")
-        .unwrap();
-    let accepted = submit(&store, "receiver", "", "received-status");
-    assert!(store.operation_access_scope(&accepted).unwrap().is_some());
-    store
-        .revoke("workspace", "receiver", Capability::ArtifactRead)
-        .unwrap();
-    assert_eq!(
-        store
-            .operation_for_submission("workspace", "receiver", &accepted.id)
-            .unwrap(),
-        accepted
-    );
-    assert!(matches!(
-        store.operation_for_submission("workspace", "sender", &accepted.id),
-        Err(StoreError::OperationOwnerMismatch { .. })
-    ));
-    store
-        .grant("workspace", "receiver", Capability::ArtifactRead)
-        .unwrap();
-    assert!(
-        store
-            .create_operation(
-                "workspace",
-                "receiver",
-                "instance",
-                "experiment",
-                "",
-                "unbound",
-                OperationKind::ComponentExecLive,
-                &json!({"component":"wallet-b","argv":["arbitrary"]}),
-                "unbound",
-                Capability::ComponentExecLive
-            )
-            .is_err()
-    );
-    store
-        .revoke_private_access("workspace", "sender", "access-one")
-        .unwrap();
-    assert!(matches!(
-        store.operation_for_submission("workspace", "receiver", &accepted.id),
-        Err(StoreError::AccessDenied { .. })
-    ));
-    assert!(
-        store
-            .create_operation(
-                "workspace",
-                "receiver",
-                "instance",
-                "experiment",
-                "",
-                "after-revoke",
-                OperationKind::PrivateTransfer,
-                &json!({"transfer":{"transferMethod":"status","component":"wallet-b","reference":"payload-one"}}),
-                "after-revoke",
-                Capability::ComponentExecLive
-            )
-            .is_err()
-    );
-    assert_eq!(
-        store
-            .operation("workspace", "receiver", "received-status")
-            .unwrap()
-            .phase,
-        OperationPhase::Pending
-    );
-}
-
 fn implicit_submit(store: &Store, actor: &str, id: &str) -> Result<CellOperation, StoreError> {
     store.create_operation(
         "workspace",
@@ -423,8 +320,8 @@ fn implicit_submit(store: &Store, actor: &str, id: &str) -> Result<CellOperation
         "",
         "",
         id,
-        OperationKind::PrivateTransfer,
-        &json!({"transfer":{"transferMethod":"status","component":"wallet-b","reference":"payload-one"},"experiment_id":""}),
+        OperationKind::Whisper,
+        &json!({"action":{"method":"list"},"experiment_id":""}),
         id,
         Capability::ComponentExecLive,
     )
@@ -536,8 +433,8 @@ fn denied_calls_do_not_create_runs_and_closed_defaults_roll_forward_explicitly()
         &op.experiment_id,
         "",
         "explicit-closed-run",
-        OperationKind::PrivateTransfer,
-        &json!({"transfer":{"transferMethod":"status","component":"wallet-b","reference":"payload-one"}}),
+        OperationKind::Whisper,
+        &json!({"action":{"method":"list"}}),
         "explicit-closed-run",
         Capability::ComponentExecLive,
     );
@@ -558,8 +455,8 @@ fn denied_calls_do_not_create_runs_and_closed_defaults_roll_forward_explicitly()
         "missing-run",
         "",
         "wrong-run",
-        OperationKind::PrivateTransfer,
-        &json!({"transfer":{"transferMethod":"status","component":"wallet-b","reference":"payload-one"}}),
+        OperationKind::Whisper,
+        &json!({"action":{"method":"list"}}),
         "wrong-run",
         Capability::ComponentExecLive,
     );

@@ -77,10 +77,7 @@ pub use evidence::{
     EVIDENCE_API_VERSION, EVIDENCE_MEDIA_TYPE, EvidenceAction, EvidenceArtifact, EvidenceBundle,
     EvidenceBundleContent, EvidenceInstance,
 };
-pub use experiment::{
-    Experiment, ExperimentPhase, PrivateAccessGrant, PrivateReceiveCommand, PrivateTransferScope,
-    Session, SessionPhase,
-};
+pub use experiment::{Experiment, ExperimentPhase, Session, SessionPhase};
 pub use instance::{
     CellInstance, CellInstanceStatus, ComponentCondition, ComponentStatus, InstancePhase,
     InventoryEntry, MAX_COMPONENT_CONDITIONS, MAX_CONDITION_MESSAGE_BYTES, ProtocolObservation,
@@ -120,6 +117,6 @@ pub mod native;
 pub mod native_settings;
 pub mod workspace;
 
-pub mod private_io;
+pub mod whisper;
 
 pub mod mcp;

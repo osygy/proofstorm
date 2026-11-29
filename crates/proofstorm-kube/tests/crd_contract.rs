@@ -82,10 +82,6 @@ fn native_action_fields_survive_the_structural_schema() {
     // structural union. Check the actual serialized request against that union.
     let action =
         proofstorm_kube::CellAction::ComponentExecLive(proofstorm_kube::ComponentExecLiveAction {
-            private_payload: Some(proofstorm_core::private_io::PayloadBinding::Consume {
-                reference: "payload-ref".into(),
-                input: proofstorm_core::private_io::InputBinding::Argv { index: 2 },
-            }),
             component: "wallet".into(),
             script: String::new(),
             argv: vec!["cdk-cli".into(), "--version".into()],
@@ -94,6 +90,14 @@ fn native_action_fields_survive_the_structural_schema() {
                 mode: proofstorm_core::native::OutputMode::JsonFields,
                 fields: vec!["status".into()],
             },
+            whisper: std::collections::BTreeMap::from([(
+                "tok".into(),
+                serde_json::from_value(
+                    serde_json::json!({"from":"match","pattern":"cashu_token","share":true}),
+                )
+                .unwrap(),
+            )]),
+            stdin: Some("{{tok}}".into()),
         });
     let request = serde_json::to_value(action).unwrap();
     let crd = serde_json::to_value(ProofstormCellAction::crd()).unwrap();
@@ -104,18 +108,16 @@ fn native_action_fields_survive_the_structural_schema() {
             "CRD drops native field {field}"
         );
     }
-    for field in ["kind", "reference", "input"] {
-        assert!(
-            properties["privatePayload"]["properties"]
-                .get(field)
-                .is_some()
-        );
+    // One union schema covers every action kind, so no parameter may be required:
+    // a required field would make Kubernetes refuse every other kind's actions.
+    let parameters = crd
+        .pointer("/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/action/properties/parameters")
+        .unwrap();
+    assert!(parameters.get("required").is_none(), "{parameters}");
+    let save = &properties["whisper"]["additionalProperties"]["properties"];
+    for field in ["from", "pattern", "share"] {
+        assert!(save.get(field).is_some(), "CRD drops whisper field {field}");
     }
-    assert!(
-        properties["privatePayload"]["properties"]["input"]["properties"]
-            .get("index")
-            .is_some()
-    );
     for field in request["parameters"]["output"].as_object().unwrap().keys() {
         assert!(
             properties["output"]["properties"].get(field).is_some(),
@@ -169,36 +171,4 @@ fn checked_in_crds_match_typed_contracts() {
             .unwrap_or_else(|error| panic!("read checked-in {name}: {error}"));
         assert_eq!(generated, checked_in, "regenerate CRD {name}");
     }
-}
-
-#[test]
-fn recipient_scope_and_handoff_survive_structural_schema() {
-    let crd = serde_json::to_value(ProofstormCellAction::crd()).unwrap();
-    let spec = crd
-        .pointer("/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties")
-        .unwrap();
-    let scope = &spec["accessScope"]["properties"]["scope"];
-    for field in [
-        "issuer_principal_id",
-        "component",
-        "mint",
-        "reference",
-        "receive_command_digest",
-    ] {
-        assert!(scope["properties"].get(field).is_some());
-        assert!(
-            scope["required"]
-                .as_array()
-                .unwrap()
-                .contains(&serde_json::json!(field))
-        );
-    }
-    let parameters = &spec["action"]["properties"]["parameters"]["properties"];
-    assert!(parameters.get("recipientGrantId").is_some());
-    assert!(
-        parameters["transferMethod"]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("handoff"))
-    );
 }

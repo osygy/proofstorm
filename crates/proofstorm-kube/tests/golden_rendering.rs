@@ -1887,7 +1887,6 @@ fn full_baseline_cell_matches_its_golden_contract() {
     let action = ProofstormCellAction::new(
         "golden-native-exec",
         ProofstormCellActionSpec {
-            access_scope: None,
             cell_name: "golden-cell".into(),
             workspace_id: "workspace-golden".into(),
             instance_id: "instance-golden".into(),

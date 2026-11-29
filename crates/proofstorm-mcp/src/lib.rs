@@ -106,9 +106,6 @@ pub struct CellExecRequest {
     /// Shell script instead of argv. Its exit status describes the shell.
     #[serde(default)]
     pub script: String,
-    /// Optional opaque custody binding. Discover `private_transfer` and `private_access_issue`.
-    #[serde(default)]
-    pub private_payload: Option<proofstorm_core::private_io::PayloadBinding>,
     /// Optional run grouping; ordinary commands receive automatic attribution.
     #[serde(default)]
     pub run_id: String,
@@ -124,10 +121,58 @@ pub struct CellExecRequest {
     /// `num_active_channels`, `balance`, `confirmed_balance`, `unconfirmed_balance`,
     /// `seedAccess.state`, `seedAccess.requiresPassphrase`, cocoSession.state.
     /// It is not an arbitrary JSON query. `bolt11` extracts an invoice from
-    /// text; `lnd_invoice` extracts one from LND addinvoice JSON. Omit fields
-    /// except in `json_fields` mode. Private output cannot be read from the receipt.
+    /// text; `lnd_invoice` extracts one from LND addinvoice JSON. When no invoice
+    /// is extracted, the receipt shows bounded stderr, plus stdout for `bolt11`.
+    /// Omit fields except in `json_fields` mode. Private output cannot be read from the receipt.
     #[serde(default)]
     pub output: proofstorm_core::native::NativeOutput,
+    /// Whisper part of the output: keep a long value (token, invoice, address,
+    /// key) under a name, without it ever reaching you. A later command uses it
+    /// as `{{name}}` in argv, script or stdin, on any component; never retype one.
+    /// Example: `{"tok":{"from":"match","pattern":"cashu_token"}}`. Sources:
+    /// `stdout`; `json_field` + `field` (dots nest); `match` + `pattern`
+    /// (`cashu_token`, `bolt11`, `bolt12`, `bitcoin_address`, `pubkey`, `hex32`);
+    /// `prefix` + `prefix`; `line` + `line`; `file` + `path`. Saved only on exit 0
+    /// with exactly one match. Private to you unless `"share": true` (every agent
+    /// on the cell). The receipt shows each whisper's kind, size and hash under
+    /// `whispers`, or why it was missed, and public output shows `{{name}}` in
+    /// place of the value.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub whisper: std::collections::BTreeMap<String, proofstorm_core::whisper::WhisperSave>,
+    /// Text for the command's stdin. `{{name}}` puts a whisper in, byte for byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WhisperListRequest {
+    /// The cell.
+    pub name: String,
+    /// Continue after this whisper name: the previous page's `next_after`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WhisperPeekRequest {
+    /// The cell.
+    pub name: String,
+    /// The whisper's name.
+    pub whisper: String,
+    /// Also return the value. Rarely needed; recorded as revealed.
+    #[serde(default)]
+    pub raw: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WhisperDeleteRequest {
+    /// The cell.
+    pub name: String,
+    /// The whisper's name.
+    pub whisper: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -512,7 +557,7 @@ pub struct ComponentControlRequest {
 
 pub use proofstorm_app::cell::{
     ComponentExecRequest, ComponentLogsRequest, NativeExecutionRequest, NetworkHealRequest,
-    NetworkPartitionRequest, NetworkProbeRequest, PrivateTransferInput, PrivateTransferRequest,
+    NetworkPartitionRequest, NetworkProbeRequest,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -557,27 +602,6 @@ pub struct RunFinishRequest {
     pub experiment_id: String,
     #[serde(rename = "request_id")]
     pub idempotency_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PrivateAccessRequest {
-    pub receive: proofstorm_core::PrivateReceiveCommand,
-    #[serde(rename = "name")]
-    pub instance_id: String,
-    pub recipient_principal_id: String,
-    pub recipient_grant_id: String,
-    pub component: String,
-    pub mint: String,
-    pub reference: String,
-    #[serde(rename = "request_id")]
-    pub idempotency_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PrivateAccessIdRequest {
-    pub grant_id: String,
 }
 
 const fn default_status_list_limit() -> u32 {
@@ -833,7 +857,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "cell_exec",
-        description = "Run one native argv command in a named cell without managing experiment or session IDs. Reuse request_id for an exact retry, and choose a new request_id for a new action. Returns operation_id: pass that exact value to operation_wait, operation_status or operation_cancel. Output defaults to private. Check native exit_code, cleanup_verified and projection_succeeded; phase alone does not describe command success or payment settlement."
+        description = "Run one native argv command in a named cell without managing experiment or session IDs. Reuse request_id for an exact retry, and choose a new request_id for a new action. Returns operation_id: pass that exact value to operation_wait, operation_status or operation_cancel. Output defaults to private. Check native exit_code, cleanup_verified and projection_succeeded; phase alone does not describe command success or payment settlement. To carry a long value (cashu token, invoice, address, key) to another command, whisper it: `whisper` keeps it under a name, then `{{name}}` in a later command's argv, script or stdin puts it in. Never copy one by hand."
     )]
     async fn proofstorm_cell_exec(
         &self,
@@ -841,11 +865,13 @@ impl ProofstormMcp {
     ) -> Result<CallToolResult, ErrorData> {
         self.authorize(Capability::ComponentExecLive)?;
         proofstorm_core::native::NativeCommand {
-            private_io: None,
             script: request.script.clone(),
             argv: request.argv.clone(),
             timeout_seconds: request.timeout_seconds,
             output: request.output.clone(),
+            whisper: request.whisper.clone(),
+            stdin: request.stdin.clone(),
+            ..Default::default()
         }
         .validate()
         .map_err(|message| native_command_error(message, &request.output))?;
@@ -861,9 +887,10 @@ impl ProofstormMcp {
                 component: request.component,
                 script: request.script,
                 argv: request.argv,
-                private_payload: request.private_payload,
                 timeout_seconds: request.timeout_seconds,
                 output: request.output,
+                whisper: request.whisper,
+                stdin: request.stdin,
             })
             .await
             .map_err(app_error)?;
@@ -1507,69 +1534,6 @@ impl ProofstormMcp {
         session_directory::read(&self.store, &self.workspace, &self.principal, &request)
     }
     #[tool(
-        name = "private_access_issue",
-        description = "Authorize a different principal to receive one private transfer using the exact approved wallet command. Independent of sessions. No broad cell permissions are granted; handoff must still bind the captured transfer."
-    )]
-    async fn proofstorm_private_access_issue(
-        &self,
-        Parameters(mut request): Parameters<PrivateAccessRequest>,
-    ) -> Result<Json<proofstorm_core::PrivateAccessGrant>, ErrorData> {
-        self.authorize(Capability::CellOperate)?;
-        request.instance_id =
-            self.resolve_reference(&request.instance_id, Capability::ComponentExecLive)?;
-        request.receive.validate().map_err(invalid_operation)?;
-        let scope = proofstorm_core::PrivateTransferScope {
-            issuer_principal_id: self.principal.clone(),
-            component: request.component,
-            mint: request.mint,
-            reference: request.reference,
-            receive_command_digest: request.receive.digest(),
-        };
-        let grant = self
-            .store
-            .issue_private_access(
-                &self.workspace,
-                &self.principal,
-                &request.recipient_principal_id,
-                &request.recipient_grant_id,
-                &request.instance_id,
-                &scope,
-                &request.idempotency_key,
-            )
-            .map_err(store_error)?;
-        self.runtime()?.private_access(&grant).await?;
-        Ok(Json(grant))
-    }
-    #[tool(
-        name = "private_access_revoke",
-        description = "Revoke one private-transfer permission. Does not finish or restrict any session."
-    )]
-    async fn proofstorm_private_access_revoke(
-        &self,
-        Parameters(request): Parameters<PrivateAccessIdRequest>,
-    ) -> Result<Json<proofstorm_core::PrivateAccessGrant>, ErrorData> {
-        let grant = self
-            .store
-            .revoke_private_access(&self.workspace, &self.principal, &request.grant_id)
-            .map_err(store_error)?;
-        self.runtime()?.private_access(&grant).await?;
-        Ok(Json(grant))
-    }
-    #[tool(
-        name = "private_access_read",
-        description = "Read one private-transfer permission and its explicit revocation state."
-    )]
-    fn proofstorm_private_access_read(
-        &self,
-        Parameters(request): Parameters<PrivateAccessIdRequest>,
-    ) -> Result<Json<proofstorm_core::PrivateAccessGrant>, ErrorData> {
-        self.store
-            .private_access(&self.workspace, &self.principal, &request.grant_id)
-            .map(Json)
-            .map_err(store_error)
-    }
-
-    #[tool(
         name = "component_restart",
         description = "Restart any running cell component, whether its workload is a Deployment or StatefulSet, and wait for the exact accepted rollout to become ready. Use this for mints and wallets as well as Bitcoin and Lightning nodes"
     )]
@@ -1650,26 +1614,63 @@ impl ProofstormMcp {
     }
 
     #[tool(
-        name = "private_transfer",
-        description = "Reserve, inspect, deliver or release private byte custody between wallets with independent private-transfer permissions. prepare requires component, destinationComponent and maximumBytes; status/deliver/release require component and reference; handoff also requires recipientGrantId from private_access_issue, and binds a completed capture before delivery. Invalid input creates no operation. Returns an operation whose artifact contains metadata and an opaque reference. Use cell_exec.private_payload for native export/import. Delivery and native exit do not establish redemption."
+        name = "whisper_list",
+        description = "List the whispers you can use in a cell: your own and shared ones, with kind, size, hash, uses and whether a raw peek revealed them. Never their values. Pass next_after as after for the next page."
     )]
-    async fn proofstorm_private_transfer(
+    async fn proofstorm_whisper_list(
         &self,
-        Parameters(mut request): Parameters<PrivateTransferRequest>,
-    ) -> Result<Json<CellOperation>, ErrorData> {
-        self.authorize(Capability::ComponentExecLive)?;
-        request.transfer.validate().map_err(app_error)?;
-        self.normalize_action(
-            &mut request.instance_id,
-            &request.operation_id,
-            &mut request.idempotency_key,
-            Capability::ComponentExecLive,
-        )?;
-        self.cells()?
-            .private_transfer(request)
-            .await
-            .map(Json)
-            .map_err(app_error)
+        Parameters(request): Parameters<WhisperListRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.whisper_call(
+            request.name,
+            proofstorm_kube::WhisperAction {
+                method: proofstorm_kube::WhisperMethod::List,
+                whisper_name: None,
+                raw: false,
+                after: request.after,
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        name = "whisper_peek",
+        description = "Look at one whisper without its secret parts: kind, size, hash, first and last characters, and decoded facts (a cashu token's mint, unit, amount, proofs and locks; an invoice's amount, network, expiry and payment hash; an address's network and type). raw: true also returns the value itself (up to about 12 KiB), for the rare case that needs it (a bug report, a tool outside the cell); it is recorded as revealed. To use a whisper in a command, write {{name}} instead."
+    )]
+    async fn proofstorm_whisper_peek(
+        &self,
+        Parameters(request): Parameters<WhisperPeekRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.whisper_call(
+            request.name,
+            proofstorm_kube::WhisperAction {
+                method: proofstorm_kube::WhisperMethod::Peek,
+                whisper_name: Some(request.whisper),
+                raw: request.raw,
+                after: None,
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        name = "whisper_delete",
+        description = "Delete one of your own whispers. A shared whisper can only be deleted by the agent that saved it. A cell's whispers go when the cell is removed."
+    )]
+    async fn proofstorm_whisper_delete(
+        &self,
+        Parameters(request): Parameters<WhisperDeleteRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.whisper_call(
+            request.name,
+            proofstorm_kube::WhisperAction {
+                method: proofstorm_kube::WhisperMethod::Delete,
+                whisper_name: Some(request.whisper),
+                raw: false,
+                after: None,
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -2158,7 +2159,7 @@ impl ServerHandler for ProofstormMcp {
         let tool = proofstorm_core::mcp::tool(&request.name);
         let result = async {
             // Recheck grants even after discovery. Handlers retain their finer
-            // cell/component/private-custody checks before producing details.
+            // cell, component and whisper checks before producing details.
             if let Some(tool) = tool {
                 self.authorize_all(tool.capabilities)?;
             }
@@ -2201,7 +2202,7 @@ impl ServerHandler for ProofstormMcp {
             env!("CARGO_PKG_NAME"),
             env!("CARGO_PKG_VERSION"),
         ))
-        .with_instructions("One Proofstorm toolset covers discovery, cells, native execution, lifecycle, faults and evidence. Read catalog entries for exact versions, configuration and native CLI guidance. Preview optionally with cell_plan; submit full specifications, stable-ID patches or bound plans through cell_up. Copy desired_generation and instance_key from cell_inspect to fence edits. Reuse the entire request and request_id for exact retries. Acceptance is separate from readiness: use cell_wait and component status. Use cell_exec for native commands; verify native exit, process cleanup and application effects separately. Stop/start/restart through component controls; use network_partition, network_probe and network_heal for faults. Sessions and runs are automatic; optional run_start/run_finish group sealed evidence without stopping the cell. Use environment_read and session_list to discover records; scan/filter/search first, then read exact configuration or operation pointers and slices. Follow continuations even on empty pages and retain digests. Private transfers use opaque custody and explicit access grants. Export evidence after run_finish and before cell_remove; removal deletes cell-owned state. Permissions and runtime availability filter this same contract; no profile switching is required.")
+        .with_instructions("One Proofstorm toolset covers discovery, cells, native execution, lifecycle, faults and evidence. Read catalog entries for exact versions, configuration and native CLI guidance. Preview optionally with cell_plan; submit full specifications, stable-ID patches or bound plans through cell_up. Copy desired_generation and instance_key from cell_inspect to fence edits. Reuse the entire request and request_id for exact retries. Acceptance is separate from readiness: use cell_wait and component status. Use cell_exec for native commands; verify native exit, process cleanup and application effects separately. Stop/start/restart through component controls; use network_partition, network_probe and network_heal for faults. Sessions and runs are automatic; optional run_start/run_finish group sealed evidence without stopping the cell. Use environment_read and session_list to discover records; scan/filter/search first, then read exact configuration or operation pointers and slices. Follow continuations even on empty pages and retain digests. Move long strings such as tokens, invoices and addresses between commands with whispers: save output with the cell_exec whisper field, then write {{name}} in argv, script or stdin; whispers stay private unless shared. Export evidence after run_finish and before cell_remove; removal deletes cell-owned state. Permissions and runtime availability filter this same contract; no profile switching is required.")
     }
 
     async fn list_resource_templates(
@@ -2322,6 +2323,81 @@ impl ProofstormMcp {
                 "Kubernetes runtime is not configured",
             )
         })
+    }
+
+    /// Submit a whisper action and wait briefly for the controller's answer, so a
+    /// list, peek or delete is one call. A slow answer returns its operation.
+    async fn whisper_call(
+        &self,
+        cell: String,
+        action: proofstorm_kube::WhisperAction,
+    ) -> Result<CallToolResult, ErrorData> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let method = serde_json::to_value(action.method)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        // Operation IDs are workspace-wide and clocks can be coarse (macOS steps in
+        // microseconds): the agent and the process keep two agents' IDs apart.
+        let agent = &proofstorm_core::digest_json(&self.principal)[7..19];
+        let request_id = format!(
+            "whisper-{method}-{agent}-{:x}-{nanos:x}-{:x}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let mut request = proofstorm_app::cell::WhisperRequest {
+            instance_id: cell,
+            experiment_id: String::new(),
+            session_id: String::new(),
+            operation_id: request_id,
+            action,
+            idempotency_key: String::new(),
+        };
+        self.normalize_action(
+            &mut request.instance_id,
+            &request.operation_id,
+            &mut request.idempotency_key,
+            Capability::ComponentExecLive,
+        )?;
+        let operation = self.cells()?.whisper(request).await.map_err(app_error)?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut backoff = std::time::Duration::from_millis(100);
+        loop {
+            let Json(current) = self
+                .refresh_operation(Parameters(OperationRequest {
+                    operation_id: operation.id.clone(),
+                }))
+                .await?;
+            if operation_terminal(current.phase) {
+                let content = current
+                    .artifact
+                    .map_or_else(|| serde_json::json!({}), |artifact| artifact.content);
+                if current.phase == OperationPhase::Succeeded {
+                    return developer_result(content);
+                }
+                let code = content["code"]
+                    .as_str()
+                    .unwrap_or("whisper_failed")
+                    .to_owned();
+                let message = content["message"]
+                    .as_str()
+                    .unwrap_or("the whisper request failed")
+                    .to_owned();
+                return Err(coded_invalid_request(&code, message));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return developer_result(serde_json::json!({
+                    "operation_id": operation.id,
+                    "phase": current.phase,
+                    "next_tool": "operation_wait",
+                }));
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
+        }
     }
 
     fn normalize_action(
@@ -2956,13 +3032,6 @@ fn candidate_build_adapter(implementation: &str) -> Option<proofstorm_core::Cand
 }
 
 impl KubernetesRuntime {
-    async fn private_access(
-        &self,
-        grant: &proofstorm_core::PrivateAccessGrant,
-    ) -> Result<(), ErrorData> {
-        self.shared.private_access(grant).await.map_err(app_error)
-    }
-
     /// `bundle` holds a bundle's bytes and the source identity derived from them.
     async fn apply_candidate_build(
         &self,
@@ -3755,7 +3824,6 @@ mod tests {
             schemars::schema_for!(CellExecRequest),
             schemars::schema_for!(ComponentExecRequest),
             schemars::schema_for!(ComponentControlRequest),
-            schemars::schema_for!(PrivateTransferRequest),
             schemars::schema_for!(NetworkPartitionRequest),
             schemars::schema_for!(NetworkHealRequest),
             schemars::schema_for!(NetworkProbeRequest),
@@ -3797,7 +3865,6 @@ mod tests {
         let error = service
             .proofstorm_cell_exec(Parameters(CellExecRequest {
                 script: String::new(),
-                private_payload: None,
                 run_id: String::new(),
                 name: "no-cell-was-created".into(),
                 component: "node".into(),
@@ -3808,6 +3875,8 @@ mod tests {
                     mode: proofstorm_core::native::OutputMode::JsonFields,
                     fields: vec!["address".into()],
                 },
+                whisper: std::collections::BTreeMap::new(),
+                stdin: None,
             }))
             .await
             .expect_err("invalid projection must be rejected before execution");
@@ -4179,12 +4248,12 @@ mod tests {
     fn native_arguments_reject_stringified_payloads_and_wrapped_arrays() {
         let valid = serde_json::json!({
             "name":"fixture","component":"wallet","request_id":"capture",
-            "private_payload":{"kind":"capture","reference":"fixture","format":"bytes"},
+            "whisper":{"tok":{"from":"match","pattern":"cashu_token"}},
             "output":{"mode":"json_fields","fields":["balance","status"]}
         });
         assert!(serde_json::from_value::<CellExecRequest>(valid.clone()).is_ok());
         let mut stringified = valid.clone();
-        stringified["private_payload"] = serde_json::json!(valid["private_payload"].to_string());
+        stringified["whisper"] = serde_json::json!(valid["whisper"].to_string());
         assert!(serde_json::from_value::<CellExecRequest>(stringified).is_err());
         let mut wrapped = valid;
         wrapped["output"]["fields"] = serde_json::json!({"item":["balance","status"]});
@@ -4319,7 +4388,7 @@ mod tests {
             service.tool_names().into_iter().collect::<BTreeSet<_>>(),
             expected
         );
-        assert_eq!(expected.len(), 48);
+        assert_eq!(expected.len(), 47);
         assert_optional_tracking(&service);
         let wire=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"tools":service.tool_router.list_all()}})).unwrap();
         eprintln!(

@@ -1,4 +1,5 @@
-//! Native execution contracts. Raw output is private unless explicitly requested.
+//! Native execution contracts. Raw output is private unless explicitly requested,
+//! or an invoice mode extracted no invoice and shows why.
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -85,11 +86,9 @@ pub struct NativeOutput {
     pub fields: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeCommand {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_io: Option<crate::private_io::PrivateIo>,
     #[serde(default)]
     pub script: String,
     #[serde(default)]
@@ -97,6 +96,16 @@ pub struct NativeCommand {
     pub timeout_seconds: u32,
     #[serde(default)]
     pub output: NativeOutput,
+    /// Whispers to save from this command's output, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub whisper: BTreeMap<String, crate::whisper::WhisperSave>,
+    /// Text for the command's stdin; `{{name}}` puts a whisper in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
+    /// Whispers the controller resolved for `{{name}}`, in stream order. Never
+    /// accepted from a request: the controller fills it from the vault.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub whisper_inputs: Vec<crate::whisper::WhisperInput>,
 }
 
 const STATUS_FIELDS: &[&str] = &["status", "state", "failure_reason"];
@@ -136,9 +145,7 @@ impl NativeCommand {
     /// # Errors
     /// Returns a static diagnostic for an invalid execution contract.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if let Some(binding) = &self.private_io {
-            binding.validate(self)?;
-        }
+        self.validate_whispers()?;
         if self.script.is_empty() == self.argv.is_empty() {
             return Err("provide exactly one of script or argv");
         }
@@ -166,6 +173,57 @@ impl NativeCommand {
             }
         } else if !self.output.fields.is_empty() {
             return Err("fields requires json_fields output mode");
+        }
+        Ok(())
+    }
+}
+
+impl NativeCommand {
+    /// Names this command uses as `{{name}}`.
+    #[must_use]
+    pub fn whisper_names(&self) -> std::collections::BTreeSet<String> {
+        crate::whisper::used_names(&self.argv, &self.script, self.stdin.as_deref())
+    }
+
+    fn validate_whispers(&self) -> Result<(), &'static str> {
+        use crate::whisper::{MAX_PER_COMMAND, MAX_STDIN_TEMPLATE_BYTES, MAX_WHISPER_BYTES};
+        if self.whisper.len() > MAX_PER_COMMAND {
+            return Err("a command saves at most 32 whispers");
+        }
+        if self
+            .whisper
+            .keys()
+            .any(|name| !crate::whisper::valid_name(name))
+        {
+            return Err(
+                "whisper names are 1..=64 letters, digits, '_', '-' or '.', starting with a letter or digit",
+            );
+        }
+        for save in self.whisper.values() {
+            save.validate()?;
+        }
+        if self
+            .stdin
+            .as_ref()
+            .is_some_and(|stdin| stdin.len() > MAX_STDIN_TEMPLATE_BYTES)
+        {
+            return Err("stdin text is at most 64 KiB before whispers are put in");
+        }
+        let used = self.whisper_names();
+        if used.len() > MAX_PER_COMMAND {
+            return Err("a command uses at most 32 different whispers");
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for input in &self.whisper_inputs {
+            if !used.contains(&input.name)
+                || !seen.insert(&input.name)
+                || input.bytes == 0
+                || input.bytes as usize > MAX_WHISPER_BYTES
+                || input.sha256.len() != 64
+                || !input.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err("whisper input does not match the command");
+            }
         }
         Ok(())
     }
@@ -303,7 +361,6 @@ mod tests {
             .map(|field| (*field).to_owned())
             .collect::<Vec<_>>();
         let command = NativeCommand {
-            private_io: None,
             script: String::new(),
             argv: vec!["cocod".into(), "status".into()],
             timeout_seconds: 30,
@@ -311,6 +368,7 @@ mod tests {
                 mode: OutputMode::JsonFields,
                 fields: fields.clone(),
             },
+            ..Default::default()
         };
         command.validate().unwrap();
         let input = br#"{"seedAccess":{"state":"locked","requiresPassphrase":true,"secret":"canary"},"cocoSession":{"state":"stopped","lastFailure":{"message":"canary"}},"mnemonic":"canary"}"#;

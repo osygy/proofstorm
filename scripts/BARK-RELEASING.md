@@ -11,7 +11,7 @@ Commit and push the reviewed qualification tooling. The existing **Candidate
 component packaging** entry point can run it from that branch before merging:
 
 ```sh
-gh workflow run component-images.yml --repo orangeshyguy21/proofstorm \
+gh workflow run component-images.yml --repo osygy/proofstorm \
   --ref REVIEWED_BRANCH -f family=bark-qualification -f architecture=amd64 \
   -f candidate_run=AMD64_BUILD_RUN
 ```

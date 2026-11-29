@@ -279,6 +279,10 @@ impl Installation {
             "metadata": {"name": self.cluster_name()},
             "image": k3s_image(pinned_k3s()),
             "servers": 1, "agents": cluster.agents.unwrap_or(1),
+            // k3d asks Docker for a free subnet and creates the network with it
+            // set explicitly. Docker before 29.0.4 accepts the fixed addresses
+            // `storm stop` pins only on such a network.
+            "subnet": "auto",
             "kubeAPI": {"host": "127.0.0.1", "hostIP": "127.0.0.1", "hostPort": self.api_port.to_string()},
             "registries": {
                 "create": {"name": self.registry_name(), "host": "127.0.0.1", "hostPort": self.registry_port.to_string()},
@@ -405,13 +409,16 @@ pub(crate) fn saved_k3s_image(home: &Path) -> Option<String> {
 }
 
 /// A saved configuration as compared with this release's. Clusters created
-/// before node image cleanup keep running without it until recreated.
+/// before node image cleanup or the fixed subnet keep running without them
+/// until recreated.
 fn comparable(saved: &[u8], generated: &Value) -> Option<Value> {
     let mut saved: Value = serde_json::from_slice(saved).ok()?;
-    saved
-        .as_object_mut()?
-        .entry("files")
-        .or_insert_with(|| generated["files"].clone());
+    let fields = saved.as_object_mut()?;
+    for added in ["files", "subnet"] {
+        fields
+            .entry(added)
+            .or_insert_with(|| generated[added].clone());
+    }
     Some(saved)
 }
 

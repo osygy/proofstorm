@@ -484,7 +484,7 @@
         }
       ],
       "revision_digest": "sha256:b2-golden-revision",
-      "rollout_digest": "sha256:f622b2131354505c970d379f8edcde2d83b59c9242c1708b25207c1fc196d2bf",
+      "rollout_digest": "sha256:0bbe4a4ea4a59817167da871015814ea2d462e9d2a99f4aae5119d596f320a7e",
       "storage": [
         {
           "claim_name": "mint-data"
@@ -759,7 +759,7 @@
           "template": {
             "metadata": {
               "annotations": {
-                "proofstorm.dev/rollout-digest": "sha256:f622b2131354505c970d379f8edcde2d83b59c9242c1708b25207c1fc196d2bf"
+                "proofstorm.dev/rollout-digest": "sha256:0bbe4a4ea4a59817167da871015814ea2d462e9d2a99f4aae5119d596f320a7e"
               },
               "labels": {
                 "app.kubernetes.io/managed-by": "proofstormd",

@@ -40,10 +40,7 @@ impl Fixture {
         .unwrap();
         fs::set_permissions(record, fs::Permissions::from_mode(0o600)).unwrap();
         fs::write(installation.database(), "old state").unwrap();
-        let bin = source.join("fake-bin");
-        fs::create_dir(&bin).unwrap();
-        fs::write(bin.join("docker"), "#!/bin/sh\n[ \"${FAKE_DOCKER_FAIL:-0}\" = 0 ] || exit 3\ncase \"$*\" in\n 'info --format {{.ID}}') echo fixture-daemon;;\n 'ps '*|'network ls '*|'volume ls '*) :;;\n *) echo unexpected-docker-command >&2; exit 97;;\nesac\n").unwrap();
-        fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o700)).unwrap();
+        let bin = fake_docker(&source);
         Self {
             _root: root,
             source,
@@ -70,6 +67,71 @@ impl Fixture {
             );
         command
     }
+}
+
+/// A Docker with no runtime resources; `FAKE_DOCKER_FAIL=1` makes every call fail.
+fn fake_docker(dir: &std::path::Path) -> PathBuf {
+    let bin = dir.join("fake-bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("docker"), "#!/bin/sh\n[ \"${FAKE_DOCKER_FAIL:-0}\" = 0 ] || exit 3\ncase \"$*\" in\n 'info --format {{.ID}}') echo fixture-daemon;;\n 'ps '*|'network ls '*|'volume ls '*) :;;\n *) echo unexpected-docker-command >&2; exit 97;;\nesac\n").unwrap();
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o700)).unwrap();
+    bin
+}
+
+#[test]
+fn interrupted_release_recreate_resumes_with_setup_recreate() {
+    let root = tempfile::tempdir().unwrap();
+    let prefix = root.path().canonicalize().unwrap().join("prefix");
+    let managed = prefix.join("lib/proofstorm");
+    fs::create_dir_all(&managed).unwrap();
+    fs::write(
+        managed.join("install.json"),
+        json!({"format_version":1,"prefix":prefix}).to_string(),
+    )
+    .unwrap();
+    let home = managed.join("state");
+    let installation = Installation::initialize(&home, None, None).unwrap();
+    let bin = fake_docker(root.path());
+    let setup = |fail: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_proofstorm"));
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("PROOFSTORM_") {
+                command.env_remove(key);
+            }
+        }
+        command
+            .current_dir(root.path())
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", "--recreate", "--yes", "--json"])
+            .env("FAKE_DOCKER_FAIL", fail)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .output()
+            .unwrap()
+    };
+    let pending = managed.join("reset-pending.json");
+    // Docker fails partway through runtime removal, leaving the reset journal.
+    assert!(!setup("1").status.success());
+    assert!(pending.exists());
+    assert_eq!(Installation::load(&home).unwrap(), installation);
+
+    // The documented resume command finishes the reset instead of refusing it.
+    // Setup itself then stops here, since the test binary has no release bundle.
+    let resumed = setup("0");
+    let stderr = String::from_utf8_lossy(&resumed.stderr);
+    assert!(!stderr.contains("reset is unfinished"), "{stderr}");
+    assert!(!pending.exists(), "{stderr}");
+    assert!(
+        managed
+            .join("reset-history")
+            .join(&installation.id)
+            .join("installation.json")
+            .is_file()
+    );
+    assert_ne!(Installation::load(&home).unwrap().id, installation.id);
 }
 
 #[test]

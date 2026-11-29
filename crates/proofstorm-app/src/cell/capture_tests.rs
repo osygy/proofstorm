@@ -146,7 +146,6 @@ async fn controller_capture_preserves_original_receipts_and_records_later_cleanu
             request_digest: "start-digest".into(),
             capability: Capability::ComponentExecLive,
             accepted_at_unix: 1,
-            access_scope: None,
             action: CellAction::ComponentExecLive(ComponentExecLiveAction {
                 component: "scripts".into(),
                 script: String::new(),
@@ -161,7 +160,7 @@ async fn controller_capture_preserves_original_receipts_and_records_later_cleanu
                 ],
                 timeout_seconds: 25,
                 output: proofstorm_core::native::NativeOutput::default(),
-                private_payload: None,
+                ..Default::default()
             }),
         },
     );

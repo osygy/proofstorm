@@ -174,8 +174,6 @@ pub struct ProofstormCandidateBuildStatus {
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProofstormCellActionSpec {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access_scope: Option<proofstorm_core::PrivateAccessGrant>,
     pub cell_name: String,
     pub workspace_id: String,
     pub instance_id: String,
@@ -207,7 +205,7 @@ pub enum CellAction {
     ReachabilityOracle(ReachabilityOracleAction),
     ComponentForensics(ComponentForensicsAction),
     ComponentExecLive(ComponentExecLiveAction),
-    PrivateTransfer(PrivateTransferAction),
+    Whisper(WhisperAction),
     ComponentLogs(ComponentLogsAction),
     AuthenticationConformance(AuthenticationConformanceAction),
     AuthenticationProtectedSpend(AuthenticationProtectedSpendAction),
@@ -241,7 +239,7 @@ enum CellActionKindSchema {
     ReachabilityOracle,
     ComponentForensics,
     ComponentExecLive,
-    PrivateTransfer,
+    Whisper,
     ComponentLogs,
     AuthenticationConformance,
     AuthenticationProtectedSpend,
@@ -252,12 +250,6 @@ enum CellActionKindSchema {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(dead_code)]
 struct CellActionParametersSchema {
-    transfer_method: Option<TransferMethod>,
-    recipient_grant_id: Option<String>,
-    reference: Option<String>,
-    destination_component: Option<String>,
-    maximum_bytes: Option<u32>,
-    private_payload: Option<PayloadBindingSchema>,
     component: Option<String>,
     target_component: Option<String>,
     from_component: Option<String>,
@@ -273,6 +265,12 @@ struct CellActionParametersSchema {
     script: Option<String>,
     argv: Option<Vec<String>>,
     output: Option<proofstorm_core::native::NativeOutput>,
+    whisper: Option<std::collections::BTreeMap<String, proofstorm_core::whisper::WhisperSave>>,
+    stdin: Option<String>,
+    method: Option<WhisperMethod>,
+    whisper_name: Option<String>,
+    raw: Option<bool>,
+    after: Option<String>,
     tail_lines: Option<u32>,
 }
 
@@ -442,12 +440,9 @@ pub struct ComponentForensicsAction {
 /// Execute a bounded shell program inside the selected running component
 /// container. Unlike `ComponentForensicsAction`, this shares the component's real
 /// network namespace, process-visible filesystem, user, and Unix sockets.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ComponentExecLiveAction {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<PayloadBindingSchema>")]
-    pub private_payload: Option<proofstorm_core::private_io::PayloadBinding>,
     pub component: String,
     #[serde(default)]
     pub script: String,
@@ -456,6 +451,12 @@ pub struct ComponentExecLiveAction {
     pub timeout_seconds: u32,
     #[serde(default)]
     pub output: proofstorm_core::native::NativeOutput,
+    /// Whispers to save from the output, by name. Values never reach this resource.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub whisper: std::collections::BTreeMap<String, proofstorm_core::whisper::WhisperSave>,
+    /// Text for stdin; `{{name}}` puts a whisper in on the component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
 }
 
 /// Identifies the exact supervised execution across controller reconciliations.
@@ -536,58 +537,24 @@ pub struct ProofstormCellActionStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum TransferMethod {
-    Prepare,
-    Handoff,
-    Status,
-    Deliver,
-    Release,
+pub enum WhisperMethod {
+    List,
+    Peek,
+    Delete,
 }
 
+/// List, peek at or delete the requesting agent's whispers. No component runs:
+/// the controller answers from the cell's vault.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PrivateTransferAction {
-    #[serde(default)]
-    pub recipient_grant_id: Option<String>,
-    pub transfer_method: TransferMethod,
-    pub component: String,
-    #[serde(default)]
-    pub destination_component: Option<String>,
-    #[serde(default)]
-    pub reference: Option<String>,
-    #[serde(default)]
-    pub maximum_bytes: Option<u32>,
-}
-
-#[derive(JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct PayloadBindingSchema {
-    kind: PayloadBindingKindSchema,
-    reference: String,
-    format: Option<proofstorm_core::private_io::CaptureFormat>,
-    input: Option<InputBindingSchema>,
-}
-#[derive(JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
-enum PayloadBindingKindSchema {
-    Capture,
-    Consume,
-}
-#[derive(JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct InputBindingSchema {
-    kind: InputBindingKindSchema,
-    index: Option<u32>,
-}
-#[derive(JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
-enum InputBindingKindSchema {
-    Stdin,
-    Argv,
+pub struct WhisperAction {
+    pub method: WhisperMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 const fn initial_desired_generation() -> u64 {

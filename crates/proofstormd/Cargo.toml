@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 proofstorm-driver = { path = "../proofstorm-driver", default-features = false }
 proofstorm-transfer = { path = "../proofstorm-transfer" }
+cashu = { version = "=0.18.0", default-features = false }
 bip39 = "2.2"
 futures.workspace = true
 getrandom.workspace = true

@@ -28,8 +28,8 @@ mod planning;
 pub use planning::{PreparedPlan, prepare_plan};
 mod submission;
 pub use diagnostics::{ComponentExecRequest, ComponentLogsRequest};
-mod private_transfer;
-pub use private_transfer::{PrivateTransferInput, PrivateTransferRequest};
+mod whispers;
+pub use whispers::WhisperRequest;
 mod network;
 pub use network::{NetworkHealRequest, NetworkPartitionRequest, NetworkProbeRequest};
 #[cfg(test)]
@@ -108,6 +108,13 @@ impl Cells {
         &self,
         revision: &proofstorm_core::PublishedRevision,
     ) -> Result<(), Error> {
+        self.prepare_lock_images(&revision.lock).await
+    }
+
+    /// Pull a lock's images onto every node. Safe to repeat: present images are
+    /// quick to check, so a pull done before the lifecycle guard makes the one
+    /// under it fast (PS-50).
+    async fn prepare_lock_images(&self, lock: &proofstorm_core::ResolvedLock) -> Result<(), Error> {
         if let Some(installation) = &self.installation {
             self.authorize(&[Capability::CellMaterialize])?;
             if self.runtime.cluster_source != installation.context()
@@ -118,7 +125,7 @@ impl Cells {
                     "Image preparation requires this installation's private runtime",
                 ));
             }
-            crate::bootstrap::prepare_images(installation.clone(), revision.lock.clone())
+            crate::bootstrap::prepare_images(installation.clone(), lock.clone())
                 .await
                 .map_err(|error| {
                     Error::problem(

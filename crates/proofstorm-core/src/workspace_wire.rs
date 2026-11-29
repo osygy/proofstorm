@@ -98,7 +98,6 @@ mod tests {
             let decoded = decode(serde_json::from_str(&encoded).unwrap()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), json!(request));
             let command = NativeCommand {
-                private_io: None,
                 script: String::new(),
                 argv: vec![
                     WORKSPACE_RUNNER.into(),
@@ -108,6 +107,7 @@ mod tests {
                 ],
                 timeout_seconds: 25,
                 output: NativeOutput::default(),
+                ..Default::default()
             };
             command.validate().unwrap();
             assert!(serde_json::to_vec(&command).unwrap().len() <= 65536);

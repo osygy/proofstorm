@@ -145,7 +145,7 @@ For local diagnosis, the lower-level equivalent is:
 
 ```sh
 just release-promote \
-  --repo orangeshyguy21/proofstorm \
+  --repo osygy/proofstorm \
   --run-id YOUR_SUCCESSFUL_MAIN_RUN_ID \
   --tag vVERSION \
   --work-dir /tmp/proofstorm-alpha-preview

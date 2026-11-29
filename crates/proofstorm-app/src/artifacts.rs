@@ -383,6 +383,11 @@ fn verify_external_pair(cli: &Path, mcp: &Path, expected: &Value) -> Result<()> 
 /// ordinary installations; it never relaxes the release bundle verifier.
 pub fn check_checkout(home: &Path) -> Result<bool> {
     crate::dev_reset::check_pending(home)?;
+    verify_checkout(home)
+}
+
+/// As [`check_checkout`], but allows an unfinished reset: only for the command that resumes it.
+pub fn verify_checkout(home: &Path) -> Result<bool> {
     let Some(record) = read(home)? else {
         return Ok(false);
     };

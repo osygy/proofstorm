@@ -52,7 +52,7 @@ RUN --mount=type=cache,id=proofstorm-controller-registry-${TARGETARCH},target=/u
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 ARG PROOFSTORM_CONTROLLER_SOURCE_SHA256=development
-LABEL org.opencontainers.image.source="https://github.com/orangeshyguy21/proofstorm" \
+LABEL org.opencontainers.image.source="https://github.com/osygy/proofstorm" \
       dev.proofstorm.source-sha256=$PROOFSTORM_CONTROLLER_SOURCE_SHA256
 COPY --from=build /proofstormd /usr/local/bin/proofstormd
 COPY --from=build /proofstorm-prober /usr/local/lib/proofstorm-prober

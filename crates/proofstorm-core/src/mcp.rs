@@ -103,14 +103,9 @@ pub const TOOLS: &[PublicTool] = &[
     tool!("network_partition", true, [NetworkPartition]),
     tool!("network_heal", true, [NetworkHeal]),
     tool!("network_probe", true, [OracleRun]),
-    tool!("private_transfer", true, [ComponentExecLive]),
-    tool!(
-        "private_access_issue",
-        true,
-        [CellOperate, ComponentExecLive]
-    ),
-    tool!("private_access_read", false, [ExperimentRead]),
-    tool!("private_access_revoke", true, [ExperimentRead]),
+    tool!("whisper_list", true, [ComponentExecLive, ArtifactRead]),
+    tool!("whisper_peek", true, [ComponentExecLive, ArtifactRead]),
+    tool!("whisper_delete", true, [ComponentExecLive, ArtifactRead]),
     tool!(
         "cell_sync",
         true,

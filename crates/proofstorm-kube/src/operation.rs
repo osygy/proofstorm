@@ -381,7 +381,7 @@ fn action_participants(action: &CellAction) -> Vec<(&str, OperationClass)> {
         CellAction::ComponentForensics(request) => {
             vec![(&request.component, Operation::NativeExec)]
         }
-        CellAction::PrivateTransfer(_) => vec![],
+        CellAction::Whisper(_) => vec![],
         CellAction::ComponentExecLive(request) => {
             vec![(&request.component, Operation::NativeExec)]
         }
@@ -419,7 +419,7 @@ pub const fn action_result_container(action: &CellAction) -> &'static str {
         // Never rendered as a Job; the controller reads the log itself.
         CellAction::ComponentLogs(_)
         | CellAction::ComponentExecLive(_)
-        | CellAction::PrivateTransfer(_) => "",
+        | CellAction::Whisper(_) => "",
     }
 }
 
@@ -442,7 +442,7 @@ pub fn render_cell_action_job(
         | CellAction::ComponentStop(_)
         | CellAction::ComponentRestart(_)
         | CellAction::ComponentExecLive(_)
-        | CellAction::PrivateTransfer(_)
+        | CellAction::Whisper(_)
         | CellAction::NetworkPartition(_)
         | CellAction::NetworkHeal(_) => {
             return Err(ActionRenderError::Bounds(
@@ -1417,7 +1417,6 @@ mod tests {
         let action = ProofstormCellAction::new(
             "action-123",
             crate::ProofstormCellActionSpec {
-                access_scope: None,
                 cell_name: "cell-resource".into(),
                 workspace_id: "workspace".into(),
                 instance_id: "instance".into(),
@@ -1688,7 +1687,7 @@ mod tests {
             argv: vec![],
             timeout_seconds: 30,
             output: proofstorm_core::native::NativeOutput::default(),
-            private_payload: None,
+            ..Default::default()
         });
         assert!(evaluate_action_admission(&action, &cell).is_ok());
 

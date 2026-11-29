@@ -329,13 +329,13 @@ fn recorded_search_and_selected_reads_work_over_offline_stdio() {
 }
 
 #[test]
-fn private_transfer_stdio_requires_method_fields_before_operation_admission() {
+fn whisper_stdio_contract_refuses_bad_requests_before_operation_admission() {
     let directory = tempfile::tempdir().expect("tempdir");
     let kubeconfig = disconnected_kubeconfig(directory.path());
     let database = directory.path().join("proofstorm.sqlite3");
     let mut client = McpClient::spawn(
         binary(),
-        "private-transfer-contract",
+        "whisper-contract",
         &[
             ("PROOFSTORM_DB", database.as_os_str()),
             ("PROOFSTORM_KUBECONFIG", kubeconfig.as_os_str()),
@@ -350,57 +350,65 @@ fn private_transfer_stdio_requires_method_fields_before_operation_admission() {
     )
     .expect("spawn configured MCP without Kubernetes");
     let listed = client.request("tools/list", json!({})).unwrap();
-    let tool = listed["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["name"] == "private_transfer")
-        .unwrap();
-    assert_private_transfer_schema(tool);
-    let request = |transfer| json!({"name":"unmaterialized", "run_id":"test", "request_id":"must-not-exist", "transfer":transfer});
-    for (transfer, field, code) in invalid_private_transfer_requests() {
-        let response = client
-            .call_response("private_transfer", request(transfer))
-            .unwrap();
-        assert_eq!(response["result"]["isError"], true, "{response}");
-        let structured = &response["result"]["structuredContent"];
-        let text: Value =
-            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(&text, structured);
-        let data = &structured["data"];
-        assert_eq!(data["code"], "tool_input_invalid", "{response}");
-        assert_eq!(data["executed"], false, "{response}");
-        let issue = data["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|issue| issue["path"] == format!("/transfer/{field}"))
-            .unwrap_or_else(|| panic!("missing diagnostic for {field}: {response}"));
-        assert_eq!(issue["code"], code, "{response}");
-        if code == "invalid_type" {
-            let expected_type = if field == "maximumBytes" {
-                "integer"
-            } else {
-                "string"
-            };
-            assert_eq!(issue["expected"]["type"], expected_type, "{response}");
-        }
+    let tools = listed["tools"].as_array().unwrap();
+    for name in ["whisper_list", "whisper_peek", "whisper_delete"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
     }
-    for size in [0, 1_048_577] {
-        let error = client.call_error("private_transfer", request(json!({
-            "transferMethod":"prepare","component":"wallet-a","destinationComponent":"wallet-b","maximumBytes":size
-        }))).unwrap();
+    for retired in ["private_transfer", "private_access_issue"] {
         assert!(
-            error["message"].as_str().unwrap().contains("maximumBytes"),
-            "{error}"
+            !tools.iter().any(|tool| tool["name"] == retired),
+            "{retired}"
         );
     }
-    // A complete synthetic request passes decoding and static validation, then
-    // reaches the expected missing-instance boundary without a live cluster.
-    let error = client.call_error("private_transfer", request(json!({
-        "transferMethod":"prepare","component":"wallet-a","destinationComponent":"wallet-b","maximumBytes":65536
-    }))).unwrap();
+    let exec = tools
+        .iter()
+        .find(|tool| tool["name"] == "cell_exec")
+        .unwrap();
+    let schema = &exec["inputSchema"];
+    assert!(schema["properties"]["stdin"].is_object());
+    assert!(schema["properties"].get("private_payload").is_none());
+    let save = &schema["properties"]["whisper"]["additionalProperties"];
+    let save = save["$ref"].as_str().map_or(save, |reference| {
+        schema
+            .pointer(reference.strip_prefix('#').unwrap())
+            .unwrap()
+    });
+    let from = &save["properties"]["from"];
+    let from = from["$ref"].as_str().map_or(from, |reference| {
+        schema
+            .pointer(reference.strip_prefix('#').unwrap())
+            .unwrap()
+    });
+    assert!(
+        from["enum"].as_array().unwrap().contains(&json!("match")),
+        "{save}"
+    );
+    // A save without its companion field is refused before any operation exists.
+    let error = client
+        .call_error(
+            "cell_exec",
+            json!({"name":"unmaterialized","component":"wallet","request_id":"must-not-exist",
+                   "argv":["cocod","send","cashu","5"],"whisper":{"tok":{"from":"json_field"}}}),
+        )
+        .unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("json_field takes field"),
+        "{error}"
+    );
+    let response = client
+        .call_response("whisper_peek", json!({"name":"unmaterialized"}))
+        .unwrap();
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert_eq!(
+        response["result"]["structuredContent"]["data"]["code"], "tool_input_invalid",
+        "{response}"
+    );
+    let error = client
+        .call_error("whisper_list", json!({"name":"unmaterialized"}))
+        .unwrap();
     assert_eq!(error["data"]["code"], "not_found", "{error}");
     let store = proofstorm_store::Store::open(&database).unwrap();
     assert!(matches!(
@@ -410,104 +418,6 @@ fn private_transfer_stdio_requires_method_fields_before_operation_admission() {
             ..
         })
     ));
-}
-
-fn assert_private_transfer_schema(tool: &Value) {
-    let schema = &tool["inputSchema"];
-    let property = &schema["properties"]["transfer"];
-    let transfer = property["$ref"].as_str().map_or(property, |reference| {
-        schema
-            .pointer(reference.strip_prefix('#').unwrap())
-            .unwrap()
-    });
-    let branches = transfer["anyOf"]
-        .as_array()
-        .expect("method-specific schema");
-    assert_eq!(branches.len(), 5);
-    for branch in branches {
-        let method = branch["properties"]["transferMethod"]["const"]
-            .as_str()
-            .unwrap();
-        let required = branch["required"].as_array().unwrap();
-        for field in if method == "prepare" {
-            vec![
-                "transferMethod",
-                "component",
-                "destinationComponent",
-                "maximumBytes",
-            ]
-        } else if method == "handoff" {
-            vec![
-                "transferMethod",
-                "component",
-                "reference",
-                "recipientGrantId",
-            ]
-        } else {
-            vec!["transferMethod", "component", "reference"]
-        } {
-            assert!(
-                required.contains(&json!(field)),
-                "{method} must require {field}"
-            );
-        }
-        assert_eq!(branch["additionalProperties"], false);
-    }
-}
-
-fn invalid_private_transfer_requests() -> Vec<(Value, &'static str, &'static str)> {
-    vec![
-        (
-            json!({"transferMethod":"prepare","component":"wallet-a"}),
-            "destinationComponent",
-            "missing_field",
-        ),
-        (
-            json!({"transferMethod":"prepare","component":"wallet-a","destinationComponent":"wallet-b"}),
-            "maximumBytes",
-            "missing_field",
-        ),
-        (
-            json!({"transferMethod":"prepare","component":"wallet-a","destinationComponent":null,"maximumBytes":65536}),
-            "destinationComponent",
-            "invalid_type",
-        ),
-        (
-            json!({"transferMethod":"prepare","component":"wallet-a","destinationComponent":"wallet-b","maximumBytes":null}),
-            "maximumBytes",
-            "invalid_type",
-        ),
-        (
-            json!({"transferMethod":"prepare","component":"wallet-a","destinationComponent":"wallet-b","maximumBytes":65536,"reference":"wrong-method"}),
-            "reference",
-            "unknown_field",
-        ),
-        (
-            json!({"transferMethod":"handoff","component":"wallet-a","reference":"opaque"}),
-            "recipientGrantId",
-            "missing_field",
-        ),
-        (
-            json!({"transferMethod":"status","component":"wallet-a"}),
-            "reference",
-            "missing_field",
-        ),
-        (
-            json!({"transferMethod":"deliver","component":"wallet-a"}),
-            "reference",
-            "missing_field",
-        ),
-        (
-            json!({"transferMethod":"release","component":"wallet-a"}),
-            "reference",
-            "missing_field",
-        ),
-        (
-            json!({"transferMethod":"deliver","component":"wallet-a","reference":"opaque","maximumBytes":1}),
-            "maximumBytes",
-            "unknown_field",
-        ),
-    ]
 }
 
 #[test]
@@ -578,12 +488,12 @@ fn default_surface_exposes_the_complete_registry_without_manual_coordination() {
             .len()
             < 128 * 1024
     );
-    assert!(
-        client.initialize_result()["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("cell_up")
-    );
+    let instructions = client.initialize_result()["instructions"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(instructions.contains("cell_up"));
+    assert!(instructions.contains("{{name}}") && !instructions.contains("rivate transfer"));
 }
 
 fn assert_selectors_advertised(listed: &serde_json::Value) {

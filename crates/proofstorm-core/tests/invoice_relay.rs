@@ -79,7 +79,6 @@ fn enforces_bounded_explicit_output_contract() {
     );
     for mode in [OutputMode::Bolt11, OutputMode::LndInvoice] {
         let mut command = NativeCommand {
-            private_io: None,
             script: String::new(),
             argv: vec!["native".into()],
             timeout_seconds: 30,
@@ -87,6 +86,7 @@ fn enforces_bounded_explicit_output_contract() {
                 mode,
                 fields: vec![],
             },
+            ..Default::default()
         };
         command.validate().unwrap();
         command.output.fields.push("payment_preimage".into());

@@ -1251,7 +1251,7 @@ impl ComponentBackendContract {
                 "image_digest_required",
                 component,
                 "runtime_image",
-                "must be empty for the built-in shell image or a fully qualified image pinned by SHA-256 digest",
+                "must be empty for the built-in shell image or a fully qualified image pinned by SHA-256 digest alone, with no tag (registry/name@sha256:<digest>)",
             ));
         }
         if self.id == "nutshell"
@@ -2168,7 +2168,7 @@ fn cdk_config_fields() -> BTreeMap<String, ConfigFieldContract> {
         (
             "keyset_version".into(),
             config_field(
-                "Keyset version for new keysets: \"00\" (keyset v1) or \"01\" (keyset v2), written as use_keyset_v2. Empty keeps the build's own default: v2 on releases, v3 on builds with BLS keysets, which can pin a version with native_toml info.keyset_version. A set version also rotates the active keyset back to it on every start",
+                "Keyset version for new keysets: \"00\" (keyset v1) or \"01\" (keyset v2), written as use_keyset_v2. Empty keeps the build's own default, which differs by build. Releases and Nutroot builds (cashubtc/cdk#2951) default to v2; on Nutroot, keyset v3 is opt-in and needs native_toml info.keyset_version = \"v3\" (\"02\" is refused) plus mint_info.pubkey, or the mint does not start. A set version also rotates the active keyset back to it on every start",
                 ConfigValueKind::String,
                 ConfigDefault::Literal(json!("")),
             )

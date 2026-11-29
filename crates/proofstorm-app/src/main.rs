@@ -210,7 +210,12 @@ async fn main() -> Result<()> {
             | Command::GuiServe { .. }
     ) && let Some(home) = &args.home
     {
-        proofstorm_app::artifacts::check_checkout(home)?;
+        // setup --recreate is the documented way to resume an unfinished release reset.
+        if matches!(command, Command::Setup { recreate: true, .. }) {
+            proofstorm_app::artifacts::verify_checkout(home)?;
+        } else {
+            proofstorm_app::artifacts::check_checkout(home)?;
+        }
     }
     if matches!(
         command,
@@ -666,7 +671,6 @@ async fn main() -> Result<()> {
             eprintln!("Request: {request_id}; reuse --request-id {request_id} if interrupted");
             output = cli_output::Output::new(args.json, "exec", Some("Running cell command"));
             let command = NativeCommand {
-                private_io: None,
                 script: String::new(),
                 argv,
                 timeout_seconds: timeout,
@@ -678,6 +682,7 @@ async fn main() -> Result<()> {
                     },
                     fields: Vec::new(),
                 },
+                ..Default::default()
             };
             let mut op = cells.exec(&name, &component, command, &request_id).await?;
             let deadline =

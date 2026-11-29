@@ -27,6 +27,11 @@ pub struct ControllerLimits {
     /// object's age and the outcome; 0 logs every reconcile. A slow reconcile
     /// holds back every later event for its object.
     pub reconcile_log_ms: u32,
+    /// Most whispers one cell may hold.
+    pub whisper_count: u64,
+    /// Most whisper bytes one cell may hold. All cells share one controller
+    /// volume, so keep this well below its size.
+    pub whisper_bytes: u64,
 }
 
 impl Default for ControllerLimits {
@@ -38,17 +43,21 @@ impl Default for ControllerLimits {
             native_polls: 6,
             start_deadline_seconds: 120,
             reconcile_log_ms: 5000,
+            whisper_count: crate::whisper::DEFAULT_CELL_WHISPERS,
+            whisper_bytes: crate::whisper::DEFAULT_CELL_WHISPER_BYTES,
         }
     }
 }
 
-const ENV: [&str; 6] = [
+const ENV: [&str; 8] = [
     "PROOFSTORM_ACTION_SLOTS",
     "PROOFSTORM_NATIVE_STARTS",
     "PROOFSTORM_NATIVE_STARTS_PER_COMPONENT",
     "PROOFSTORM_NATIVE_POLLS",
     "PROOFSTORM_START_DEADLINE_SECONDS",
     "PROOFSTORM_RECONCILE_LOG_MS",
+    "PROOFSTORM_WHISPER_COUNT",
+    "PROOFSTORM_WHISPER_BYTES",
 ];
 
 impl ControllerLimits {
@@ -72,6 +81,15 @@ impl ControllerLimits {
         if let Some((name, _)) = values.iter().find(|(_, value)| *value == 0) {
             return Err(format!("controller.{name} must be at least 1"));
         }
+        if self.whisper_count == 0 {
+            return Err("controller.whisper_count must be at least 1".into());
+        }
+        if self.whisper_bytes < crate::whisper::MAX_WHISPER_BYTES as u64 {
+            return Err(format!(
+                "controller.whisper_bytes must be at least {}, so a cell can hold one whisper of the largest size",
+                crate::whisper::MAX_WHISPER_BYTES
+            ));
+        }
         if self.native_starts_per_component >= self.native_starts {
             return Err("controller.native_starts_per_component must be less than controller.native_starts, so one component can't hold every start".into());
         }
@@ -85,7 +103,7 @@ impl ControllerLimits {
 
     /// Environment variables the controller reads at startup.
     #[must_use]
-    pub fn env(&self) -> [(&'static str, String); 6] {
+    pub fn env(&self) -> [(&'static str, String); 8] {
         [
             (ENV[0], self.action_slots.to_string()),
             (ENV[1], self.native_starts.to_string()),
@@ -93,6 +111,8 @@ impl ControllerLimits {
             (ENV[3], self.native_polls.to_string()),
             (ENV[4], self.start_deadline_seconds.to_string()),
             (ENV[5], self.reconcile_log_ms.to_string()),
+            (ENV[6], self.whisper_count.to_string()),
+            (ENV[7], self.whisper_bytes.to_string()),
         ]
     }
 
@@ -112,7 +132,9 @@ impl ControllerLimits {
                 2 => limits.native_starts_per_component = value.parse().map_err(|_| invalid())?,
                 3 => limits.native_polls = value.parse().map_err(|_| invalid())?,
                 4 => limits.start_deadline_seconds = value.parse().map_err(|_| invalid())?,
-                _ => limits.reconcile_log_ms = value.parse().map_err(|_| invalid())?,
+                5 => limits.reconcile_log_ms = value.parse().map_err(|_| invalid())?,
+                6 => limits.whisper_count = value.parse().map_err(|_| invalid())?,
+                _ => limits.whisper_bytes = value.parse().map_err(|_| invalid())?,
             }
         }
         limits.validate()?;
@@ -164,6 +186,10 @@ pub struct ControllerSettings {
     pub start_deadline_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconcile_log_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_bytes: Option<u64>,
 }
 
 /// One settable key: its dotted name, whether it holds a quantity or a count,
@@ -179,7 +205,7 @@ const RESTART: &str = "restarts the controller once";
 const RECREATE: &str =
     "applies when the cluster is created: storm setup --recreate, which deletes all cells";
 
-pub const SETTING_KEYS: [SettingKey; 12] = [
+pub const SETTING_KEYS: [SettingKey; 14] = [
     SettingKey {
         name: "controller.cpu.request",
         quantity: true,
@@ -241,6 +267,18 @@ pub const SETTING_KEYS: [SettingKey; 12] = [
         effect: RESTART,
     },
     SettingKey {
+        name: "controller.whisper_count",
+        quantity: false,
+        default: "1000000",
+        effect: RESTART,
+    },
+    SettingKey {
+        name: "controller.whisper_bytes",
+        quantity: false,
+        default: "268435456",
+        effect: RESTART,
+    },
+    SettingKey {
         name: "cluster.agents",
         quantity: false,
         default: "1",
@@ -271,6 +309,8 @@ impl RuntimeSettings {
                 .start_deadline_seconds
                 .unwrap_or(defaults.start_deadline_seconds),
             reconcile_log_ms: c.reconcile_log_ms.unwrap_or(defaults.reconcile_log_ms),
+            whisper_count: c.whisper_count.unwrap_or(defaults.whisper_count),
+            whisper_bytes: c.whisper_bytes.unwrap_or(defaults.whisper_bytes),
         }
     }
 
@@ -300,6 +340,8 @@ impl RuntimeSettings {
             "controller.native_polls" => c.native_polls.map(|v| v.to_string()),
             "controller.start_deadline_seconds" => c.start_deadline_seconds.map(|v| v.to_string()),
             "controller.reconcile_log_ms" => c.reconcile_log_ms.map(|v| v.to_string()),
+            "controller.whisper_count" => c.whisper_count.map(|v| v.to_string()),
+            "controller.whisper_bytes" => c.whisper_bytes.map(|v| v.to_string()),
             "cluster.agents" => self.cluster.agents.map(|v| v.to_string()),
             "cluster.max_pods_per_node" => self.cluster.max_pods_per_node.map(|v| v.to_string()),
             _ => None,
@@ -409,6 +451,8 @@ mod tests {
         assert!(bad(|l| l.native_starts_per_component = 4).contains("one component"));
         assert!(bad(|l| l.native_polls = 12).contains("other actions"));
         assert!(bad(|l| l.start_deadline_seconds = 0).contains("at least 1"));
+        assert!(bad(|l| l.whisper_count = 0).contains("whisper_count"));
+        assert!(bad(|l| l.whisper_bytes = 1024).contains("largest size"));
         assert!(
             ControllerLimits::from_env(
                 |name| (name == "PROOFSTORM_ACTION_SLOTS").then(|| "lots".into())
@@ -478,7 +522,8 @@ mod tests {
         let settings: RuntimeSettings = serde_json::from_value(serde_json::json!({"controller": {
             "cpu": {"request": "1", "limit": "2"}, "memory": {"request": "1Gi", "limit": "2Gi"},
             "action_slots": 20, "native_starts": 5, "native_starts_per_component": 3,
-            "native_polls": 7, "start_deadline_seconds": 300, "reconcile_log_ms": 0
+            "native_polls": 7, "start_deadline_seconds": 300, "reconcile_log_ms": 0,
+            "whisper_count": 5000, "whisper_bytes": 2_097_152
         }, "cluster": {"agents": 3, "max_pods_per_node": 1000}}))
         .unwrap();
         for key in &SETTING_KEYS {

@@ -4,7 +4,10 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 pub const ENDPOINT: &str = "https://proofstorm.com/release.json";
-pub const REPOSITORY: &str = "orangeshyguy21/proofstorm";
+/// Repositories a feed may name; its asset URLs must use the same one. The site still
+/// names the pre-rename owner, the only one alpha.14–16 trust. Once installs have
+/// updated past those, the feed moves to osygy and a later release drops the old name.
+pub const REPOSITORIES: [&str; 2] = ["osygy/proofstorm", "orangeshyguy21/proofstorm"];
 pub const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -47,11 +50,11 @@ pub fn digest(value: &str) -> bool {
 }
 
 impl Asset {
-    fn validate(&self, tag: &str, name: &str, maximum: u64) -> Result<()> {
+    fn validate(&self, repository: &str, tag: &str, name: &str, maximum: u64) -> Result<()> {
         ensure!(
             self.name == name
                 && self.url
-                    == format!("https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"),
+                    == format!("https://github.com/{repository}/releases/download/{tag}/{name}"),
             "asset URL/name does not match the selected repository and tag"
         );
         ensure!(
@@ -69,7 +72,7 @@ impl Release {
             "unsupported website release schema"
         );
         ensure!(
-            self.repository == REPOSITORY && self.release_id > 0,
+            REPOSITORIES.contains(&self.repository.as_str()) && self.release_id > 0,
             "untrusted release identity"
         );
         let version = Version::parse(&self.version)?;
@@ -98,7 +101,7 @@ impl Release {
             "invalid publication time"
         );
         self.installer
-            .validate(&self.tag, "install.sh", 1024 * 1024)?;
+            .validate(&self.repository, &self.tag, "install.sh", 1024 * 1024)?;
         let mut ids = std::collections::BTreeSet::new();
         ensure!(
             !self.platforms.is_empty() && self.platforms.len() <= 16,
@@ -111,9 +114,10 @@ impl Release {
                 "unsupported platform in schema v1"
             );
             let name = format!("proofstorm-{version}-{}.tar.gz", item.id);
-            item.archive.validate(&self.tag, &name, MAX_ARCHIVE)?;
+            item.archive
+                .validate(&self.repository, &self.tag, &name, MAX_ARCHIVE)?;
             item.checksum
-                .validate(&self.tag, &format!("{name}.sha256"), 4096)?;
+                .validate(&self.repository, &self.tag, &format!("{name}.sha256"), 4096)?;
         }
         self.platforms
             .iter()

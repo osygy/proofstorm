@@ -160,7 +160,6 @@ fn fixture() -> (Arc<Mutex<Cluster>>, Context) {
         let mut action = ProofstormCellAction::new(
             name,
             ProofstormCellActionSpec {
-                access_scope: None,
                 cell_name: cell.name_any(),
                 workspace_id: cell.spec.workspace_id.clone(),
                 instance_id: cell.spec.instance_id.clone(),

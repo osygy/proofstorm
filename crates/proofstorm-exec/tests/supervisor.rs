@@ -77,25 +77,14 @@ impl Harness {
             handles: Vec::new(),
         }
     }
-    fn start(&mut self, argv: Value, mut config: Value, input: Option<&[u8]>) -> PathBuf {
+    fn start(&mut self, argv: Value, config: Value) -> PathBuf {
+        self.start_with(argv, config, b"")
+    }
+    /// Start with resolved whisper bytes after the request line, as the controller sends them.
+    fn start_with(&mut self, argv: Value, mut config: Value, whispers: &[u8]) -> PathBuf {
         let directory = self.root.path().join(self.handles.len().to_string());
         fs::create_dir(&directory).unwrap();
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-        if let Some(input) = input {
-            assert!(
-                invoke(
-                    &[
-                        "input",
-                        directory.to_str().unwrap(),
-                        &input.len().to_string(),
-                        &digest(input)
-                    ],
-                    input
-                )
-                .status
-                .success()
-            );
-        }
         self.handles.push(directory.clone());
         config["argv"] = argv;
         if config.get("script").is_none() {
@@ -107,10 +96,12 @@ impl Harness {
         if config.get("output").is_none() {
             config["output"] = json!({"mode":"private"});
         }
-        let reply = invoke(
-            &["start", directory.to_str().unwrap()],
-            &serde_json::to_vec(&config).unwrap(),
-        );
+        let mut request = serde_json::to_vec(&config).unwrap();
+        if !whispers.is_empty() {
+            request.push(b'\n');
+            request.extend_from_slice(whispers);
+        }
+        let reply = invoke(&["start", directory.to_str().unwrap()], &request);
         assert!(reply.status.success());
         assert_eq!(
             serde_json::from_slice::<Value>(&reply.stdout).unwrap(),
@@ -163,89 +154,10 @@ impl Drop for Harness {
 }
 
 #[test]
-fn large_private_manifest_stdin_and_retirement() {
-    let mut h = Harness::new();
-    let body = "private-transfer-canary-".repeat(24_000).into_bytes();
-    let source = h.start(
-        fixture(&["repeat", "private-transfer-canary-", "24000", "", "0"]),
-        json!({"private_io":{"kind":"capture","maximum_bytes":600_000,"format":"bytes"}}),
-        None,
-    );
-    let receipt = Harness::receipt(&source);
-    assert_eq!(
-        receipt["payload_manifest"],
-        json!({"bytes":body.len(),"sha256":digest(&body)})
-    );
-    assert_eq!(receipt["stdout"], "");
-    assert_eq!(receipt["stderr"], "");
-    assert!(!receipt.to_string().contains("private-transfer-canary"));
-    assert_eq!(
-        invoke(&["payload", source.to_str().unwrap()], b"").stdout,
-        body
-    );
-    let consumer = h.start(fixture(&["stdin","private-transfer-canary-","24000"]),json!({"private_io":{"kind":"consume","bytes":body.len(),"sha256":digest(&body),"input":{"kind":"stdin"}}}),Some(&body));
-    assert_eq!(Harness::receipt(&consumer)["exit_code"], 0);
-    for path in [source, consumer] {
-        assert!(
-            invoke(&["retire", path.to_str().unwrap()], b"")
-                .status
-                .success()
-        );
-        for name in ["input", "payload", "stdout"] {
-            assert!(!path.join(name).exists());
-        }
-    }
-}
-
-#[test]
-fn private_argv_capture_failures_tampering_and_duplicate_input() {
-    let mut h = Harness::new();
-    let body = b"cashuBprivate_test_token";
-    let path = h.start(fixture(&["argv","cashuBprivate_test_token","@proofstorm-private-input"]),json!({"private_io":{"kind":"consume","bytes":body.len(),"sha256":digest(body),"input":{"kind":"argv","index":3}}}),Some(body));
-    let receipt = Harness::receipt(&path);
-    assert_eq!(receipt["exit_code"], 0);
-    assert!(!receipt.to_string().contains("cashuBprivate_test_token"));
-    for (body, maximum, code) in [
-        ("cashuBfirst\ncashuBsecond".into(), 100, "0"),
-        (format!("cashuB{}", "x".repeat(100)), 10, "0"),
-        ("cashuBabcdef".into(), 100, "3"),
-    ] {
-        let path = h.start(
-            fixture(&["emit", &body, "", code, "0"]),
-            json!({"private_io":{"kind":"capture","maximum_bytes":maximum,"format":"cashu_token"}}),
-            None,
-        );
-        let receipt = Harness::receipt(&path);
-        assert!(receipt.get("payload_manifest").is_none());
-        assert!(receipt.get("payload_error").is_some());
-        assert!(!path.join("payload").exists());
-    }
-    let path = h.start(
-        json!(["printf", "cashuBabcdef"]),
-        json!({"private_io":{"kind":"capture","maximum_bytes":100,"format":"cashu_token"}}),
-        None,
-    );
-    Harness::receipt(&path);
-    fs::write(path.join("payload"), b"cashuBtampered").unwrap();
-    let reply = invoke(&["payload", path.to_str().unwrap()], b"");
-    assert!(!reply.status.success());
-    assert!(reply.stdout.is_empty());
-    assert!(!String::from_utf8_lossy(&reply.stderr).contains("tampered"));
-    let target = h.root.path().join("input-target");
-    fs::create_dir(&target).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
-    let hash = digest(b"abc");
-    let args = ["input", target.to_str().unwrap(), "3", &hash];
-    assert!(invoke(&args, b"abc").status.success());
-    assert!(!invoke(&args, b"abc").status.success());
-    assert_eq!(fs::read(target.join("input")).unwrap(), b"abc");
-}
-
-#[test]
 fn private_output_and_allowlisted_projection() {
     let mut h = Harness::new();
     let body = json!({"status":"SUCCEEDED","value_sat":"700","payment_preimage":"private-preimage-canary"}).to_string();
-    let path = h.start(fixture(&["emit", &body, "", "0", "0"]), json!({}), None);
+    let path = h.start(fixture(&["emit", &body, "", "0", "0"]), json!({}));
     let receipt = Harness::receipt(&path);
     assert!(!receipt.to_string().contains("private-preimage-canary"));
     assert_eq!(receipt["stdout"], "");
@@ -266,7 +178,6 @@ fn private_output_and_allowlisted_projection() {
     let path = h.start(
         fixture(&["emit", &body, "", "0", "0"]),
         json!({"output":output}),
-        None,
     );
     let receipt = Harness::receipt(&path);
     assert_eq!(
@@ -277,7 +188,6 @@ fn private_output_and_allowlisted_projection() {
     let path = h.start(
         json!(["printf", "PREIMAGE private-preimage-canary"]),
         json!({"output":output}),
-        None,
     );
     let receipt = Harness::receipt(&path);
     assert_eq!(receipt["projection_succeeded"], false);
@@ -296,7 +206,6 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
     let path = h.start(
         crate::fixture(&["emit", &response, "stderr-private-canary", "0", "0"]),
         json!({"output":{"mode":"lnd_invoice"}}),
-        None,
     );
     let receipt = Harness::receipt(&path);
     assert_eq!(receipt["projection_succeeded"], true);
@@ -322,9 +231,11 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
             & 0o777,
         0o600
     );
+    // PS-51: with no invoice extracted, the receipt says why. Stderr shows in both
+    // invoice modes; stdout only for bolt11, as an LND response can carry secrets.
     for (body, mode, code, padding) in [
         (request.into(), "bolt11", 3, 0),
-        ("private-canary".into(), "bolt11", 0, 0),
+        ("no invoice here".into(), "bolt11", 0, 0),
         (response.repeat(2), "lnd_invoice", 0, 0),
         (
             json!([request, fixture["r_hash"]]).to_string(),
@@ -338,27 +249,29 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
             crate::fixture(&[
                 "emit",
                 &body,
-                "",
+                "usage: invoice AMOUNT",
                 &code.to_string(),
                 "0",
                 &padding.to_string(),
             ]),
             json!({"output":{"mode":mode}}),
-            None,
         );
         let receipt = Harness::receipt(&path);
         assert_eq!(receipt["exit_code"], code);
         assert_eq!(receipt["projection_succeeded"], false);
         assert!(receipt.get("selected_output").is_none());
-        assert_eq!(receipt["stdout"], "");
-        assert_eq!(receipt["stderr"], "");
-        assert!(!receipt.to_string().contains("private-canary"));
+        assert_eq!(receipt["stderr"], "usage: invoice AMOUNT");
+        if mode == "bolt11" {
+            assert!(receipt["stdout"].as_str().unwrap().starts_with(&body));
+        } else {
+            assert_eq!(receipt["stdout"], "");
+            assert!(!receipt.to_string().contains("private-canary"));
+        }
     }
     for cancel in [false, true] {
         let path = h.start(
             crate::fixture(&["emit", request, "", "0", "10000"]),
             json!({"timeout_seconds":1,"output":{"mode":"bolt11"}}),
-            None,
         );
         if cancel {
             sleep(Duration::from_millis(100));
@@ -372,6 +285,40 @@ fn invoice_relay_preserves_raw_privacy_and_failure() {
         assert_eq!(receipt["exit_signal"], 15);
         assert_eq!(receipt["projection_succeeded"], false);
         assert!(receipt.get("selected_output").is_none());
+        // The invoice a stopped producer printed stays readable (PS-51).
+        assert_eq!(receipt["stdout"], request);
+    }
+}
+
+#[test]
+fn a_missing_program_is_named_instead_of_a_runner_failure() {
+    // PS-51: running a program the image lacks reported native_runner_failed.
+    let scratch = tempfile::tempdir().unwrap();
+    let unexecutable = scratch.path().join("tool");
+    fs::write(&unexecutable, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&unexecutable, fs::Permissions::from_mode(0o644)).unwrap();
+    let unexecutable = unexecutable.to_str().unwrap();
+    let mut h = Harness::new();
+    for (program, code, error) in [
+        ("curl-not-in-this-image", 127, "command_not_found"),
+        ("/opt/missing/curl", 127, "command_not_found"),
+        (unexecutable, 126, "command_not_executable"),
+    ] {
+        let path = h.start(json!([program, "-sS"]), json!({"output":{"mode":"public"}}));
+        let receipt = Harness::receipt(&path);
+        assert_eq!(receipt["exit_code"], code);
+        assert_eq!(
+            serde_json::from_str::<Value>(receipt["stderr"].as_str().unwrap()).unwrap(),
+            json!({"runner_error": error, "command": program})
+        );
+        // Private output hides stderr; the receipt still says why (QA 2026-11-27).
+        let private = h.start(json!([program, "-sS"]), json!({}));
+        let receipt = Harness::receipt(&private);
+        assert_eq!(receipt["stderr"], "");
+        assert_eq!(
+            receipt["command_error"],
+            json!({"code": error, "command": program})
+        );
     }
 }
 
@@ -382,7 +329,6 @@ fn timeout_reaps_descendants_that_escape_the_session() {
     let path = h.start(
         fixture(&["parent", pidfile.to_str().unwrap()]),
         json!({"timeout_seconds":1}),
-        None,
     );
     let receipt = Harness::receipt(&path);
     assert_eq!(receipt["timed_out"], true);
@@ -397,23 +343,23 @@ fn timeout_reaps_descendants_that_escape_the_session() {
 #[test]
 fn cancellation_is_scoped_and_background_children_are_reaped() {
     let mut h = Harness::new();
-    let one = h.start(json!(["sleep", "120"]), json!({"timeout_seconds":10}), None);
-    let two = h.start(json!(["sleep", "120"]), json!({"timeout_seconds":10}), None);
+    let one = h.start(json!(["sleep", "120"]), json!({"timeout_seconds":10}));
+    let two = h.start(json!(["sleep", "120"]), json!({"timeout_seconds":10}));
     sleep(Duration::from_millis(150));
     Harness::cancel(&one);
     assert_eq!(Harness::receipt(&one)["cancelled"], true);
     assert_eq!(Harness::status(&two), json!({"running":true}));
     Harness::cancel(&two);
     assert_eq!(Harness::receipt(&two)["cancelled"], true);
-    let path = h.start(json!(["sh", "-c", "exit 7"]), json!({}), None);
+    let path = h.start(json!(["sh", "-c", "exit 7"]), json!({}));
     let receipt = Harness::receipt(&path);
     assert_eq!(receipt["exit_code"], 7);
     assert_eq!(receipt["exit_scope"], "command");
-    let path = h.start(json!([]), json!({"script":"false | true"}), None);
+    let path = h.start(json!([]), json!({"script":"false | true"}));
     let receipt = Harness::receipt(&path);
     assert_eq!(receipt["exit_code"], 0);
     assert_eq!(receipt["exit_scope"], "shell");
-    let path = h.start(json!([]), json!({"script":"sleep 120 & exit 0"}), None);
+    let path = h.start(json!([]), json!({"script":"sleep 120 & exit 0"}));
     let receipt = Harness::receipt(&path);
     assert_eq!(receipt["exit_code"], 0);
     assert!(receipt["children_reaped"].as_u64().unwrap() >= 2);
@@ -425,7 +371,6 @@ fn streams_are_drained_with_bounded_retention() {
     let path = h.start(
         fixture(&["repeat", "x", "100000", "y", "100000"]),
         json!({}),
-        None,
     );
     let receipt = Harness::receipt(&path);
     assert_eq!(receipt["output_truncated"], true);
@@ -442,7 +387,6 @@ fn escaped_public_streams_fit_the_supervisor_status_transport() {
     let directory = harness.start(
         fixture(&["binary", "40000"]),
         json!({"output":{"mode":"public"}}),
-        None,
     );
     let receipt = Harness::receipt(&directory);
     assert_eq!(receipt["exit_code"], 0);
@@ -456,4 +400,152 @@ fn escaped_public_streams_fit_the_supervisor_status_transport() {
         assert!(!text.is_empty() && text.bytes().all(|byte| byte == 0));
     }
     assert!(fs::metadata(directory.join("receipt.json")).unwrap().len() < 32 * 1024);
+}
+
+const TOKEN: &str = "cashuBo2FteBtodHRwOi8vbWludDozMzM4YXVjc2F0YXSBomFpSAD0-canary";
+
+fn inputs(values: &[(&str, &[u8])]) -> (Value, Vec<u8>) {
+    let mut bytes = Vec::new();
+    let mut list = Vec::new();
+    for (name, value) in values {
+        list.push(json!({"name":name,"bytes":value.len(),"sha256":digest(value)}));
+        bytes.extend_from_slice(value);
+    }
+    (json!(list), bytes)
+}
+
+#[test]
+fn whispers_are_saved_by_shape_and_redacted_from_output() {
+    let mut h = Harness::new();
+    let file = h.root.path().join("written");
+    let out =
+        format!("Recovered saga\nToken: {TOKEN}\n{{\"invoice\":{{\"id\":\"inv-canary-123\"}}}}\n");
+    let directory = h.start(
+        json!([
+            "/bin/sh",
+            "-c",
+            format!(
+                "printf %s \"$0\"; printf %s file-canary-value > {}",
+                file.display()
+            ),
+            out
+        ]),
+        json!({"output":{"mode":"public"},"whisper":{
+            "tok":{"from":"match","pattern":"cashu_token"},
+            "inv":{"from":"json_field","field":"invoice.id","share":true},
+            "kept":{"from":"file","path":file.to_str().unwrap()},
+            "gone":{"from":"prefix","prefix":"zzz"}
+        }}),
+    );
+    let receipt = Harness::receipt(&directory);
+    assert_eq!(receipt["exit_code"], 0, "{receipt}");
+    let saved = &receipt["whispers"]["saved"];
+    assert_eq!(saved["tok"]["kind"], "cashu_token");
+    assert_eq!(saved["tok"]["sha256"], digest(TOKEN.as_bytes()));
+    assert_eq!(
+        saved["inv"],
+        json!({"kind":"text","bytes":14,"sha256":digest(b"inv-canary-123"),"share":true})
+    );
+    assert_eq!(saved["kept"]["bytes"], 17);
+    assert_eq!(
+        receipt["whispers"]["missed"]["gone"]["code"],
+        "whisper_not_found"
+    );
+    let text = receipt.to_string();
+    for canary in ["SAD0-canary", "inv-canary-123"] {
+        assert!(!text.contains(canary), "{canary} leaked: {text}");
+    }
+    assert!(
+        receipt["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("Token: {{tok}}")
+    );
+    assert!(receipt["stdout"].as_str().unwrap().contains("{{inv}}"));
+    // Name order: inv, kept, tok.
+    let body = [
+        b"inv-canary-123".as_slice(),
+        b"file-canary-value",
+        TOKEN.as_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        invoke(&["whispers", directory.to_str().unwrap()], b"").stdout,
+        body
+    );
+    assert!(
+        invoke(&["retire", directory.to_str().unwrap()], b"")
+            .status
+            .success()
+    );
+    assert!(!directory.join("whispers-out").exists());
+}
+
+#[test]
+fn whispers_go_into_argv_script_and_stdin_and_stay_out_of_output() {
+    let mut h = Harness::new();
+    let (list, bytes) = inputs(&[("tok", TOKEN.as_bytes())]);
+    let argv = h.start_with(
+        fixture(&["argv", "--token={{tok}}", &format!("--token={TOKEN}")]),
+        json!({"whisper_inputs":list}),
+        &bytes,
+    );
+    assert_eq!(Harness::receipt(&argv)["exit_code"], 0);
+    let quoted: &[u8] = b"it's a 'quoted' value";
+    let (list, bytes) = inputs(&[("q", quoted)]);
+    let script = h.start_with(
+        json!([]),
+        json!({"script":"[ {{q}} = \"it's a 'quoted' value\" ] && printf %s {{q}}","whisper_inputs":list,"output":{"mode":"public"}}),
+        &bytes,
+    );
+    let receipt = Harness::receipt(&script);
+    assert_eq!(receipt["exit_code"], 0, "{receipt}");
+    assert_eq!(receipt["stdout"], "{{q}}");
+    let (list, bytes) = inputs(&[("abc", b"abcabcab")]);
+    let stdin = h.start_with(
+        fixture(&["stdin", "abcabcab", "3"]),
+        json!({"stdin":"{{abc}}{{abc}}{{abc}}","whisper_inputs":list}),
+        &bytes,
+    );
+    assert_eq!(Harness::receipt(&stdin)["exit_code"], 0);
+    assert!(
+        invoke(&["retire", stdin.to_str().unwrap()], b"")
+            .status
+            .success()
+    );
+    for name in ["whispers-in", "stdin-in"] {
+        assert!(!stdin.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn tampered_whisper_input_refuses_the_start_and_failures_save_nothing() {
+    let mut h = Harness::new();
+    let directory = h.root.path().join("tampered");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let (list, mut bytes) = inputs(&[("tok", TOKEN.as_bytes())]);
+    bytes[0] ^= 1;
+    let mut request = serde_json::to_vec(&json!({"argv":fixture(&["argv","{{tok}}",TOKEN]),"script":"","timeout_seconds":2,"whisper_inputs":list})).unwrap();
+    request.push(b'\n');
+    request.extend_from_slice(&bytes);
+    let refused = invoke(&["start", directory.to_str().unwrap()], &request);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("native_runner_failed"),
+        "a refused start reports a runner failure, never the value"
+    );
+    assert!(!directory.join("request.json").exists());
+    let failed = h.start(
+        fixture(&["emit", TOKEN, "", "1", "0"]),
+        json!({"output":{"mode":"public"},"whisper":{"tok":{"from":"stdout"}}}),
+    );
+    let receipt = Harness::receipt(&failed);
+    assert_eq!(receipt["exit_code"], 1);
+    assert_eq!(
+        receipt["whispers"]["missed"]["tok"]["code"],
+        "whisper_command_unsuccessful"
+    );
+    assert_eq!(receipt["whispers"]["saved"], json!({}));
+    assert!(!failed.join("whispers-out").exists());
 }

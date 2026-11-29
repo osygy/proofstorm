@@ -7,6 +7,12 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export CARGO_TARGET_DIR="$scratch/target"
 unset CARGO_BUILD_TARGET
+# The Dockerfile's build stage has one toolchain. Pin every cargo call here to the
+# repository's, or `cargo clean` run inside the scratch workspace picks rustup's
+# default, and a newer Cargo cleans other paths than the build wrote.
+RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")
+[[ -n "$RUSTUP_TOOLCHAIN" ]] || { printf 'rust-toolchain.toml names no channel\n' >&2; exit 1; }
+export RUSTUP_TOOLCHAIN
 mkdir -p "$scratch/crates" "$scratch/dependencies/fixture-dependency/src"
 cat > "$scratch/Cargo.toml" <<'EOF'
 [workspace]

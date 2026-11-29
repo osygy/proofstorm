@@ -65,18 +65,20 @@ impl Cells {
             &revision.lock,
         )
         .map_err(|e| Error::problem("invalid_operation", e.to_string()))?;
-        let operation = self.admit_action(
-            &instance,
-            OperationAdmission {
-                experiment_id: &request.experiment_id,
-                session_id: &request.session_id,
-                operation_id: &request.operation_id,
-                idempotency_key: &request.idempotency_key,
-                kind,
-                capability,
-            },
-            &request,
-        )?;
+        let operation = self
+            .admit_action(
+                &instance,
+                OperationAdmission {
+                    experiment_id: &request.experiment_id,
+                    session_id: &request.session_id,
+                    operation_id: &request.operation_id,
+                    idempotency_key: &request.idempotency_key,
+                    kind,
+                    capability,
+                },
+                &request,
+            )
+            .await?;
         self.submit_action(&instance, operation, action).await
     }
 }

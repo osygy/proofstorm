@@ -92,18 +92,20 @@ impl Cells {
             .find(|component| component.id == request.component)
             .ok_or_else(|| invalid_operation("component is not part of this cell revision"))?;
         component_image_any(&revision, &request.component, component.kind)?;
-        let operation = self.admit_action(
-            &instance,
-            OperationAdmission {
-                experiment_id: &request.experiment_id,
-                session_id: &request.session_id,
-                operation_id: &request.operation_id,
-                idempotency_key: &request.idempotency_key,
-                kind: OperationKind::ComponentLogs,
-                capability: Capability::ComponentLogs,
-            },
-            &request,
-        )?;
+        let operation = self
+            .admit_action(
+                &instance,
+                OperationAdmission {
+                    experiment_id: &request.experiment_id,
+                    session_id: &request.session_id,
+                    operation_id: &request.operation_id,
+                    idempotency_key: &request.idempotency_key,
+                    kind: OperationKind::ComponentLogs,
+                    capability: Capability::ComponentLogs,
+                },
+                &request,
+            )
+            .await?;
         self.submit_action(
             &instance,
             operation,
@@ -155,18 +157,20 @@ impl Cells {
                 invalid_operation("target_component is not part of this cell revision")
             })?;
         component_image_any(&revision, &target_component, target.kind)?;
-        let operation = self.admit_action(
-            &instance,
-            OperationAdmission {
-                experiment_id: &request.experiment_id,
-                session_id: &request.session_id,
-                operation_id: &request.operation_id,
-                idempotency_key: &request.idempotency_key,
-                kind: OperationKind::ComponentForensics,
-                capability: Capability::ComponentForensics,
-            },
-            &request,
-        )?;
+        let operation = self
+            .admit_action(
+                &instance,
+                OperationAdmission {
+                    experiment_id: &request.experiment_id,
+                    session_id: &request.session_id,
+                    operation_id: &request.operation_id,
+                    idempotency_key: &request.idempotency_key,
+                    kind: OperationKind::ComponentForensics,
+                    capability: Capability::ComponentForensics,
+                },
+                &request,
+            )
+            .await?;
         self.submit_action(
             &instance,
             operation,

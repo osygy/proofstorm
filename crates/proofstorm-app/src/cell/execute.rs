@@ -13,9 +13,6 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NativeExecutionRequest {
-    /// Opaque custody reference; token bytes never belong in this request.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_payload: Option<proofstorm_core::private_io::PayloadBinding>,
     #[serde(rename = "name")]
     pub instance_id: String,
     /// Optional; defaults to this actor's cell run.
@@ -44,6 +41,13 @@ pub struct NativeExecutionRequest {
     #[serde(default)]
     pub output: proofstorm_core::native::NativeOutput,
     pub timeout_seconds: u32,
+    /// Save part of the output as whispers: private values, by name, that a later
+    /// command uses as `{{name}}`. Receipts show only their kind, size and hash.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub whisper: std::collections::BTreeMap<String, proofstorm_core::whisper::WhisperSave>,
+    /// Text for the command's stdin. `{{name}}` puts a whisper in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
     #[serde(skip)]
     pub idempotency_key: String,
 }
@@ -119,7 +123,6 @@ impl Cells {
             name,
             component,
             NativeCommand {
-                private_io: None,
                 script: String::new(),
                 argv: vec![
                     proofstorm_core::workspace::WORKSPACE_RUNNER.into(),
@@ -132,6 +135,7 @@ impl Cells {
                     mode: proofstorm_core::native::OutputMode::Public,
                     fields: vec![],
                 },
+                ..Default::default()
             },
             request_id,
             prepare,
@@ -182,12 +186,6 @@ impl Cells {
         command
             .validate()
             .map_err(|e| Error::problem("invalid_operation", e))?;
-        if command.private_io.is_some() {
-            return Err(Error::problem(
-                "private_binding_unsupported",
-                "use the explicit private-transfer surface for custody input",
-            ));
-        }
         let cell = self.resolve(name)?;
         if cell.phase != CellHandlePhase::Open {
             return Err(Error::problem(
@@ -197,7 +195,13 @@ impl Cells {
         }
         // Preserve the application's existing request digest independently of the
         // explicit run/name/request_id envelope used by MCP.
-        let payload = serde_json::json!({"component":component,"script":command.script,"argv":command.argv,"timeout_seconds":command.timeout_seconds,"output":command.output});
+        let mut payload = serde_json::json!({"component":component,"script":command.script,"argv":command.argv,"timeout_seconds":command.timeout_seconds,"output":command.output});
+        if !command.whisper.is_empty() {
+            payload["whisper"] = serde_json::json!(command.whisper);
+        }
+        if let Some(stdin) = &command.stdin {
+            payload["stdin"] = serde_json::json!(stdin);
+        }
         self.submit_native(
             NativeExecutionRequest {
                 instance_id: cell.instance_id,
@@ -206,11 +210,12 @@ impl Cells {
                 operation_id: request_id.into(),
                 idempotency_key: request_id.into(),
                 component: component.into(),
-                private_payload: None,
                 script: command.script,
                 argv: command.argv,
                 timeout_seconds: command.timeout_seconds,
                 output: command.output,
+                whisper: command.whisper,
+                stdin: command.stdin,
             },
             payload,
             |instance| async move {
@@ -237,11 +242,13 @@ impl Cells {
     {
         self.authorize(&[Capability::ComponentExecLive])?;
         NativeCommand {
-            private_io: None,
             script: request.script.clone(),
             argv: request.argv.clone(),
             timeout_seconds: request.timeout_seconds,
             output: request.output.clone(),
+            whisper: request.whisper.clone(),
+            stdin: request.stdin.clone(),
+            ..Default::default()
         }
         .validate()
         .map_err(|e| Error::problem("invalid_operation", e))?;
@@ -283,18 +290,20 @@ impl Cells {
                 ));
             }
         }
-        let operation = self.admit_action(
-            &instance,
-            OperationAdmission {
-                experiment_id: &request.experiment_id,
-                session_id: &request.session_id,
-                operation_id: &request.operation_id,
-                idempotency_key: &request.idempotency_key,
-                kind: OperationKind::ComponentExecLive,
-                capability: Capability::ComponentExecLive,
-            },
-            &payload,
-        )?;
+        let operation = self
+            .admit_action(
+                &instance,
+                OperationAdmission {
+                    experiment_id: &request.experiment_id,
+                    session_id: &request.session_id,
+                    operation_id: &request.operation_id,
+                    idempotency_key: &request.idempotency_key,
+                    kind: OperationKind::ComponentExecLive,
+                    capability: Capability::ComponentExecLive,
+                },
+                &payload,
+            )
+            .await?;
         if operation.phase != OperationPhase::Pending {
             return Ok(operation);
         }
@@ -315,12 +324,13 @@ impl Cells {
             &instance,
             &operation,
             CellAction::ComponentExecLive(ComponentExecLiveAction {
-                private_payload: request.private_payload,
                 component: request.component,
                 script: request.script,
                 argv: request.argv,
                 timeout_seconds: request.timeout_seconds,
                 output: request.output,
+                whisper: request.whisper,
+                stdin: request.stdin,
             }),
         );
         if let Some(scope) = &control {

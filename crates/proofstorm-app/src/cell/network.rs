@@ -130,18 +130,20 @@ impl Cells {
                 )));
             }
         }
-        let operation = self.admit_action(
-            &instance,
-            OperationAdmission {
-                experiment_id: &request.experiment_id,
-                session_id: &request.session_id,
-                operation_id: &request.operation_id,
-                idempotency_key: &request.idempotency_key,
-                kind: OperationKind::NetworkPartition,
-                capability: Capability::NetworkPartition,
-            },
-            &request,
-        )?;
+        let operation = self
+            .admit_action(
+                &instance,
+                OperationAdmission {
+                    experiment_id: &request.experiment_id,
+                    session_id: &request.session_id,
+                    operation_id: &request.operation_id,
+                    idempotency_key: &request.idempotency_key,
+                    kind: OperationKind::NetworkPartition,
+                    capability: Capability::NetworkPartition,
+                },
+                &request,
+            )
+            .await?;
         self.submit_action(
             &instance,
             operation,
@@ -183,18 +185,20 @@ impl Cells {
                 "partition operation must be succeeded and belong to the same instance and experiment",
             ));
         }
-        let operation = self.admit_action(
-            &instance,
-            OperationAdmission {
-                experiment_id: &request.experiment_id,
-                session_id: &request.session_id,
-                operation_id: &request.operation_id,
-                idempotency_key: &request.idempotency_key,
-                kind: OperationKind::NetworkHeal,
-                capability: Capability::NetworkHeal,
-            },
-            &request,
-        )?;
+        let operation = self
+            .admit_action(
+                &instance,
+                OperationAdmission {
+                    experiment_id: &request.experiment_id,
+                    session_id: &request.session_id,
+                    operation_id: &request.operation_id,
+                    idempotency_key: &request.idempotency_key,
+                    kind: OperationKind::NetworkHeal,
+                    capability: Capability::NetworkHeal,
+                },
+                &request,
+            )
+            .await?;
         self.submit_action(
             &instance,
             operation,
@@ -245,18 +249,20 @@ impl Cells {
                 request.to_component, request.service
             )));
         }
-        let operation = self.admit_action(
-            &instance,
-            OperationAdmission {
-                experiment_id: &request.experiment_id,
-                session_id: &request.session_id,
-                operation_id: &request.operation_id,
-                idempotency_key: &request.idempotency_key,
-                kind: OperationKind::ReachabilityOracle,
-                capability: Capability::OracleRun,
-            },
-            &request,
-        )?;
+        let operation = self
+            .admit_action(
+                &instance,
+                OperationAdmission {
+                    experiment_id: &request.experiment_id,
+                    session_id: &request.session_id,
+                    operation_id: &request.operation_id,
+                    idempotency_key: &request.idempotency_key,
+                    kind: OperationKind::ReachabilityOracle,
+                    capability: Capability::OracleRun,
+                },
+                &request,
+            )
+            .await?;
         self.submit_action(
             &instance,
             operation,

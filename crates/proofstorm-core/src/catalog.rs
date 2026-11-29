@@ -2196,14 +2196,25 @@ pub fn validate_new_cell_versions(
                 .implementations
                 .iter()
                 .find(|support| support.implementation == entry.id)
-                .map(|support| &support.supported_versions);
+                .map(|support| version_list(&support.supported_versions))
+                .filter(|list| !list.is_empty())
+                .unwrap_or_else(|| "none".into());
             return Err(format!(
-                "catalog_version_retired: {:?} version {:?} is retained for existing cells; supported versions are {supported:?}",
+                "catalog_version_retired: {:?} version {:?} is retained for existing cells; supported versions are {supported}",
                 entry.id, entry.version
             ));
         }
     }
     Ok(())
+}
+
+/// Versions as agents read them, `30.4, 31.2`, not Rust debug output (PS-49).
+fn version_list<'a>(versions: impl IntoIterator<Item = &'a String>) -> String {
+    versions
+        .into_iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Resolve and validate one component against an installed catalog entry.
@@ -2234,12 +2245,9 @@ pub fn validate_catalog_component<'a>(
             .copied()
             .find(|entry| entry.version == requested)
             .ok_or_else(|| {
-                let installed = candidates
-                    .iter()
-                    .map(|entry| entry.version.as_str())
-                    .collect::<Vec<_>>();
+                let installed = version_list(candidates.iter().map(|entry| &entry.version));
                 format!(
-                    "component {:?} requests version {requested:?}, explicitly supported versions are {installed:?}",
+                    "component {:?} requests version {requested:?}, explicitly supported versions are {installed}",
                     component.id
                 )
             })?
@@ -2403,10 +2411,17 @@ mod tests {
                 .supported_versions
                 .contains("29.4")
         );
+        let refusal = validate_new_cell_versions(&cell, &retired).unwrap_err();
+        let supported = retired.implementations[0]
+            .supported_versions
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
         assert!(
-            validate_new_cell_versions(&cell, &retired)
-                .unwrap_err()
-                .contains("catalog_version_retired")
+            refusal.starts_with("catalog_version_retired")
+                && refusal.ends_with(&format!("supported versions are {supported}")),
+            "{refusal}"
         );
         assert_eq!(crate::resolve_lock(&cell, &retired).unwrap(), before);
 

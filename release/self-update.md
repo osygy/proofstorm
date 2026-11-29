@@ -9,9 +9,12 @@ automatic downgrade, runtime migration, or rollback operation.
 
 This is a separate schema from the GitHub release asset manifest. Schema 1 has:
 
-- `schema_version: 1`, `repository: "orangeshyguy21/proofstorm"`, positive
-  `release_id`, canonical semantic `version`, exact `tag: "v<version>"`,
-  `channel: "alpha" | "release"`, and `published_at`.
+- `schema_version: 1`, `repository`, positive `release_id`, canonical semantic
+  `version`, exact `tag: "v<version>"`, `channel: "alpha" | "release"`, and
+  `published_at`. From alpha.17, `repository` may be `"osygy/proofstorm"` or the
+  pre-rename `"orangeshyguy21/proofstorm"`. alpha.14–16 accept only the old name,
+  so the site keeps publishing it until those installs have updated. Then the feed
+  moves to `osygy`, and a later release drops the old name.
 - `installer: {name: "install.sh", url, bytes, sha256}`.
 - `platforms: [{id, archive: {name,url,bytes,sha256}, checksum: {...}}]`,
   with unique `linux-amd64` / `macos-arm64` IDs. Archive names are

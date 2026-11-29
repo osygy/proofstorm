@@ -798,20 +798,6 @@ async fn reconcile_action(
     {
         return Box::pin(native_exec::reconcile(action.as_ref(), &cell, &context)).await;
     }
-    if !action
-        .status
-        .as_ref()
-        .is_some_and(|status| status.phase == ActionPhase::Running)
-        && private_transfer::validate_delegated_action(action.as_ref(), &cell).is_err()
-    {
-        return patch_action_failure(
-            action.as_ref(),
-            &context,
-            "private_access_refused",
-            "private access unavailable or action outside its scope; no new command started",
-        )
-        .await;
-    }
     if let Err(error) = evaluate_action_admission(action.as_ref(), &cell) {
         patch_action_status(
             action.as_ref(),
@@ -847,8 +833,8 @@ async fn reconcile_action(
     if matches!(action.spec.action, CellAction::ComponentLogs(_)) {
         return reconcile_component_logs(action.as_ref(), &cell, &context).await;
     }
-    if matches!(action.spec.action, CellAction::PrivateTransfer(_)) {
-        return private_transfer::reconcile(action.as_ref(), &context).await;
+    if matches!(action.spec.action, CellAction::Whisper(_)) {
+        return whispers::reconcile(action.as_ref(), &context).await;
     }
     if matches!(action.spec.action, CellAction::ComponentExecLive(_)) {
         return Box::pin(reconcile_component_exec_live(
@@ -1080,7 +1066,8 @@ async fn reconcile_component_logs(
 
 mod management_tls;
 mod native_exec;
-mod private_transfer;
+mod private_store;
+mod whispers;
 const LIVE_EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 
 async fn reconcile_component_exec_live(
@@ -1492,20 +1479,19 @@ const fn is_terminal_action(phase: ActionPhase) -> bool {
 }
 
 /// When a finished action may be deleted. Only one-off actions qualify: nothing
-/// replays them later. Network faults, component controls, workspace task records
-/// and private custody stay for the life of the cell.
+/// replays them later. Network faults, component controls and workspace task
+/// records stay for the life of the cell.
 fn finished_action_expiry(action: &ProofstormCellAction) -> Option<i64> {
     let one_off = match &action.spec.action {
-        CellAction::ComponentExecLive(request) => {
-            request.private_payload.is_none()
-                && action.spec.access_scope.is_none()
-                && !workspace_bridge::is_controlled_start(action)
+        CellAction::ComponentExecLive(_) => {
+            !workspace_bridge::is_controlled_start(action)
                 && !action
                     .annotations()
                     .contains_key(workspace_bridge::PARENT_ANNOTATION)
         }
         CellAction::ComponentLogs(_)
         | CellAction::ComponentForensics(_)
+        | CellAction::Whisper(_)
         | CellAction::ReachabilityOracle(_)
         | CellAction::AuthenticationConformance(_)
         | CellAction::AuthenticationProtectedSpend(_)
@@ -1547,9 +1533,34 @@ async fn expire_finished_action(
     }
 }
 
-/// Whether an action that never started is past its start deadline. Only the
-/// one-off reads and commands a caller waits on qualify. Component controls,
-/// network faults and private transfers keep their own lifecycles.
+/// Whether this is a one-off read or command a caller waits on, not yet started.
+/// Only these have a start deadline. Component controls and network faults keep
+/// their own lifecycles.
+fn awaits_start(action: &ProofstormCellAction) -> bool {
+    matches!(
+        action.spec.action,
+        CellAction::ComponentExecLive(_)
+            | CellAction::ComponentLogs(_)
+            | CellAction::ComponentForensics(_)
+            | CellAction::ReachabilityOracle(_)
+            | CellAction::AuthenticationConformance(_)
+            | CellAction::AuthenticationProtectedSpend(_)
+            | CellAction::AuthenticationReplay(_)
+    ) && !action_execution_started(action.status.as_ref())
+}
+
+/// The longest backoff for a failing action. One that awaits its start retries
+/// every few seconds, so a cause that clears inside the start window (a node
+/// restarting, say) can't push the next attempt past the deadline.
+fn action_retry_limit(action: &ProofstormCellAction) -> Duration {
+    if awaits_start(action) {
+        retry::UNSTARTED_MAXIMUM_DELAY
+    } else {
+        retry::MAXIMUM_DELAY
+    }
+}
+
+/// Whether an action that [awaits its start](awaits_start) is past its start deadline.
 ///
 /// The clock starts at the later of host acceptance and the API server's
 /// creation time. An upload, or an idempotent retry of an old request, can
@@ -1560,24 +1571,12 @@ fn start_deadline_passed(
     now_unix: i64,
     deadline_seconds: i64,
 ) -> bool {
-    let one_off = matches!(
-        action.spec.action,
-        CellAction::ComponentExecLive(_)
-            | CellAction::ComponentLogs(_)
-            | CellAction::ComponentForensics(_)
-            | CellAction::ReachabilityOracle(_)
-            | CellAction::AuthenticationConformance(_)
-            | CellAction::AuthenticationProtectedSpend(_)
-            | CellAction::AuthenticationReplay(_)
-    );
     let created = action
         .metadata
         .creation_timestamp
         .as_ref()
         .map_or(i64::MIN, |time| time.0.as_second());
-    one_off
-        && !action_execution_started(action.status.as_ref())
-        && now_unix > action.spec.accepted_at_unix.max(created) + deadline_seconds
+    awaits_start(action) && now_unix > action.spec.accepted_at_unix.max(created) + deadline_seconds
 }
 
 /// Fail an action whose start deadline passed, unless it may in fact have
@@ -1951,7 +1950,6 @@ fn reconciliation_failure_status(
 )]
 async fn apply(cell: Arc<LoadedCell>, context: &Context) -> Result<Action, Error> {
     validate_instance_key(&cell.spec.instance_key)?;
-    private_transfer::expire(&cell)?;
     let previous = skippable(
         context.probes.last_applied(&cell),
         &probes::signature(&cell),
@@ -2481,7 +2479,6 @@ fn deployment_apply_document(deployment: &Deployment) -> serde_json::Value {
 
 async fn cleanup(cell: Arc<ProofstormCell>, context: &Context) -> Result<Action, Error> {
     context.probes.remove(&cell.spec.instance_key);
-    private_transfer::close(&cell)?;
     let instance_namespace = instance_namespace(&cell.spec.instance_key);
     let control_namespace = cell
         .namespace()
@@ -2576,7 +2573,7 @@ async fn cleanup(cell: Arc<ProofstormCell>, context: &Context) -> Result<Action,
         }
     }
 
-    private_transfer::remove_closed(&cell)?;
+    private_store::remove_closed(&cell)?;
     write_teardown_receipt(cell.as_ref(), context, &instance_namespace).await?;
     Ok(Action::await_change())
 }
@@ -2851,6 +2848,7 @@ fn error_policy(cell: Arc<ProofstormCell>, error: &Error, context: Arc<Context>)
         error,
         &context.retries,
         &cell.spec.instance_key,
+        retry::MAXIMUM_DELAY,
     );
     eprintln!("retryable controller error ({action:?}): {error}");
     action
@@ -2870,6 +2868,7 @@ fn action_error_policy(
         error,
         &context.retries,
         &action.spec.operation_id,
+        action_retry_limit(action.as_ref()),
     );
     eprintln!("retryable action controller error ({next:?}): {error}");
     next
@@ -2889,14 +2888,22 @@ fn candidate_error_policy(
         error,
         &context.retries,
         &build.spec.candidate_id,
+        retry::MAXIMUM_DELAY,
     );
     eprintln!("retryable candidate build controller error ({next:?}): {error}");
     next
 }
 
 /// Cleanup waits are expected progress and keep their short jittered requeue.
-/// Every other failure backs off exponentially per object until it succeeds.
-fn retry_action<K>(object: &K, error: &Error, retries: &retry::Backoff, identity: &str) -> Action
+/// Every other failure backs off exponentially per object, up to `maximum`,
+/// until it succeeds.
+fn retry_action<K>(
+    object: &K,
+    error: &Error,
+    retries: &retry::Backoff,
+    identity: &str,
+    maximum: Duration,
+) -> Action
 where
     K: kube::Resource<DynamicType = ()>,
 {
@@ -2907,7 +2914,7 @@ where
         return jittered_requeue(identity, 5, 4);
     }
     let (key, fingerprint) = retry::identity(object);
-    Action::requeue(retries.failed(&key, &fingerprint, std::time::Instant::now()))
+    Action::requeue(retries.failed(&key, &fingerprint, std::time::Instant::now(), maximum))
 }
 
 /// Skip work while an unchanged object is still backing off, whatever
@@ -2958,14 +2965,47 @@ where
     result
 }
 
+/// A cell pass normally takes milliseconds; a closing cell's next pass writes its
+/// teardown receipt, so a stalled one must give way well inside a close wait.
+const CELL_RECONCILE_LIMIT: Duration = Duration::from_secs(60);
+/// Above `native_exec`'s own 90 s cap, so its message names the native action first.
+const ACTION_RECONCILE_LIMIT: Duration = Duration::from_secs(120);
+
+/// kube-client sets no read timeout, so a request sent on a connection that died
+/// without closing waits forever, and no later pass of that object can start
+/// (CI cell teardown, 2026-11-29). Cut a pass off at `limit` and requeue it:
+/// dropping the pass drops its HTTP/1.1 connection, so the retry sends fresh
+/// requests. A pass already survives a controller restart at any await, so
+/// stopping one there loses nothing.
+async fn bounded<K, F>(object: &K, limit: Duration, work: F) -> Result<Action, Error>
+where
+    K: kube::Resource<DynamicType = ()>,
+    F: std::future::Future<Output = Result<Action, Error>>,
+{
+    if let Ok(result) = tokio::time::timeout(limit, work).await {
+        return result;
+    }
+    eprintln!(
+        "{} {} exceeded {} s in one reconcile; a Kubernetes request stalled; retrying",
+        K::kind(&()),
+        kube::runtime::reflector::ObjectRef::from_obj(object),
+        limit.as_secs()
+    );
+    Ok(Action::requeue(Duration::from_secs(1)))
+}
+
 async fn reconcile_cell(cell: Arc<ProofstormCell>, context: Arc<Context>) -> Result<Action, Error> {
     logged(
         cell.as_ref(),
         context.limits.reconcile_log_ms,
-        with_backoff(
+        bounded(
             cell.as_ref(),
-            &context.retries,
-            Box::pin(reconcile(cell.clone(), context.clone())),
+            CELL_RECONCILE_LIMIT,
+            with_backoff(
+                cell.as_ref(),
+                &context.retries,
+                Box::pin(reconcile(cell.clone(), context.clone())),
+            ),
         ),
     )
     .await
@@ -2978,10 +3018,14 @@ async fn reconcile_action_with_backoff(
     logged(
         action.as_ref(),
         context.limits.reconcile_log_ms,
-        with_backoff(
+        bounded(
             action.as_ref(),
-            &context.retries,
-            Box::pin(reconcile_action(action.clone(), context.clone())),
+            ACTION_RECONCILE_LIMIT,
+            with_backoff(
+                action.as_ref(),
+                &context.retries,
+                Box::pin(reconcile_action(action.clone(), context.clone())),
+            ),
         ),
     )
     .await
@@ -2994,10 +3038,14 @@ async fn reconcile_candidate_build_with_backoff(
     logged(
         build.as_ref(),
         context.limits.reconcile_log_ms,
-        with_backoff(
+        bounded(
             build.as_ref(),
-            &context.retries,
-            Box::pin(reconcile_candidate_build(build.clone(), context.clone())),
+            ACTION_RECONCILE_LIMIT,
+            with_backoff(
+                build.as_ref(),
+                &context.retries,
+                Box::pin(reconcile_candidate_build(build.clone(), context.clone())),
+            ),
         ),
     )
     .await
@@ -3613,6 +3661,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stalled_reconcile_gives_way_and_a_finished_one_keeps_its_result() {
+        let object = ConfigMap {
+            metadata: k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta {
+                name: Some("cell".into()),
+                namespace: Some("proofstorm-system".into()),
+                ..Default::default()
+            },
+            ..ConfigMap::default()
+        };
+        // A request on a dead connection never answers.
+        let started = std::time::Instant::now();
+        let stalled = bounded(
+            &object,
+            Duration::from_millis(50),
+            std::future::pending::<Result<Action, Error>>(),
+        )
+        .await;
+        assert_eq!(stalled.unwrap(), Action::requeue(Duration::from_secs(1)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let finished = bounded(&object, Duration::from_secs(5), async {
+            Ok(Action::await_change())
+        })
+        .await;
+        assert_eq!(finished.unwrap(), Action::await_change());
+        let pending = bounded(&object, Duration::from_secs(5), async {
+            Err(Error::CleanupPending("namespace".into()))
+        })
+        .await;
+        assert!(matches!(pending, Err(Error::CleanupPending(_))));
+    }
+
+    #[tokio::test]
     async fn failing_cells_are_held_back_whatever_triggers_the_next_reconcile() {
         let spec = proofstorm_core::CellSpec {
             api_version: proofstorm_core::API_VERSION.into(),
@@ -3649,7 +3729,13 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(
-            retry_action(&cell.resource, &error, &retries, "cell"),
+            retry_action(
+                &cell.resource,
+                &error,
+                &retries,
+                "cell",
+                retry::MAXIMUM_DELAY
+            ),
             Action::requeue(Duration::from_secs(1))
         );
         // An immediate prober trigger or watch event does no work.
@@ -3678,6 +3764,7 @@ mod tests {
             &Error::CleanupPending("namespace".into()),
             &retries,
             "cell",
+            retry::MAXIMUM_DELAY,
         );
         assert_eq!(pending, jittered_requeue("cell", 5, 4));
     }
@@ -3719,7 +3806,6 @@ mod tests {
         ProofstormCellAction::new(
             "op-auth-spend-resource",
             proofstorm_kube::ProofstormCellActionSpec {
-                access_scope: None,
                 cell_name: "cell-auth".into(),
                 workspace_id: "workspace".into(),
                 instance_id: "instance".into(),
@@ -3761,12 +3847,12 @@ mod tests {
         let mut exec = spend.clone();
         exec.spec.action =
             CellAction::ComponentExecLive(proofstorm_kube::ComponentExecLiveAction {
-                private_payload: None,
                 component: "wallet".into(),
                 script: "true".into(),
                 argv: vec![],
                 timeout_seconds: 30,
                 output: proofstorm_core::native::NativeOutput::default(),
+                ..Default::default()
             });
         assert!(finished_action_expiry(&finished(exec.clone())).is_some());
         let mut child = exec;
@@ -4628,7 +4714,6 @@ mod tests {
         let mut resource = ProofstormCellAction::new(
             &format!("action-{sequence}"),
             proofstorm_kube::ProofstormCellActionSpec {
-                access_scope: None,
                 cell_name: "cell-1".into(),
                 workspace_id: "workspace".into(),
                 instance_id: "instance".into(),

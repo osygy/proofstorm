@@ -2965,14 +2965,47 @@ where
     result
 }
 
+/// A cell pass normally takes milliseconds; a closing cell's next pass writes its
+/// teardown receipt, so a stalled one must give way well inside a close wait.
+const CELL_RECONCILE_LIMIT: Duration = Duration::from_secs(60);
+/// Above `native_exec`'s own 90 s cap, so its message names the native action first.
+const ACTION_RECONCILE_LIMIT: Duration = Duration::from_secs(120);
+
+/// kube-client sets no read timeout, so a request sent on a connection that died
+/// without closing waits forever, and no later pass of that object can start
+/// (CI cell teardown, 2026-11-29). Cut a pass off at `limit` and requeue it:
+/// dropping the pass drops its HTTP/1.1 connection, so the retry sends fresh
+/// requests. A pass already survives a controller restart at any await, so
+/// stopping one there loses nothing.
+async fn bounded<K, F>(object: &K, limit: Duration, work: F) -> Result<Action, Error>
+where
+    K: kube::Resource<DynamicType = ()>,
+    F: std::future::Future<Output = Result<Action, Error>>,
+{
+    if let Ok(result) = tokio::time::timeout(limit, work).await {
+        return result;
+    }
+    eprintln!(
+        "{} {} exceeded {} s in one reconcile; a Kubernetes request stalled; retrying",
+        K::kind(&()),
+        kube::runtime::reflector::ObjectRef::from_obj(object),
+        limit.as_secs()
+    );
+    Ok(Action::requeue(Duration::from_secs(1)))
+}
+
 async fn reconcile_cell(cell: Arc<ProofstormCell>, context: Arc<Context>) -> Result<Action, Error> {
     logged(
         cell.as_ref(),
         context.limits.reconcile_log_ms,
-        with_backoff(
+        bounded(
             cell.as_ref(),
-            &context.retries,
-            Box::pin(reconcile(cell.clone(), context.clone())),
+            CELL_RECONCILE_LIMIT,
+            with_backoff(
+                cell.as_ref(),
+                &context.retries,
+                Box::pin(reconcile(cell.clone(), context.clone())),
+            ),
         ),
     )
     .await
@@ -2985,10 +3018,14 @@ async fn reconcile_action_with_backoff(
     logged(
         action.as_ref(),
         context.limits.reconcile_log_ms,
-        with_backoff(
+        bounded(
             action.as_ref(),
-            &context.retries,
-            Box::pin(reconcile_action(action.clone(), context.clone())),
+            ACTION_RECONCILE_LIMIT,
+            with_backoff(
+                action.as_ref(),
+                &context.retries,
+                Box::pin(reconcile_action(action.clone(), context.clone())),
+            ),
         ),
     )
     .await
@@ -3001,10 +3038,14 @@ async fn reconcile_candidate_build_with_backoff(
     logged(
         build.as_ref(),
         context.limits.reconcile_log_ms,
-        with_backoff(
+        bounded(
             build.as_ref(),
-            &context.retries,
-            Box::pin(reconcile_candidate_build(build.clone(), context.clone())),
+            ACTION_RECONCILE_LIMIT,
+            with_backoff(
+                build.as_ref(),
+                &context.retries,
+                Box::pin(reconcile_candidate_build(build.clone(), context.clone())),
+            ),
         ),
     )
     .await
@@ -3617,6 +3658,38 @@ mod tests {
             "waiting for Kubernetes to delete the instance namespace; NamespaceContentRemaining: \
              Some resources are remaining: pods. has 2 resource instances; NamespaceFinalizersRemaining"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_reconcile_gives_way_and_a_finished_one_keeps_its_result() {
+        let object = ConfigMap {
+            metadata: k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta {
+                name: Some("cell".into()),
+                namespace: Some("proofstorm-system".into()),
+                ..Default::default()
+            },
+            ..ConfigMap::default()
+        };
+        // A request on a dead connection never answers.
+        let started = std::time::Instant::now();
+        let stalled = bounded(
+            &object,
+            Duration::from_millis(50),
+            std::future::pending::<Result<Action, Error>>(),
+        )
+        .await;
+        assert_eq!(stalled.unwrap(), Action::requeue(Duration::from_secs(1)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let finished = bounded(&object, Duration::from_secs(5), async {
+            Ok(Action::await_change())
+        })
+        .await;
+        assert_eq!(finished.unwrap(), Action::await_change());
+        let pending = bounded(&object, Duration::from_secs(5), async {
+            Err(Error::CleanupPending("namespace".into()))
+        })
+        .await;
+        assert!(matches!(pending, Err(Error::CleanupPending(_))));
     }
 
     #[tokio::test]

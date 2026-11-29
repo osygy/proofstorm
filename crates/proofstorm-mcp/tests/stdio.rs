@@ -488,12 +488,12 @@ fn default_surface_exposes_the_complete_registry_without_manual_coordination() {
             .len()
             < 128 * 1024
     );
-    assert!(
-        client.initialize_result()["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("cell_up")
-    );
+    let instructions = client.initialize_result()["instructions"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(instructions.contains("cell_up"));
+    assert!(instructions.contains("{{name}}") && !instructions.contains("rivate transfer"));
 }
 
 fn assert_selectors_advertised(listed: &serde_json::Value) {

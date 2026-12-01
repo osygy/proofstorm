@@ -24,7 +24,7 @@ fn connection_target(cluster: &Arc<Mutex<Cluster>>, instance: &proofstorm_core::
     let ns = proofstorm_kube::instance_namespace(&instance.instance_key);
     let mut api = cluster.lock().unwrap();
     api.objects.insert(format!("/api/v1/namespaces/{ns}/services/chain"), json!({
-        "apiVersion":"v1","kind":"Service","metadata":{"name":"chain","labels":{"proofstorm.dev/instance":instance.instance_key}},"spec":{"ports":[{"port":18443}]}}));
+        "apiVersion":"v1","kind":"Service","metadata":{"name":"chain","labels":{"proofstorm.dev/instance":instance.instance_key}},"spec":{"ports":[{"name":"rpc","port":18443}]}}));
     api.objects.insert(format!("/api/v1/namespaces/{ns}/pods"), json!({
         "apiVersion":"v1","kind":"PodList","metadata":{},"items":[{"metadata":{"name":"chain-0"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}));
 }
@@ -52,7 +52,7 @@ async fn native_cell_supports_named_inspection_edit_connection_and_close_without
     );
     connection_target(&cluster, &applied.instance);
     let connection = cells
-        .connect("native-cell", "chain", "rpc", 0)
+        .connect("native-cell", "chain", "rpc", None)
         .await
         .unwrap();
     assert_eq!(connection.descriptor.cell, "native-cell");

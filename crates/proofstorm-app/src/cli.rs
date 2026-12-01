@@ -120,21 +120,28 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         after: u64,
     },
-    /// Open a local connection to a cell service.
+    /// Open local connections to cell components for outside tools.
+    ///
+    /// Each component brings all of its connectable endpoints; COMPONENT:ENDPOINT
+    /// narrows to one. Endpoints keep the same local port between sessions.
     Connect {
         /// Cell name or ID.
         #[arg(value_name = "CELL")]
         name: String,
-        /// Component ID.
-        component: String,
-        /// Endpoint: http (mint) or rpc (Bitcoin).
-        endpoint: String,
-        /// Local port; 0 picks a free port.
-        #[arg(long, default_value_t = 0)]
-        port: u16,
-        /// New private connection file; deleted on disconnect.
+        /// Components, as COMPONENT or COMPONENT:ENDPOINT.
+        #[arg(value_name = "COMPONENT", required = true)]
+        targets: Vec<String>,
+        /// Also connect everything these components depend on (chain,
+        /// Lightning, database), following their links.
+        #[arg(long)]
+        with_links: bool,
+        /// Local port for a single endpoint; it is remembered for next time.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        /// New private folder for connection.json and credential files;
+        /// deleted on disconnect.
         #[arg(long, value_name = "PATH")]
-        config: PathBuf,
+        dir: PathBuf,
     },
     /// Run a command in a component and record its outcome.
     Exec {
@@ -601,16 +608,16 @@ impl Command {
             },
             Self::Connect {
                 name,
-                component,
-                endpoint,
+                targets,
+                with_links,
                 port,
-                config,
+                dir,
             } => Action::Connect {
                 name,
-                component,
-                endpoint,
+                targets,
+                with_links,
                 port,
-                config,
+                dir,
             },
             Self::Exec {
                 name,

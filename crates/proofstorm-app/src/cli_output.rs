@@ -218,12 +218,7 @@ fn human(command: &str, value: &Value) -> String {
             value["diagnostics"].as_str().unwrap_or("<unavailable>")
         ),
         "install" => installation_summary(value),
-        "connect" => format!(
-            "Connected to {}/{}: {}\nCtrl-C to disconnect.\n",
-            field(value, "cell"),
-            field(value, "component"),
-            field(value, "url")
-        ),
+        "connect" => connect_summary(value),
         "environment" => cells_summary(value),
         "down" if value["cell"]["phase"] == "closed" => format!(
             "Removed cell {}.\nDeleted its workloads, storage, and activity history.\n",
@@ -330,6 +325,26 @@ fn operation_summary(value: &Value) -> String {
         summary.push_str("; cleanup unverified");
     }
     summary
+}
+
+fn connect_summary(value: &Value) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!("Connected to {}:\n", field(value, "cell"));
+    for connection in value["connections"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            text,
+            "  {}:{}  {}",
+            field(connection, "component"),
+            field(connection, "endpoint"),
+            field(connection, "url")
+        );
+    }
+    let _ = write!(
+        text,
+        "Credentials: {}/connection.json\nCtrl-C to disconnect; the folder is deleted.\n",
+        field(value, "directory")
+    );
+    text
 }
 
 fn installation_summary(value: &Value) -> String {

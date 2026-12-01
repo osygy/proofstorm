@@ -584,43 +584,65 @@ async fn external_configuration_is_private_and_status_has_no_credentials() {
     let ns = proofstorm_kube::instance_namespace(&instance.instance_key);
     {
         let mut api = cluster.lock().unwrap();
-        api.objects.insert(format!("/api/v1/namespaces/{ns}/services/chain"),json!({"apiVersion":"v1","kind":"Service","metadata":{"name":"chain","labels":{"proofstorm.dev/instance":instance.instance_key}},"spec":{"ports":[{"port":18443}]}}));
+        api.objects.insert(format!("/api/v1/namespaces/{ns}/services/chain"),json!({"apiVersion":"v1","kind":"Service","metadata":{"name":"chain","labels":{"proofstorm.dev/instance":instance.instance_key}},"spec":{"ports":[{"name":"rpc","port":18443}]}}));
         api.objects.insert(format!("/api/v1/namespaces/{ns}/pods"),json!({"apiVersion":"v1","kind":"PodList","metadata":{},"items":[{"metadata":{"name":"chain-0"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}));
     }
-    let connection = cells.connect("demo", "chain", "rpc", 0).await.unwrap();
+    let connection = cells.connect("demo", "chain", "rpc", None).await.unwrap();
     let text = serde_json::to_string(&connection.descriptor).unwrap();
     assert!(text.contains("127.0.0.1"));
     assert!(text.contains("bypasses_cell_network_policies"));
     assert!(!text.contains(proofstorm_kube::BITCOIN_RPC_PASSWORD));
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("app.json");
-    connection.write_config(&file).unwrap();
-    let config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(config["password"], proofstorm_kube::BITCOIN_RPC_PASSWORD);
+    let port = connection.descriptor.port;
+    // The port is remembered by cell name: a second connect while the first
+    // holds it fails loudly instead of quietly moving.
+    let error = cells
+        .connect("demo", "chain", "rpc", None)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains(&format!("local port {port}")), "{error}");
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("conn");
+    let written =
+        proofstorm_app::connections::write_dir(&dir, std::slice::from_ref(&connection)).unwrap();
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("connection.json")).unwrap()).unwrap();
+    let endpoint = &config["endpoints"][0];
+    assert_eq!(config["cell"], "demo");
+    assert_eq!(endpoint["port"], port);
+    assert_eq!(endpoint["username"], proofstorm_kube::BITCOIN_RPC_USER);
+    assert_eq!(endpoint["password"], proofstorm_kube::BITCOIN_RPC_PASSWORD);
     assert!(
-        connection.write_config(&file).is_err(),
-        "do not overwrite existing configuration"
+        proofstorm_app::connections::write_dir(&dir, std::slice::from_ref(&connection)).is_err(),
+        "do not overwrite an existing folder"
     );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(dir.join("connection.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o600
         );
     }
+    drop(written);
+    assert!(!dir.exists(), "disconnecting deletes the folder");
     let local_address = connection
         .descriptor
         .url
         .trim_start_matches("http://")
         .to_owned();
     let server = tokio::spawn(connection.serve());
-    assert!(cells.connect("demo", "chain", "p2p", 0).await.is_err());
+    assert!(cells.connect("demo", "chain", "p2p", None).await.is_err());
     cells
         .store
         .revoke("local", "developer", Capability::CellConnect)
         .unwrap();
-    assert!(cells.connect("demo", "chain", "rpc", 0).await.is_err());
+    assert!(cells.connect("demo", "chain", "rpc", None).await.is_err());
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(3), server)
             .await
@@ -628,9 +650,19 @@ async fn external_configuration_is_private_and_status_has_no_credentials() {
             .unwrap()
             .is_err()
     );
-    let _released = tokio::net::TcpListener::bind(local_address)
+    let released = tokio::net::TcpListener::bind(local_address)
         .await
         .expect("revocation releases the listener");
+    drop(released);
+    cells
+        .store
+        .grant("local", "developer", Capability::CellConnect)
+        .unwrap();
+    let again = cells.connect("demo", "chain", "rpc", None).await.unwrap();
+    assert_eq!(
+        again.descriptor.port, port,
+        "the next session reuses the port"
+    );
 }
 
 #[tokio::test]
@@ -1336,10 +1368,10 @@ async fn local_connection_closes_when_cell_closes_or_runtime_disappears() {
         let ns = proofstorm_kube::instance_namespace(&instance.instance_key);
         {
             let mut api = cluster.lock().unwrap();
-            api.objects.insert(format!("/api/v1/namespaces/{ns}/services/chain"),json!({"apiVersion":"v1","kind":"Service","metadata":{"name":"chain","labels":{"proofstorm.dev/instance":instance.instance_key}},"spec":{"ports":[{"port":18443}]}}));
+            api.objects.insert(format!("/api/v1/namespaces/{ns}/services/chain"),json!({"apiVersion":"v1","kind":"Service","metadata":{"name":"chain","labels":{"proofstorm.dev/instance":instance.instance_key}},"spec":{"ports":[{"name":"rpc","port":18443}]}}));
             api.objects.insert(format!("/api/v1/namespaces/{ns}/pods"),json!({"apiVersion":"v1","kind":"PodList","metadata":{},"items":[{"metadata":{"name":"chain-0"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}));
         }
-        let connection = cells.connect("demo", "chain", "rpc", 0).await.unwrap();
+        let connection = cells.connect("demo", "chain", "rpc", None).await.unwrap();
         let address = connection
             .descriptor
             .url

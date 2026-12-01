@@ -8,7 +8,7 @@ use proofstorm_core::{
     native::{NativeCommand, NativeOutput, OutputMode},
 };
 use proofstorm_store::Store;
-use std::{fmt::Write, path::PathBuf, time::Duration};
+use std::{fmt::Write, time::Duration};
 mod cli_output;
 
 mod cli;
@@ -717,16 +717,23 @@ async fn main() -> Result<()> {
         )?,
         Command::Connect {
             name,
-            component,
-            endpoint,
+            targets,
+            with_links,
             port,
-            config,
+            dir,
         } => {
-            let connection = cells.connect(&name, &component, &endpoint, port).await?;
-            connection.write_config(&config)?;
-            let _config_guard = ConfigFile(config);
-            output.show(&connection.descriptor)?;
-            tokio::select! {result=connection.serve()=>result?, result=tokio::signal::ctrl_c()=>result?}
+            let connections = cells.connect_set(&name, &targets, with_links, port).await?;
+            // Deleted on every exit below, including SIGTERM and SIGHUP.
+            let dir = proofstorm_app::connections::write_dir(&dir, &connections)?;
+            output.show(&serde_json::json!({
+                "cell": connections[0].descriptor.cell,
+                "directory": dir.path(),
+                "connections": connections.iter().map(|c| &c.descriptor).collect::<Vec<_>>(),
+            }))?;
+            // When one tunnel ends (cell closed, access revoked), stop them all.
+            let serving =
+                futures::future::select_all(connections.into_iter().map(|c| Box::pin(c.serve())));
+            tokio::select! {(result, _, _) = serving => result?, result = shutdown_signal() => result?}
         }
         Command::Init { .. } | Command::Result { .. } => {
             unreachable!("handled before connecting to runtime")
@@ -735,11 +742,23 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-struct ConfigFile(PathBuf);
-impl Drop for ConfigFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+/// Ctrl-C, SIGTERM or SIGHUP: all end a foreground command cleanly, so its
+/// guards (such as a connection folder) are dropped.
+async fn shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut hangup = signal(SignalKind::hangup())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result?,
+            _ = terminate.recv() => {},
+            _ = hangup.recv() => {},
+        }
     }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    Ok(())
 }
 
 fn new_request_id() -> Result<String> {

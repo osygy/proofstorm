@@ -123,10 +123,14 @@
       ]
     },
     "Authentication": {
+      "description": "What a local connection needs besides its address: `basic` a username and\npassword, `macaroon` LND's TLS certificate and admin macaroon, `rune` a CLN\nrune, `mtls` a client certificate and key plus the server's CA.",
       "type": "string",
       "enum": [
         "none",
-        "basic"
+        "basic",
+        "macaroon",
+        "rune",
+        "mtls"
       ]
     },
     "CellHandle": {

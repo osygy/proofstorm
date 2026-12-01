@@ -294,11 +294,17 @@ pub struct CellHandle {
     pub instance_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What a local connection needs besides its address: `basic` a username and
+/// password, `macaroon` LND's TLS certificate and admin macaroon, `rune` a CLN
+/// rune, `mtls` a client certificate and key plus the server's CA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Authentication {
     None,
     Basic,
+    Macaroon,
+    Rune,
+    Mtls,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

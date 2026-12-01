@@ -295,6 +295,15 @@ fn follow_ups(
             command: Some(advice_command(installation, home, &["setup", "--recreate"])),
         });
     } else if refresh {
+        // Setup refuses a stopped runtime, so name start first (PS-60). This is
+        // the same check setup itself makes.
+        if crate::bootstrap::lifecycle::ensure_available(home).is_err() {
+            actions.push(FollowUp {
+                message: "The runtime is stopped. Start it first; setup refuses a stopped runtime."
+                    .into(),
+                command: Some(advice_command(installation, home, &["start"])),
+            });
+        }
         actions.push(FollowUp {
             message: "Refresh the controller and tools; installed files were updated separately."
                 .into(),

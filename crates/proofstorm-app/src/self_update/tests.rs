@@ -447,3 +447,49 @@ fn custom_runtime_advice_preserves_home_and_never_changes_shared_state() {
     }
     assert!(!installation.root.join("state").exists());
 }
+
+#[test]
+fn a_stopped_runtime_is_told_to_start_before_setup() {
+    let root = tempfile::tempdir().unwrap();
+    let installation = managed_fixture(root.path());
+    let home = root.path().join("runtime");
+    let runtime = crate::installation::Installation::initialize(&home, None, None).unwrap();
+    let info = managed::json(
+        &installation.bundle.join("release-info.json"),
+        2 * 1024 * 1024,
+    )
+    .unwrap();
+    let state = json!({"installation_id":runtime.id,"image":"old controller"});
+    fs::write(
+        home.join("deployment-inputs.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let steps = |actions: &[FollowUp]| -> Vec<Vec<String>> {
+        actions
+            .iter()
+            .filter_map(|action| action.command.as_ref().map(|command| command[3..].to_vec()))
+            .collect()
+    };
+    // Running: setup alone, as before.
+    let running = follow_ups(&installation, Some(&home), &info, true);
+    assert_eq!(steps(&running), [vec!["setup".to_owned()]]);
+    // Stopped with storm stop (proofnode, PS-60): start, then setup.
+    let journal = json!({"format_version":1,"installation_id":runtime.id,"phase":"stopped",
+        "controller":null,"workloads":null,"workloads_stopped":true,"tools_running":false});
+    fs::write(
+        home.join("runtime-lifecycle.json"),
+        serde_json::to_vec(&journal).unwrap(),
+    )
+    .unwrap();
+    let stopped = follow_ups(&installation, Some(&home), &info, true);
+    assert_eq!(
+        steps(&stopped),
+        [vec!["start".to_owned()], vec!["setup".to_owned()]]
+    );
+    assert!(
+        serde_json::to_string(&stopped)
+            .unwrap()
+            .contains("The runtime is stopped")
+    );
+}

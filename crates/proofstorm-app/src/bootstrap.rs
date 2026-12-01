@@ -1,14 +1,16 @@
 //! Installed runtime orchestration. Never selects the contributor context.
 mod cluster;
+mod controller_state;
 pub mod lifecycle;
 mod local_controller;
 mod process;
+mod progress;
 mod registry;
 pub mod teardown;
 mod tools;
 
 use crate::installation::Installation;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -745,7 +747,7 @@ fn deploy(
         progress("Reusing healthy controller");
         return Ok(());
     }
-    progress("Waiting for controller to become ready");
+    progress("Deploying the controller");
     let chart = bundle.join("chart");
     let kubeconfig = installation.kubeconfig();
     let context = installation.context();
@@ -770,13 +772,15 @@ fn deploy(
         &digest,
     ];
     args.extend(settings_args.iter().map(String::as_str));
-    args.extend(["--wait", "--timeout", "120s", "--rollback-on-failure"]);
+    // No --wait: Helm's wait is a fixed deadline with a rollback (PS-68). Apply,
+    // then follow the controller's progress ourselves.
     process::controller_deploy(
         &installation.home,
         &tool(&installation.home, "helm")?,
         &args,
     )?;
     ensure!(!expected.is_empty(), "missing deployment image");
+    wait_for_controller(installation, controller, progress)?;
     healthy(installation, controller)?;
     process::save(&receipt, &serde_json::to_vec(&inputs)?)?;
     Ok(())
@@ -798,28 +802,58 @@ fn validate_existing_specs<T: serde::de::DeserializeOwned>(resources: &Value) ->
 }
 
 fn healthy(installation: &Installation, controller: &Value) -> Result<()> {
-    let deployment: Value = serde_json::from_str(&kube(
-        installation,
-        &[
-            "get",
-            "deployment/proofstormd",
-            "-n",
-            "proofstorm-system",
-            "-o",
-            "json",
-        ],
-    )?)?;
+    let state = controller_state::controller_state(installation, controller)?;
+    if let Some(definite) = state.definite {
+        bail!(definite);
+    }
     ensure!(
-        deployment["spec"]["template"]["spec"]["containers"][0]["image"] == controller["image"],
-        "controller image differs from this installed bundle"
-    );
-    ensure!(
-        deployment["status"]["observedGeneration"] == deployment["metadata"]["generation"]
-            && deployment["status"]["readyReplicas"] == 1
-            && deployment["status"]["availableReplicas"] == 1,
-        "controller is not ready; inspect the isolated runtime or retry setup"
+        state.ready,
+        "controller is not ready ({}); inspect the isolated runtime or retry setup",
+        state.detail
     );
     Ok(())
+}
+
+/// How long setup waits for the controller with nothing moving (PS-69).
+const SETUP_STALL: std::time::Duration = std::time::Duration::from_mins(5);
+
+/// Wait for the controller Helm just applied, by progress (PS-69): fail at once
+/// on a definite error, keep waiting while it advances, give up after a stall.
+/// Helm's own timed wait rolled back a controller whose volume was a second
+/// from binding on a slow cluster boot (PS-68).
+fn wait_for_controller(
+    installation: &Installation,
+    controller: &Value,
+    progress: &dyn Fn(&str),
+) -> Result<()> {
+    let mut tracker = progress::Progress::new(SETUP_STALL);
+    let mut last = String::from("the controller hasn't been read yet");
+    loop {
+        let now = std::time::Instant::now();
+        match controller_state::controller_state(installation, controller) {
+            Ok(state) => {
+                if state.ready {
+                    return Ok(());
+                }
+                if let Some(definite) = state.definite {
+                    bail!("controller can't start: {definite}");
+                }
+                tracker.observe(now, state.position);
+                if state.detail != last {
+                    progress(&format!("Waiting for controller: {}", state.detail));
+                    last = state.detail;
+                }
+            }
+            // An unreadable API is no progress, not a failure, until the window ends.
+            Err(error) => last = format!("the Kubernetes API couldn't be read: {error:#}"),
+        }
+        ensure!(
+            !tracker.stalled(now),
+            "controller made no progress for {} s: {last}; retry setup",
+            tracker.window().as_secs()
+        );
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 #[cfg(test)]

@@ -221,7 +221,8 @@ struct SetupArgs {
 
 #[derive(ClapArgs)]
 struct RuntimeLifecycleArgs {
-    /// Seconds to wait for active work, graceful shutdown, or readiness.
+    /// Seconds with no progress before giving up on active work, shutdown or
+    /// readiness. A slow start or stop that keeps moving never times out.
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(1..=3600))]
     timeout: u32,
 }

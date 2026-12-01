@@ -1838,6 +1838,7 @@
                 }
               },
               "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true,
               "volumes": [
                 {
                   "configMap": {
@@ -2049,6 +2050,7 @@
                 }
               },
               "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true,
               "volumes": [
                 {
                   "name": "wallet",
@@ -2227,6 +2229,7 @@
                 }
               },
               "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true,
               "terminationGracePeriodSeconds": 15,
               "volumes": [
                 {
@@ -2789,7 +2792,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [
@@ -2941,7 +2945,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [
@@ -3096,7 +3101,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [
@@ -3252,7 +3258,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [

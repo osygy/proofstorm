@@ -1177,7 +1177,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           }
         }
@@ -1486,6 +1487,7 @@
                 }
               },
               "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true,
               "volumes": [
                 {
                   "name": "data",
@@ -2102,7 +2104,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [
@@ -2279,7 +2282,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [
@@ -2435,7 +2439,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [

@@ -4,7 +4,9 @@
 //!
 //! Ported from `tests/kubernetes/native_exec_mcp_client.py`.
 
-use anyhow::{Result, bail};
+use std::time::Duration;
+
+use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::{GateContext, gate::CONTROL_NAMESPACE, json as expect};
@@ -334,6 +336,13 @@ pub fn run(context: &GateContext) -> Result<()> {
         bail!("native exec evidence is incomplete: {evidence}");
     }
 
+    // PS-44: no detached runner is left for the component's own PID 1 to never reap.
+    let reaped = assert_no_zombie_runners(
+        context,
+        &namespace,
+        &["chain", "chain-b", "lightning", "wallet"],
+    )?;
+
     client.call("cell_remove", json!({"name": instance}))?;
     let closed = client.call(
         "cell_wait",
@@ -350,7 +359,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         "native-exec-proof.json",
         &json!({
             "evidence_digest":evidence["digest"], "journal_count":7, "artifact_count":7,
-            "closed":closed
+            "closed":closed, "zombie_check":reaped
         }),
     )?;
     context.kubectl.assert_no_instance_namespaces()?;
@@ -360,4 +369,47 @@ pub fn run(context: &GateContext) -> Result<()> {
         "MCP native component execution, bounded artifacts, workload isolation, evidence, and verified close acceptance passed"
     );
     Ok(())
+}
+
+/// Native exec detaches its supervisor so a command outlives the exec session,
+/// and the orphan is reparented to PID 1. bitcoind and lnd never reap it, which
+/// left 1,171 zombies in one chain pod (PS-44). The pod's pause container must
+/// be PID 1, and no process in the pod may be a zombie once commands finish.
+fn assert_no_zombie_runners(
+    context: &GateContext,
+    namespace: &str,
+    components: &[&str],
+) -> Result<Value> {
+    // The process name in /proc/<pid>/stat may contain spaces; the state follows ") ".
+    let script = r#"echo "pid1=$(cat /proc/1/comm)"; z=0; for s in /proc/[0-9]*/stat; do st=$(sed 's/^.*) //' "$s" 2>/dev/null | cut -d' ' -f1); [ "$st" = Z ] && z=$((z+1)); done; echo "zombies=$z""#;
+    let mut report = serde_json::Map::new();
+    for component in components {
+        let pods = context.kubectl.get_json(&[
+            "get",
+            "pods",
+            "-n",
+            namespace,
+            "-l",
+            &format!("proofstorm.dev/component={component}"),
+        ])?;
+        let pod = expect::string(&expect::array(&pods, "/items")?[0], "/metadata/name")?.to_owned();
+        // A supervisor that just wrote its receipt may not have exited yet.
+        let mut observed = String::new();
+        for _ in 0..20 {
+            observed =
+                context
+                    .kubectl
+                    .exec(namespace, &format!("pod/{pod}"), &["sh", "-c", script])?;
+            if observed.contains("pid1=pause") && observed.contains("zombies=0") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        ensure!(
+            observed.contains("pid1=pause") && observed.contains("zombies=0"),
+            "{component}: PID 1 isn't the pause container, or zombie runners remain: {observed}"
+        );
+        report.insert((*component).to_owned(), json!(observed.trim()));
+    }
+    Ok(Value::Object(report))
 }

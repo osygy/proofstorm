@@ -1870,6 +1870,24 @@ fn full_baseline_cell_matches_its_golden_contract() {
         };
         assert_component_security(&one);
     }
+    // PS-44: every component pod's pause container is PID 1 and reaps the
+    // detached native-exec runners that the components' own PID 1 never would.
+    let pods = rendered
+        .stateful_sets
+        .iter()
+        .filter_map(|workload| workload.spec.as_ref()?.template.spec.as_ref())
+        .chain(
+            rendered
+                .deployments
+                .iter()
+                .filter_map(|workload| workload.spec.as_ref()?.template.spec.as_ref()),
+        )
+        .collect::<Vec<_>>();
+    assert!(!pods.is_empty());
+    assert!(
+        pods.iter()
+            .all(|pod| pod.share_process_namespace == Some(true))
+    );
 
     let cell = proofstorm_kube::LoadedCell::from_spec(
         ProofstormCell::new(

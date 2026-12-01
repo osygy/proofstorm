@@ -248,18 +248,26 @@ pub fn valid_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
 }
 
-/// Each `{{name}}` in `text`, as (start, end, name). Text that is not a valid
-/// name, such as `{{.Field}}` or `{{ json . }}`, is not a placeholder.
-fn spans(text: &str) -> Vec<(usize, usize, &str)> {
+/// Each `{{name}}` in `text`, as (start, end, Some(name)), and each `\{{`, as
+/// (start, end, None). `\{{` always means a literal `{{`, so a command can
+/// carry template text such as `\{{customer}}` that names no whisper (PS-63).
+/// Text that is not a valid name, such as `{{.Field}}` or `{{ json . }}`, is
+/// left alone and needs no escape.
+fn spans(text: &str) -> Vec<(usize, usize, Option<&str>)> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(open) = text[from..].find("{{").map(|i| from + i) {
+        if open > from && text.as_bytes()[open - 1] == b'\\' {
+            found.push((open - 1, open + 2, None));
+            from = open + 2;
+            continue;
+        }
         let Some(close) = text[open + 2..].find("}}").map(|i| open + 2 + i) else {
             break;
         };
         let name = &text[open + 2..close];
         if valid_name(name) {
-            found.push((open, close + 2, name));
+            found.push((open, close + 2, Some(name)));
             from = close + 2;
         } else {
             from = open + 1;
@@ -268,10 +276,19 @@ fn spans(text: &str) -> Vec<(usize, usize, &str)> {
     found
 }
 
-/// Names used as `{{name}}` in `text`.
+/// Names used as `{{name}}` in `text`. An escaped `\{{name}}` is not one.
 #[must_use]
 pub fn placeholders(text: &str) -> BTreeSet<String> {
-    spans(text).into_iter().map(|(_, _, n)| n.into()).collect()
+    spans(text)
+        .into_iter()
+        .filter_map(|(_, _, name)| name.map(str::to_owned))
+        .collect()
+}
+
+/// Whether `text` holds a `\{{` escape, which `fill` turns into `{{`.
+#[must_use]
+pub fn has_escape(text: &str) -> bool {
+    spans(text).iter().any(|(_, _, name)| name.is_none())
 }
 
 /// Every name a command uses, across argv, script and stdin. Proofstorm's own
@@ -321,6 +338,11 @@ pub fn fill(
     let mut from = 0;
     for (start, end, name) in spans(text) {
         out.extend_from_slice(&text.as_bytes()[from..start]);
+        let Some(name) = name else {
+            out.extend_from_slice(b"{{");
+            from = end;
+            continue;
+        };
         let value = values.get(name).ok_or("whisper_not_found")?;
         match placement {
             Placement::Stdin => out.extend_from_slice(value),
@@ -661,6 +683,35 @@ mod tests {
         let mut path = save(WhisperFrom::File);
         path.path = Some("relative".into());
         assert!(path.validate().is_err());
+    }
+
+    #[test]
+    fn an_escaped_brace_is_literal_everywhere_and_never_a_reference() {
+        let values = BTreeMap::from([("inv".to_owned(), b"lnbcrt1".to_vec())]);
+        // A template that names no whisper is no longer refused (PS-63).
+        assert!(placeholders("Hello \\{{customer}}").is_empty());
+        assert!(used_names(&["Hello \\{{customer}}".into()], "", None).is_empty());
+        for placement in [Placement::Argument, Placement::Stdin] {
+            assert_eq!(
+                fill("Hello \\{{customer}}", &values, placement).unwrap(),
+                b"Hello {{customer}}"
+            );
+        }
+        // Mixed with a real reference; the escape wins only where it is written.
+        assert_eq!(
+            fill("pay {{inv}} \\{{inv}}", &values, Placement::Argument).unwrap(),
+            b"pay lnbcrt1 {{inv}}"
+        );
+        assert_eq!(
+            fill("echo \\{{inv}} {{inv}}", &values, Placement::Script).unwrap(),
+            b"echo {{inv}} 'lnbcrt1'"
+        );
+        // Template syntax that was never a name loses its backslash too.
+        assert_eq!(
+            fill("--format \\{{.Names}}", &values, Placement::Argument).unwrap(),
+            b"--format {{.Names}}"
+        );
+        assert!(has_escape("a \\{{b}}") && !has_escape("a {{b}} {{.c}}"));
     }
 
     #[test]

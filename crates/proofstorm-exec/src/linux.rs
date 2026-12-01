@@ -91,14 +91,18 @@ pub fn entry() -> Result<()> {
             };
             pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), None)?;
             let values = whisper_values(&directory, &command)?;
+            // Workspace requests and task commands carry no whispers: their text,
+            // escapes included, reaches the workspace byte for byte.
+            let literal = task.is_some()
+                || proofstorm_core::whisper::internal_workspace_request(&command.argv);
             let argv: Vec<String> = if command.argv.is_empty() {
-                let script = whisper_text(&command.script, &values, Placement::Script)?;
+                let script = whisper_text(&command.script, &values, Placement::Script, literal)?;
                 vec!["/bin/sh".into(), "-c".into(), script]
             } else {
                 command
                     .argv
                     .iter()
-                    .map(|arg| whisper_text(arg, &values, Placement::Argument))
+                    .map(|arg| whisper_text(arg, &values, Placement::Argument, literal))
                     .collect::<Result<_>>()?
             };
             let mut process = Command::new(&argv[0]);
@@ -237,8 +241,10 @@ fn whisper_text(
     text: &str,
     values: &BTreeMap<String, Vec<u8>>,
     placement: Placement,
+    literal: bool,
 ) -> Result<String> {
-    if values.is_empty() {
+    // A `\{{` escape still needs filling when the command uses no whisper (PS-63).
+    if literal || (values.is_empty() && !proofstorm_core::whisper::has_escape(text)) {
         return Ok(text.to_owned());
     }
     let filled = proofstorm_core::whisper::fill(text, values, placement)?;

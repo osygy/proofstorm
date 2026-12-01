@@ -78,6 +78,14 @@ Bitcoin Core 32 also caps simultaneous RPC clients at 16 by default
 on Bitcoin Core 32 and newer; zero keeps the upstream default, and older releases
 refuse a non-zero value because their daemons reject the flag.
 
+Bitcoin Core 32 also rewrote the `txindex` format, and 31 and 30 can't read it.
+`txindex` is on by default, so a 32.x node can't be moved to an older family in
+place. Editing a component's version is refused today anyway, because it
+replaces the image ("requires a validated state migration"). To change a cell's
+Bitcoin Core family, recreate the cell. If in-place version changes are ever
+allowed (PS-55), moving from 32 to 31 or 30 with `txindex` on must stay refused.
+A store test pins today's refusal.
+
 CLN 26.06.8, 26.06.9 and 26.06.10 are upstream security point releases.
 LND 0.21.6-beta and 0.20.7-beta disable MPTCP listeners by default as a
 mitigation for CVE-2026-98432; the LND patches have no database migrations.

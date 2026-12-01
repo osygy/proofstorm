@@ -372,3 +372,54 @@ fn independent_database_connections_cannot_both_accept_the_same_base_generation(
     );
     assert_eq!(store.instance("w", "agent", "demo").unwrap().generation, 2);
 }
+
+#[test]
+fn moving_bitcoin_core_to_an_older_version_in_place_is_refused() {
+    // Bitcoin Core 32 writes a txindex that 31 and 30 can't read, so an in-place
+    // downgrade would leave the node unable to start (PS-62). Any version change
+    // is refused today because it replaces the image. If in-place version
+    // changes are ever allowed (PS-55), a 32 to 31/30 move with txindex on must
+    // still be refused.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("db")).unwrap();
+    seed(&store);
+    let chain = |version: &str| {
+        let mut spec = cell(&["chain"]);
+        spec.components[0].version = Some(version.into());
+        spec.components[0]
+            .config
+            .insert("txindex".into(), json!(true));
+        spec
+    };
+    let current = publish(&store, "current", &chain("32.1"));
+    store
+        .materialize("w", "agent", "demo", &current.digest, "start")
+        .unwrap();
+    let older = publish(&store, "older", &chain("31.2"));
+    let plan = store
+        .plan_update(
+            "w",
+            "agent",
+            CellUpdateTarget {
+                delete_retained: vec![],
+                instance_id: "demo".into(),
+                expected_generation: 1,
+                delete_data: false,
+            },
+            &older,
+        )
+        .unwrap();
+    assert!(
+        plan.changes
+            .unsupported
+            .iter()
+            .any(|reason| reason.starts_with("chain:")),
+        "{:?}",
+        plan.changes.unsupported
+    );
+    let refused = store
+        .accept_update("w", "agent", &plan, "downgrade")
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("cell_update_unsupported"), "{refused}");
+}

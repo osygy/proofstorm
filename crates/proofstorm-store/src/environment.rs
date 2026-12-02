@@ -13,6 +13,16 @@ pub struct PendingObservationPage {
     pub incompatible_records: usize,
 }
 
+/// Another agent's author-only operation, as `principal` may see it: who did
+/// what kind of thing and when, without its request or result.
+fn withhold_from(principal: &str, mut operation: CellOperation) -> CellOperation {
+    if operation.kind.author_only() && operation.principal_id != principal {
+        operation.request = serde_json::Value::Object(serde_json::Map::new());
+        operation.artifact = None;
+    }
+    operation
+}
+
 impl Store {
     /// Fingerprint the recorded activity of one immutable cell incarnation.
     /// Requests and terminal artifacts are immutable. Legal updates only add
@@ -159,7 +169,10 @@ impl Store {
         let operations = ids
             .into_iter()
             .take(limit as usize)
-            .map(|id| self.operation_unchecked(workspace, &id))
+            .map(|id| {
+                self.operation_unchecked(workspace, &id)
+                    .map(|operation| withhold_from(principal, operation))
+            })
             .collect::<Result<_, _>>()?;
         Ok((operations, next))
     }

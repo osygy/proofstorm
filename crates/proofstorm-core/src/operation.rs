@@ -53,6 +53,17 @@ pub enum OperationKind {
     AuthenticationReplay,
 }
 
+impl OperationKind {
+    /// Kinds whose request and result only the agent that made them may read:
+    /// a whisper answer can hold a revealed value or names shared with that agent
+    /// alone. Other agents still see that it happened, by whom and when; sealed
+    /// evidence keeps it whole.
+    #[must_use]
+    pub const fn author_only(self) -> bool {
+        matches!(self, Self::Whisper)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationPhase {

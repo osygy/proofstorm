@@ -328,6 +328,58 @@ fn implicit_submit(store: &Store, actor: &str, id: &str) -> Result<CellOperation
 }
 
 #[test]
+fn whisper_records_are_readable_only_by_the_agent_that_made_them() {
+    let store = Store::memory().unwrap();
+    seed(&store);
+    submit(&store, "sender", "", "peek");
+    // A raw peek's answer carries the value itself.
+    store
+        .record_operation_result(
+            "workspace",
+            "peek",
+            OperationPhase::Succeeded,
+            json!({"whisper": {"name": "tok", "value": "cashuBsecret-canary"}}),
+        )
+        .unwrap();
+    let own = store.operation("workspace", "sender", "peek").unwrap();
+    assert!(
+        serde_json::to_string(&own)
+            .unwrap()
+            .contains("secret-canary"),
+        "the agent that peeked reads its own answer"
+    );
+    match store.operation("workspace", "receiver", "peek") {
+        Err(StoreError::NotFound { .. }) => {}
+        other => panic!("another agent read a whisper record: {other:?}"),
+    }
+    // Activity still shows that it happened, by whom and when, but not what.
+    let activity = |principal: &str| {
+        store
+            .instance_activity("workspace", principal, "instance", "", 10)
+            .unwrap()
+            .0
+    };
+    let seen = activity("receiver");
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (seen[0].principal_id.as_str(), seen[0].kind, seen[0].phase),
+        ("sender", OperationKind::Whisper, OperationPhase::Succeeded)
+    );
+    assert!(
+        seen[0].artifact.is_none() && seen[0].request == json!({}),
+        "another agent's whisper request and answer are withheld: {:?}",
+        seen[0]
+    );
+    let mine = activity("sender");
+    assert!(
+        serde_json::to_string(&mine)
+            .unwrap()
+            .contains("secret-canary")
+    );
+    assert_eq!(mine[0].request, json!({"action":{"method":"list"}}));
+}
+
+#[test]
 fn implicit_runs_need_no_experiment_grant_and_retries_keep_original_attribution() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("runs.db");

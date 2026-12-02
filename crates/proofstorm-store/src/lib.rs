@@ -1624,6 +1624,9 @@ impl Store {
         Ok(operation)
     }
 
+    /// One recorded operation. Another agent's author-only operation (see
+    /// [`OperationKind::author_only`]) is not found, so its result is neither
+    /// read nor fetched from the runtime on that agent's behalf.
     pub fn operation(
         &self,
         workspace: &str,
@@ -1631,7 +1634,14 @@ impl Store {
         operation_id: &str,
     ) -> Result<CellOperation, StoreError> {
         self.authorize(workspace, principal, Capability::ArtifactRead)?;
-        self.operation_unchecked(workspace, operation_id)
+        let operation = self.operation_unchecked(workspace, operation_id)?;
+        if operation.kind.author_only() && operation.principal_id != principal {
+            return Err(StoreError::NotFound {
+                resource: "operation",
+                id: operation_id.to_owned(),
+            });
+        }
+        Ok(operation)
     }
 
     pub fn operation_for_cancel(

@@ -965,6 +965,7 @@
                 }
               },
               "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true,
               "volumes": [
                 {
                   "configMap": {
@@ -1451,7 +1452,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [
@@ -1606,7 +1608,8 @@
                   "type": "RuntimeDefault"
                 }
               },
-              "serviceAccountName": "proofstorm-workload"
+              "serviceAccountName": "proofstorm-workload",
+              "shareProcessNamespace": true
             }
           },
           "volumeClaimTemplates": [

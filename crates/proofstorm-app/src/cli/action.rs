@@ -117,10 +117,10 @@ pub enum Action {
     },
     Connect {
         name: String,
-        component: String,
-        endpoint: String,
-        port: u16,
-        config: PathBuf,
+        targets: Vec<String>,
+        with_links: bool,
+        port: Option<u16>,
+        dir: PathBuf,
     },
     GuiStart {
         allow_development: bool,

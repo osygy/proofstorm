@@ -89,23 +89,20 @@ pub(crate) fn ComponentDiagnostics(
     let connection = move || {
         let component = component.get();
         let cell = cell.get();
-        component
-            .endpoints
-            .iter()
-            .find(|e| {
-                e.local_connection_supported
-                    && component.kind != proofstorm_core::ComponentKind::Mint
-            })
-            .map(|e| {
-                format!(
-                    "proofstorm connect {} {} {} --config connection.json",
-                    cell.handle
-                        .as_ref()
-                        .map_or(cell.id.as_str(), |h| h.name.as_str()),
-                    component.id,
-                    e.name
-                )
-            })
+        (component.kind != proofstorm_core::ComponentKind::Mint
+            && component
+                .endpoints
+                .iter()
+                .any(|e| e.local_connection_supported))
+        .then(|| {
+            format!(
+                "proofstorm connect {} {} --dir proofstorm-connection",
+                cell.handle
+                    .as_ref()
+                    .map_or(cell.id.as_str(), |h| h.name.as_str()),
+                component.id
+            )
+        })
     };
     let endpoint_summary = crate::connections::summary(
         initial_cell.id.clone(),

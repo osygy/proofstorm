@@ -120,7 +120,7 @@ pub(super) fn prepare(
             return Err(refuse(
                 "whisper_not_found",
                 format!(
-                    "no whisper named {}. {hint} The command was not started.",
+                    "no whisper named {}. {hint} For literal braces, write \\{{{{name}}}}. The command was not started.",
                     placeholders(&missing)
                 ),
             ));

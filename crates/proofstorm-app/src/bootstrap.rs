@@ -1,14 +1,17 @@
 //! Installed runtime orchestration. Never selects the contributor context.
 mod cluster;
+mod controller_state;
 pub mod lifecycle;
 mod local_controller;
 mod process;
+mod progress;
 mod registry;
 pub mod teardown;
 mod tools;
 
 use crate::installation::Installation;
-use anyhow::{Context, Result, ensure};
+use crate::report::Report::{self, Detail, Done, Plan, Step};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -222,6 +225,19 @@ fn preflight(home: &Path) -> Result<Value> {
     )
 }
 
+/// What Docker gives the runtime, such as "16 CPUs · 31 GiB memory".
+fn capacity_summary(capacity: &Value) -> String {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a rounded GiB figure for display"
+    )]
+    let gib = capacity["docker_memory_bytes"].as_u64().unwrap_or(0) as f64 / f64::from(1 << 30);
+    format!(
+        "{} CPUs · {gib:.0} GiB memory",
+        capacity["docker_cpus"].as_u64().unwrap_or(0)
+    )
+}
+
 /// Read-only checks, including before an installation exists. No grants or state writes.
 pub fn check_installed_runtime(installation: &Installation) -> Result<()> {
     lifecycle::ensure_available(&installation.home)?;
@@ -268,18 +284,18 @@ fn check_deployed_image(installation: &Installation, info: &Value) -> Result<()>
 /// Startup consumes a verified artifact snapshot; runtime ownership/health remain live checks.
 pub(crate) fn check_verified_runtime(
     verified: &crate::artifacts::Verified,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<()> {
     let installation = &verified.installation;
     lifecycle::ensure_available(&installation.home)?;
-    progress("Checking controller compatibility");
+    progress(Detail("Checking controller compatibility"));
     let controller = match &verified.controller_sha256 {
         Some(sha) => local_controller::current(installation, sha)?,
         None => controller()?,
     };
-    progress("Checking runtime ownership");
+    progress(Detail("Checking runtime ownership"));
     cluster::owned(installation)?;
-    progress("Checking controller health");
+    progress(Detail("Checking controller health"));
     healthy(installation, &controller)
 }
 
@@ -289,7 +305,11 @@ pub fn doctor(home: &Path) -> Value {
     let mut checks = Vec::new();
     let mut check = |name: &str, result: Result<Value>| match result {
         Ok(details) => checks.push(json!({"name":name,"ok":true,"details":details})),
-        Err(error) => checks.push(json!({"name":name,"ok":false,"message":format!("{error:#}")})),
+        // The chain keeps what happened apart from why, for people.
+        Err(error) => checks.push(
+            json!({"name":name,"ok":false,"message":format!("{error:#}"),
+            "chain":error.chain().map(ToString::to_string).collect::<Vec<_>>()}),
+        ),
     };
     check("docker", preflight(home));
     check("controller_compatibility", selected_controller(home));
@@ -297,7 +317,13 @@ pub fn doctor(home: &Path) -> Value {
         "tools",
         (|| {
             for pin in tools::pins()? {
-                tools::verified(home, &pin)?;
+                tools::verified(home, &pin).with_context(|| {
+                    format!(
+                        "{} is missing or changed; run {} setup",
+                        pin.name,
+                        crate::command_name()
+                    )
+                })?;
             }
             Ok(json!({"checksums_verified":true}))
         })(),
@@ -332,7 +358,7 @@ pub fn setup(
         allow_development,
         prepare_only,
         prefetch_all,
-        &|label| eprintln!("{label}..."),
+        &crate::report::log,
     )
 }
 
@@ -343,7 +369,7 @@ pub fn setup_with_progress(
     allow_development: bool,
     prepare_only: bool,
     prefetch_all: bool,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<Value> {
     ensure!(
         home.is_absolute() && !home.as_os_str().is_empty(),
@@ -362,11 +388,14 @@ pub fn setup_with_progress(
             "controller is development-only; local tests require --allow-development"
         );
     }
-    progress("Checking Docker");
+    progress(Plan(&setup_steps(prepare_only, prefetch_all)));
+    progress(Step("Docker"));
+    progress(Detail("Checking Docker"));
     let capacity = preflight(home)?;
+    progress(Done(&capacity_summary(&capacity)));
     let installation = Installation::initialize(home, None, None)?;
     let home = &installation.home;
-    progress("Waiting for installation lock");
+    progress(Detail("Waiting for installation lock"));
     let _guard = Installation::lock(home)?;
     lifecycle::ensure_available(home)?;
     ensure!(
@@ -374,23 +403,17 @@ pub fn setup_with_progress(
         "this installation is retired; select a new home instead of reusing deleted state"
     );
     let stage = |name, action: &mut dyn FnMut() -> Result<()>| {
-        progress(match name {
-            "tools" => "Preparing tools",
-            "cluster" => "Preparing local runtime",
-            "controller" => "Preparing controller",
-            "images" => "Downloading catalog images",
-            "deployment" => "Applying runtime configuration",
-            "health" => "Checking runtime health",
-            "permissions" => "Checking permissions",
-            _ => "Preparing Proofstorm",
-        });
+        report_stage(name, progress);
         stage(home, name, action)
     };
     stage("tools", &mut || {
+        let mut versions = Vec::new();
         for pin in tools::pins()? {
-            progress(&format!("Checking {}", pin.name));
+            progress(Detail(&format!("Checking {}", pin.name)));
             tools::install(home, &pin)?;
+            versions.push(format!("{} {}", pin.name, pin.version));
         }
+        progress(Done(&versions.join(" · ")));
         Ok(())
     })?;
     if prepare_only {
@@ -406,7 +429,7 @@ pub fn setup_with_progress(
             let image = controller["image"]
                 .as_str()
                 .context("controller image missing")?;
-            progress("Downloading controller image");
+            progress(Detail("Downloading controller image"));
             docker(
                 home,
                 &[
@@ -417,11 +440,12 @@ pub fn setup_with_progress(
                 ],
                 300,
             )?;
-            progress("Verifying controller image");
+            progress(Detail("Verifying controller image"));
             ensure!(
                 controller_metadata(home, image)? == controller["metadata"],
                 "downloaded controller metadata mismatch"
             );
+            progress(Done("image verified"));
         }
         Ok(())
     })?;
@@ -434,12 +458,43 @@ pub fn setup_with_progress(
         deploy(&installation, bundle, &controller, progress)
     })?;
     stage("health", &mut || healthy(&installation, &controller))?;
+    progress(Done("controller ready"));
     stage("permissions", &mut || initialize_permissions(&installation))?;
     Ok(
         json!({"ready":true,"home":home,"cluster":installation.cluster_name(),"capacity":capacity,
         "permissions_initialized":true,"image_policy":if prefetch_all {"prefetch_all"} else {"on_demand"},
         "next":format!("Open the GUI: {} gui", crate::command_name())}),
     )
+}
+
+/// The steps setup reports, in order.
+fn setup_steps(prepare_only: bool, prefetch_all: bool) -> Vec<&'static str> {
+    let mut steps = vec!["Docker", "Tools"];
+    if !prepare_only {
+        steps.extend(["Local runtime", "Controller"]);
+        if prefetch_all {
+            steps.push("Catalog images");
+        }
+        steps.extend(["Configuration", "Health check"]);
+    }
+    steps
+}
+
+/// Each setup stage is a step, except permissions, the end of the health check.
+fn report_stage(name: &str, progress: &dyn Fn(Report)) {
+    let (step, detail) = match name {
+        "tools" => (Some("Tools"), "Preparing tools"),
+        "cluster" => (Some("Local runtime"), "Preparing local runtime"),
+        "controller" => (Some("Controller"), "Preparing controller"),
+        "images" => (Some("Catalog images"), "Downloading catalog images"),
+        "deployment" => (Some("Configuration"), "Applying runtime configuration"),
+        "health" => (Some("Health check"), "Checking runtime health"),
+        _ => (None, "Checking permissions"),
+    };
+    if let Some(step) = step {
+        progress(Step(step));
+    }
+    progress(Detail(detail));
 }
 
 fn initialize_permissions(installation: &Installation) -> Result<()> {
@@ -495,9 +550,7 @@ pub fn prefetch_cell_images(
         "installation identity changed"
     );
     lifecycle::ensure_available(&installation.home)?;
-    mirror_with_progress(installation, selected.clone(), &|label| {
-        eprintln!("{label}...");
-    })?;
+    mirror_with_progress(installation, selected.clone(), &crate::report::log)?;
     Ok(selected)
 }
 
@@ -595,7 +648,7 @@ fn mirror(installation: &Installation, selected: BTreeSet<String>) -> Result<()>
 fn mirror_with_progress(
     installation: &Installation,
     selected: BTreeSet<String>,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<()> {
     cluster::owned(installation)?;
     cluster::verify_kubeconfig(installation)?;
@@ -604,7 +657,10 @@ fn mirror_with_progress(
     let registry = registry::Registry::new(installation)?;
     let total = selected.len();
     for (index, image) in selected.into_iter().enumerate() {
-        progress(&format!("Checking catalog image {} of {total}", index + 1));
+        progress(Detail(&format!(
+            "Checking catalog image {} of {total}",
+            index + 1
+        )));
         if let Some(local) = image
             .strip_prefix("proofstorm-registry.localhost:5000/")
             .filter(|local| {
@@ -685,9 +741,9 @@ fn deploy(
     installation: &Installation,
     bundle: &Path,
     controller: &Value,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<()> {
-    progress("Checking existing runtime configuration");
+    progress(Detail("Checking existing runtime configuration"));
     cluster::owned(installation)?;
     // Check existing objects before applying schemas or touching the controller.
     let crds: Value = serde_json::from_str(&kube(installation, &["get", "crds", "-o", "json"])?)?;
@@ -713,7 +769,7 @@ fn deploy(
             validate(&existing)?;
         }
     }
-    progress("Applying cell resource schemas");
+    progress(Detail("Applying cell resource schemas"));
     kube(
         installation,
         &[
@@ -742,10 +798,10 @@ fn deploy(
             == Some(&inputs);
     // Skip Helm entirely on a healthy, identical deployment: no restarts/revisions.
     if same_inputs && healthy(installation, controller).is_ok() {
-        progress("Reusing healthy controller");
+        progress(Done("controller reused"));
         return Ok(());
     }
-    progress("Waiting for controller to become ready");
+    progress(Detail("Deploying the controller"));
     let chart = bundle.join("chart");
     let kubeconfig = installation.kubeconfig();
     let context = installation.context();
@@ -770,15 +826,18 @@ fn deploy(
         &digest,
     ];
     args.extend(settings_args.iter().map(String::as_str));
-    args.extend(["--wait", "--timeout", "120s", "--rollback-on-failure"]);
+    // No --wait: Helm's wait is a fixed deadline with a rollback (PS-68). Apply,
+    // then follow the controller's progress ourselves.
     process::controller_deploy(
         &installation.home,
         &tool(&installation.home, "helm")?,
         &args,
     )?;
     ensure!(!expected.is_empty(), "missing deployment image");
+    wait_for_controller(installation, controller, progress)?;
     healthy(installation, controller)?;
     process::save(&receipt, &serde_json::to_vec(&inputs)?)?;
+    progress(Done("controller deployed"));
     Ok(())
 }
 
@@ -798,28 +857,58 @@ fn validate_existing_specs<T: serde::de::DeserializeOwned>(resources: &Value) ->
 }
 
 fn healthy(installation: &Installation, controller: &Value) -> Result<()> {
-    let deployment: Value = serde_json::from_str(&kube(
-        installation,
-        &[
-            "get",
-            "deployment/proofstormd",
-            "-n",
-            "proofstorm-system",
-            "-o",
-            "json",
-        ],
-    )?)?;
+    let state = controller_state::controller_state(installation, controller)?;
+    if let Some(definite) = state.definite {
+        bail!(definite);
+    }
     ensure!(
-        deployment["spec"]["template"]["spec"]["containers"][0]["image"] == controller["image"],
-        "controller image differs from this installed bundle"
-    );
-    ensure!(
-        deployment["status"]["observedGeneration"] == deployment["metadata"]["generation"]
-            && deployment["status"]["readyReplicas"] == 1
-            && deployment["status"]["availableReplicas"] == 1,
-        "controller is not ready; inspect the isolated runtime or retry setup"
+        state.ready,
+        "controller is not ready ({}); inspect the isolated runtime or retry setup",
+        state.detail
     );
     Ok(())
+}
+
+/// How long setup waits for the controller with nothing moving (PS-69).
+const SETUP_STALL: std::time::Duration = std::time::Duration::from_mins(5);
+
+/// Wait for the controller Helm just applied, by progress (PS-69): fail at once
+/// on a definite error, keep waiting while it advances, give up after a stall.
+/// Helm's own timed wait rolled back a controller whose volume was a second
+/// from binding on a slow cluster boot (PS-68).
+fn wait_for_controller(
+    installation: &Installation,
+    controller: &Value,
+    progress: &dyn Fn(Report),
+) -> Result<()> {
+    let mut tracker = progress::Progress::new(SETUP_STALL);
+    let mut last = String::from("the controller hasn't been read yet");
+    loop {
+        let now = std::time::Instant::now();
+        match controller_state::controller_state(installation, controller) {
+            Ok(state) => {
+                if state.ready {
+                    return Ok(());
+                }
+                if let Some(definite) = state.definite {
+                    bail!("controller can't start: {definite}");
+                }
+                tracker.observe(now, state.position);
+                if state.detail != last {
+                    progress(Detail(&format!("Waiting for controller: {}", state.detail)));
+                    last = state.detail;
+                }
+            }
+            // An unreadable API is no progress, not a failure, until the window ends.
+            Err(error) => last = format!("the Kubernetes API couldn't be read: {error:#}"),
+        }
+        ensure!(
+            !tracker.stalled(now),
+            "controller made no progress for {} s: {last}; retry setup",
+            tracker.window().as_secs()
+        );
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 #[cfg(test)]

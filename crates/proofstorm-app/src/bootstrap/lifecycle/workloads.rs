@@ -1,11 +1,12 @@
 //! Preserve controller identities and replica intent while giving pods normal termination grace.
-use super::super::{healthy, kube};
+use super::super::{controller_state::controller_state, kube, progress::Progress};
 use crate::installation::Installation;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -146,37 +147,118 @@ pub(super) async fn inventory(
     items(&value)?.iter().map(snapshot).collect()
 }
 
-fn object(installation: &Installation, workload: &Workload) -> Result<Value> {
-    let value = get(
-        installation,
-        &[
-            "get",
-            &format!("{}/{}", workload.kind, workload.name),
-            "-n",
-            &workload.namespace,
-        ],
-    )?;
-    ensure!(
-        value["metadata"]["uid"] == workload.uid,
-        "workload {} was replaced; refusing to change it",
-        workload.name
-    );
-    Ok(value)
+/// One read of some workloads and their pods: a single list call per namespace
+/// rather than two calls per workload, so a poll stays quick with many cells
+/// (PS-59: 57 workloads took most of a 300 s start).
+struct Observed(BTreeMap<String, Vec<Value>>);
+
+impl Observed {
+    fn read(installation: &Installation, workloads: &[Workload]) -> Result<Self> {
+        let namespaces = workloads
+            .iter()
+            .map(|workload| workload.namespace.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut found = BTreeMap::new();
+        for namespace in namespaces {
+            let list = get(
+                installation,
+                &["get", "deployments,statefulsets,pods", "-n", namespace],
+            )?;
+            found.insert(namespace.to_owned(), items(&list)?.clone());
+        }
+        Ok(Self(found))
+    }
+
+    fn in_namespace<'a>(&'a self, workload: &Workload) -> impl Iterator<Item = &'a Value> {
+        self.0.get(&workload.namespace).into_iter().flatten()
+    }
+
+    /// The workload's object, refusing one that was replaced. A missing one is
+    /// retried like a failed request, as a direct read would be.
+    fn object(&self, workload: &Workload) -> Result<&Value> {
+        let value = self
+            .in_namespace(workload)
+            .find(|value| {
+                value["kind"] == workload.kind.as_str()
+                    && value["metadata"]["name"] == workload.name.as_str()
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!("workload {} was not found", workload.name).context(ApiRequest)
+            })?;
+        ensure!(
+            value["metadata"]["uid"] == workload.uid.as_str(),
+            "workload {} was replaced; refusing to change it",
+            workload.name
+        );
+        Ok(value)
+    }
+
+    /// Pods the workload's selector matches, terminating ones included.
+    fn pods<'a>(&'a self, workload: &'a Workload) -> impl Iterator<Item = &'a Value> {
+        self.in_namespace(workload).filter(move |value| {
+            value["kind"] == "Pod"
+                && workload
+                    .selector
+                    .iter()
+                    .all(|(key, label)| value["metadata"]["labels"][key.as_str()] == label.as_str())
+        })
+    }
 }
 
-/// Re-reading before every patch makes a retry safe: a patch that landed
-/// though its reply was lost now reads as already scaled.
+/// Read `workloads` and check that none was replaced.
+fn observe(installation: &Installation, workloads: &[Workload]) -> Result<Observed> {
+    let observed = Observed::read(installation, workloads)?;
+    for workload in workloads {
+        observed.object(workload)?;
+    }
+    Ok(observed)
+}
+
+/// Scale each workload to `replicas(workload)`. One read covers them all, and a
+/// retry re-reads, so a patch that landed though its reply was lost now reads
+/// as already scaled.
+pub(super) async fn scale_all(
+    installation: &Installation,
+    workloads: &[Workload],
+    replicas: impl Fn(&Workload) -> u32,
+    deadline: Instant,
+) -> Result<()> {
+    steady(deadline, || {
+        let observed = observe(installation, workloads)?;
+        for workload in workloads {
+            patch_replicas(
+                installation,
+                workload,
+                observed.object(workload)?,
+                replicas(workload),
+            )?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 pub(super) async fn scale(
     installation: &Installation,
     workload: &Workload,
     replicas: u32,
     deadline: Instant,
 ) -> Result<()> {
-    steady(deadline, || scale_once(installation, workload, replicas)).await
+    scale_all(
+        installation,
+        std::slice::from_ref(workload),
+        |_| replicas,
+        deadline,
+    )
+    .await
 }
 
-fn scale_once(installation: &Installation, workload: &Workload, replicas: u32) -> Result<()> {
-    let value = object(installation, workload)?;
+fn patch_replicas(
+    installation: &Installation,
+    workload: &Workload,
+    value: &Value,
+    replicas: u32,
+) -> Result<()> {
     let current = value["spec"]["replicas"].as_u64().unwrap_or(1);
     ensure!(
         current == 0 || current == u64::from(workload.replicas),
@@ -207,106 +289,134 @@ fn scale_once(installation: &Installation, workload: &Workload, replicas: u32) -
     Ok(())
 }
 
-async fn pause(deadline: Instant, message: &str) -> Result<()> {
-    ensure!(
-        Instant::now() < deadline,
-        "{message}; increase --timeout or retry the transition"
-    );
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    Ok(())
+/// One poll of a wait: done, or how far it has come and what it is waiting for.
+enum Poll<P, R> {
+    Done(R),
+    Waiting(P, String),
 }
 
-fn selector(workload: &Workload) -> String {
-    workload
-        .selector
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(",")
+/// Poll until done (PS-69). A failed API read counts as no progress and a
+/// refusal fails at once; the wait gives up only once `window` passes with no
+/// new best position, so a slow transition that keeps moving never times out.
+async fn until<P: PartialOrd, R>(
+    window: Duration,
+    mut poll: impl FnMut() -> Result<Poll<P, R>>,
+) -> Result<R> {
+    let mut progress = Progress::new(window);
+    let mut waiting = String::from("Kubernetes hasn't answered yet");
+    loop {
+        let now = Instant::now();
+        match poll() {
+            Ok(Poll::Done(result)) => return Ok(result),
+            Ok(Poll::Waiting(position, what)) => {
+                progress.observe(now, position);
+                waiting = what;
+            }
+            Err(error) if error.downcast_ref::<ApiRequest>().is_some() => {}
+            Err(error) => return Err(error),
+        }
+        ensure!(
+            !progress.stalled(now),
+            "no progress for {} s: {waiting}; raise --timeout to wait longer",
+            window.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// A few names, so a long list stays readable.
+fn sample(names: &[String]) -> String {
+    let mut text = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > 3 {
+        text.push_str(", …");
+    }
+    text
 }
 
 pub(super) async fn wait_scheduled(
     installation: &Installation,
     workloads: &[Workload],
-    deadline: Instant,
+    window: Duration,
 ) -> Result<()> {
-    loop {
-        let mut scheduled = true;
-        for workload in workloads.iter().filter(|workload| workload.replicas > 0) {
-            let pods = steady(deadline, || {
-                object(installation, workload)?;
-                get(
-                    installation,
-                    &[
-                        "get",
-                        "pods",
-                        "-n",
-                        &workload.namespace,
-                        "-l",
-                        &selector(workload),
-                    ],
-                )
+    until(window, || {
+        let observed = observe(installation, workloads)?;
+        let unplaced = workloads
+            .iter()
+            .filter(|workload| workload.replicas > 0)
+            .filter(|workload| {
+                observed
+                    .pods(workload)
+                    .filter(|pod| {
+                        pod["metadata"]["deletionTimestamp"].is_null()
+                            && pod["spec"]["nodeName"]
+                                .as_str()
+                                .is_some_and(|node| !node.is_empty())
+                    })
+                    .count()
+                    != workload.replicas as usize
             })
-            .await?;
-            scheduled &= items(&pods)?
-                .iter()
-                .filter(|pod| {
-                    pod["metadata"]["deletionTimestamp"].is_null()
-                        && pod["spec"]["nodeName"]
-                            .as_str()
-                            .is_some_and(|node| !node.is_empty())
-                })
-                .count()
-                == workload.replicas as usize;
-        }
-        if scheduled {
-            return Ok(());
-        }
-        pause(
-            deadline,
-            "persistent workloads have not been assigned to their storage nodes",
-        )
-        .await?;
-    }
+            .map(|workload| format!("{}/{}", workload.namespace, workload.name))
+            .collect::<Vec<_>>();
+        Ok(if unplaced.is_empty() {
+            Poll::Done(())
+        } else {
+            Poll::Waiting(
+                Reverse(unplaced.len()),
+                format!(
+                    "{} persistent services aren't on their storage nodes yet ({})",
+                    unplaced.len(),
+                    sample(&unplaced)
+                ),
+            )
+        })
+    })
+    .await
 }
 
-pub(super) async fn wait_api(installation: &Installation, deadline: Instant) -> Result<()> {
-    loop {
-        if kube(installation, &["get", "--raw=/readyz"]).is_ok() {
-            return Ok(());
-        }
-        pause(deadline, "Kubernetes is not ready").await?;
-    }
+pub(super) async fn wait_api(installation: &Installation, window: Duration) -> Result<()> {
+    until(window, || {
+        Ok(if kube(installation, &["get", "--raw=/readyz"]).is_ok() {
+            Poll::Done(())
+        } else {
+            Poll::Waiting(0, "Kubernetes is not ready".into())
+        })
+    })
+    .await
 }
 
 pub(super) async fn wait_stopped(
     installation: &Installation,
     workloads: &[Workload],
-    deadline: Instant,
+    window: Duration,
 ) -> Result<()> {
-    loop {
-        let mut stopped = true;
-        for workload in workloads {
-            let selector = selector(workload);
-            let pods = steady(deadline, || {
-                object(installation, workload)?;
-                get(
-                    installation,
-                    &["get", "pods", "-n", &workload.namespace, "-l", &selector],
-                )
+    until(window, || {
+        let observed = observe(installation, workloads)?;
+        let remaining = workloads
+            .iter()
+            .flat_map(|workload| {
+                observed.pods(workload).map(|pod| {
+                    format!(
+                        "{}/{}",
+                        workload.namespace,
+                        pod["metadata"]["name"].as_str().unwrap_or("pod")
+                    )
+                })
             })
-            .await?;
-            stopped &= items(&pods)?.is_empty();
-        }
-        if stopped {
-            return Ok(());
-        }
-        pause(
-            deadline,
-            "services are still shutting down; no forced pod deletion was performed",
-        )
-        .await?;
-    }
+            .collect::<Vec<_>>();
+        Ok(if remaining.is_empty() {
+            Poll::Done(())
+        } else {
+            Poll::Waiting(
+                Reverse(remaining.len()),
+                format!(
+                    "{} pods are still shutting down ({}); no forced pod deletion was performed",
+                    remaining.len(),
+                    sample(&remaining)
+                ),
+            )
+        })
+    })
+    .await
 }
 
 fn idle(value: &Value) -> bool {
@@ -329,49 +439,53 @@ fn cell_settled(cell: &Value) -> bool {
         && cell["status"]["observedDesiredGeneration"].as_u64() == Some(desired)
 }
 
-pub(super) async fn drain(installation: &Installation, deadline: Instant) -> Result<()> {
-    loop {
-        let (actions, cells, pods) = steady(deadline, || {
-            let actions = get(
-                installation,
-                &[
-                    "get",
-                    "proofstormcellactions,proofstormcandidatebuilds",
-                    "-n",
-                    crate::config::DEFAULT_NAMESPACE,
-                ],
-            )?;
-            let cells = get(
-                installation,
-                &[
-                    "get",
-                    "proofstormcells",
-                    "-n",
-                    crate::config::DEFAULT_NAMESPACE,
-                ],
-            )?;
-            Ok((actions, cells, get(installation, &["get", "pods", "-A"])?))
+pub(super) async fn drain(installation: &Installation, window: Duration) -> Result<()> {
+    until(window, || {
+        let actions = get(
+            installation,
+            &[
+                "get",
+                "proofstormcellactions,proofstormcandidatebuilds",
+                "-n",
+                crate::config::DEFAULT_NAMESPACE,
+            ],
+        )?;
+        let cells = get(
+            installation,
+            &[
+                "get",
+                "proofstormcells",
+                "-n",
+                crate::config::DEFAULT_NAMESPACE,
+            ],
+        )?;
+        let pods = get(installation, &["get", "pods", "-A"])?;
+        let unsettled = items(&cells)?.iter().filter(|cell| !cell_settled(cell)).count();
+        let jobs = items(&pods)?
+            .iter()
+            .filter(|pod| {
+                pod["metadata"]["ownerReferences"]
+                    .as_array()
+                    .is_some_and(|owners| owners.iter().any(|owner| owner["kind"] == "Job"))
+                    && !matches!(
+                        pod["status"]["phase"].as_str(),
+                        Some("Succeeded" | "Failed")
+                    )
+            })
+            .count();
+        let active = items(&actions)?.iter().filter(|action| !idle(action)).count();
+        Ok(if unsettled + jobs + active == 0 {
+            Poll::Done(())
+        } else {
+            Poll::Waiting(
+                Reverse(unsettled + jobs + active),
+                format!(
+                    "{active} operations, {jobs} jobs and {unsettled} cell edits are still active; they were not cancelled"
+                ),
+            )
         })
-        .await?;
-        let settled = items(&cells)?.iter().all(cell_settled);
-        let jobs_idle = items(&pods)?.iter().all(|pod| {
-            !pod["metadata"]["ownerReferences"]
-                .as_array()
-                .is_some_and(|owners| owners.iter().any(|owner| owner["kind"] == "Job"))
-                || matches!(
-                    pod["status"]["phase"].as_str(),
-                    Some("Succeeded" | "Failed")
-                )
-        });
-        if settled && jobs_idle && items(&actions)?.iter().all(idle) {
-            return Ok(());
-        }
-        pause(
-            deadline,
-            "active operations or cell edits have not settled; they were not cancelled",
-        )
-        .await?;
-    }
+    })
+    .await
 }
 
 fn ready(workload: &Workload, value: &Value) -> bool {
@@ -381,10 +495,14 @@ fn ready(workload: &Workload, value: &Value) -> bool {
                 && value["status"]["readyReplicas"].as_u64() == Some(u64::from(workload.replicas))))
 }
 
+/// Wait for the controller and the restored cell services. The controller must
+/// become ready, and fails the transition only if it stops progressing (PS-59,
+/// PS-69). Cell services are best effort: once they stop progressing they are
+/// returned as unready rather than failing.
 pub(super) async fn wait_ready(
     installation: &Installation,
     saved: Option<&[Workload]>,
-    deadline: Instant,
+    window: Duration,
 ) -> Result<Vec<String>> {
     let expected = serde_json::from_slice::<Value>(&std::fs::read(
         installation.home.join("deployment-inputs.json"),
@@ -397,27 +515,63 @@ pub(super) async fn wait_ready(
     let workloads = if let Some(saved) = saved {
         saved
     } else {
-        current = inventory(installation, deadline).await?;
+        current = inventory(installation, Instant::now() + window).await?;
         &current
     };
+    let mut controller = Progress::new(window);
+    let mut services = Progress::new(window);
     loop {
-        let controller_health = healthy(installation, &expected);
-        let mut unready = Vec::new();
-        for workload in workloads {
-            let value = steady(deadline, || object(installation, workload)).await?;
-            if !ready(workload, &value) {
-                unready.push(format!("{}/{}", workload.namespace, workload.name));
+        let now = Instant::now();
+        let (controller_ready, controller_detail) = match controller_state(installation, &expected)
+        {
+            Ok(state) => {
+                if let Some(definite) = state.definite {
+                    bail!("controller can't start: {definite}");
+                }
+                controller.observe(now, state.position);
+                (state.ready, state.detail)
             }
-        }
-        if controller_health.is_ok() && (unready.is_empty() || Instant::now() >= deadline) {
+            Err(error) => (
+                false,
+                format!("the Kubernetes API couldn't be read: {error:#}"),
+            ),
+        };
+        let unready = match observe(installation, workloads) {
+            Ok(observed) => {
+                let unready = workloads
+                    .iter()
+                    .filter(|workload| {
+                        !observed
+                            .object(workload)
+                            .is_ok_and(|value| ready(workload, value))
+                    })
+                    .map(|workload| format!("{}/{}", workload.namespace, workload.name))
+                    .collect::<Vec<_>>();
+                services.observe(now, Reverse(unready.len()));
+                Some(unready)
+            }
+            Err(error) if error.downcast_ref::<ApiRequest>().is_some() => None,
+            Err(error) => return Err(error),
+        };
+        if controller_ready
+            && let Some(unready) = &unready
+            && (unready.is_empty() || services.stalled(now))
+        {
             // Restoration succeeded. Let clients diagnose unhealthy services instead
             // of trapping the operator behind the suspension admission gate.
-            return Ok(unready);
+            return Ok(unready.clone());
         }
-        if Instant::now() >= deadline {
-            controller_health?;
-        }
-        pause(deadline, "controller or restored workloads are not ready").await?;
+        ensure!(
+            controller_ready || !controller.stalled(now),
+            "controller made no progress for {} s: {controller_detail}",
+            window.as_secs()
+        );
+        ensure!(
+            unready.is_some() || !services.stalled(now),
+            "cell services couldn't be read for {} s",
+            window.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -465,6 +619,98 @@ mod tests {
         .unwrap_err();
         assert_eq!(late, 1);
         assert!(format!("{expired:#}").contains("check Docker/network access"));
+    }
+
+    #[tokio::test]
+    async fn waits_outlast_their_window_while_moving_and_stall_only_in_silence() {
+        let window = Duration::from_millis(800);
+        // Four polls over 1.5 s, each further along: longer than the window, never stalled.
+        let mut polls = 0;
+        let done = until(window, || {
+            polls += 1;
+            Ok(if polls == 4 {
+                Poll::Done(polls)
+            } else {
+                Poll::Waiting(polls, "moving".into())
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(done, 4);
+        // Failed reads are no progress; the stall names what it was waiting for.
+        let mut first = true;
+        let stalled = until(window, || -> Result<Poll<u8, ()>> {
+            if std::mem::take(&mut first) {
+                Ok(Poll::Waiting(1, "3 pods are still shutting down".into()))
+            } else {
+                Err(dropped())
+            }
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            stalled.contains("no progress for") && stalled.contains("3 pods"),
+            "{stalled}"
+        );
+        // A refusal fails at once, however long the window.
+        let mut refusals = 0;
+        let refused = until(Duration::from_secs(60), || -> Result<Poll<u8, ()>> {
+            refusals += 1;
+            anyhow::bail!("workload chain was replaced; refusing to change it")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refusals, 1);
+        assert!(refused.to_string().contains("was replaced"));
+    }
+
+    #[test]
+    fn one_read_per_namespace_finds_each_workload_and_only_its_own_pods() {
+        let workload = |namespace: &str, name: &str| {
+            snapshot(&json!({"kind":"StatefulSet","metadata":{"name":name,"namespace":namespace,"uid":format!("{namespace}-{name}")},
+                "spec":{"replicas":1,"selector":{"matchLabels":{"proofstorm.dev/component":name}}}}))
+            .unwrap()
+        };
+        let pod = |name: &str, component: &str| json!({"kind":"Pod","metadata":{"name":name,"labels":{"proofstorm.dev/component":component}},"spec":{"nodeName":"agent-0"}});
+        let chain = workload("cell-a", "chain");
+        let mint = workload("cell-a", "mint");
+        let other = workload("cell-b", "chain");
+        let observed = Observed(BTreeMap::from([
+            (
+                "cell-a".to_owned(),
+                vec![
+                    json!({"kind":"StatefulSet","metadata":{"name":"chain","uid":"cell-a-chain"}}),
+                    // A Deployment with the same name is a different workload.
+                    json!({"kind":"Deployment","metadata":{"name":"mint","uid":"cell-a-mint"}}),
+                    json!({"kind":"StatefulSet","metadata":{"name":"mint","uid":"cell-a-mint"}}),
+                    pod("chain-0", "chain"),
+                    pod("mint-0", "mint"),
+                    pod("mint-1", "mint"),
+                ],
+            ),
+            (
+                "cell-b".to_owned(),
+                vec![json!({"kind":"StatefulSet","metadata":{"name":"chain","uid":"replaced"}})],
+            ),
+        ]));
+        assert_eq!(
+            observed.object(&chain).unwrap()["metadata"]["uid"],
+            "cell-a-chain"
+        );
+        assert_eq!(observed.pods(&chain).count(), 1);
+        assert_eq!(observed.pods(&mint).count(), 2);
+        // Another namespace's pods never count, and a replaced workload is refused.
+        assert_eq!(observed.pods(&other).count(), 0);
+        let replaced = observed.object(&other).unwrap_err();
+        assert!(replaced.to_string().contains("was replaced"));
+        assert!(
+            replaced.downcast_ref::<ApiRequest>().is_none(),
+            "a refusal is not retried"
+        );
+        // A missing workload is retried like a failed read.
+        let missing = observed.object(&workload("cell-c", "chain")).unwrap_err();
+        assert!(missing.downcast_ref::<ApiRequest>().is_some());
     }
 
     #[test]

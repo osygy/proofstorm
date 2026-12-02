@@ -23,6 +23,7 @@ pub mod cdk_oidc;
 pub mod cdk_postgres;
 pub mod cdk_wallet;
 pub mod cocod_wallet;
+pub mod connections;
 pub mod cross_cell_scheduler;
 pub mod cross_implementation_wallet;
 pub mod dynamic_cell;
@@ -129,6 +130,7 @@ pub const NAMES: &[&str] = &[
     "prober-50",
     "prober-1000",
     "relink",
+    "connections",
 ];
 
 /// Managed payment-stack gates whose exact images can be cached before a runtime exists.
@@ -242,6 +244,7 @@ pub fn run(name: &str, context: &GateContext) -> Result<()> {
         "prober-50" => prober::run(context, 50),
         "prober-1000" => prober::run(context, 1000),
         "relink" => relink::run(context),
+        "connections" => connections::run(context),
         other => bail!(
             "unknown gate {other}; available gates: {}",
             NAMES.join(", ")

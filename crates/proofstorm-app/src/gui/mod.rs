@@ -8,6 +8,7 @@ mod tests;
 pub(crate) mod transport;
 
 use crate::installation::Installation;
+use crate::report::Report::{self, Detail};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 pub(crate) use server::Session;
@@ -46,7 +47,7 @@ pub async fn open(
     project: &Path,
     allow_development: bool,
     no_open: bool,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<Value> {
     open_inner(home, Some(project), allow_development, no_open, progress).await
 }
@@ -54,7 +55,7 @@ pub async fn open(
 pub async fn start_service(
     home: &Path,
     allow_development: bool,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<Value> {
     open_inner(home, None, allow_development, true, progress).await
 }
@@ -64,16 +65,16 @@ async fn open_inner(
     project: Option<&Path>,
     allow_development: bool,
     no_open: bool,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<Value> {
-    progress("Checking Proofstorm files");
+    progress(Detail("Checking Proofstorm files"));
     let verified = crate::artifacts::Verified::load(home, allow_development)?;
     let installation = &verified.installation;
     let _installation = Installation::lock(&installation.home)?;
     crate::bootstrap::lifecycle::ensure_available(&installation.home)?;
     let project = project
         .map(|project| {
-            progress("Checking project folder");
+            progress(Detail("Checking project folder"));
             let project = project
                 .canonicalize()
                 .context("project folder does not exist")?;
@@ -81,7 +82,7 @@ async fn open_inner(
             Ok::<_, anyhow::Error>(project)
         })
         .transpose()?;
-    progress("Checking existing GUI");
+    progress(Detail("Checking existing GUI"));
     let _control = state::lease(&installation.home, "gui-control-lock.sqlite3")?;
     let (record, reused) = ensure_service(&verified, progress).await?;
     // Only the explicit link command returns browser credentials to stdout.
@@ -93,13 +94,13 @@ async fn open_inner(
     } else {
         None
     };
-    progress(if no_open {
+    progress(Detail(if no_open {
         "GUI is ready"
     } else if !reused {
         "Opening default browser"
     } else {
         "Focusing existing browser tab"
-    });
+    }));
     let browser = if no_open {
         "not_requested"
     } else if reused
@@ -112,7 +113,7 @@ async fn open_inner(
     {
         "existing_tab_focused"
     } else {
-        progress("Opening default browser");
+        progress(Detail("Opening default browser"));
         let url = sign_in_url(
             &record,
             project.as_deref().context("project folder missing")?,
@@ -159,7 +160,7 @@ fn sign_in_url(record: &Record, project: &Path) -> Result<String> {
 // Caller holds installation and GUI control locks throughout replacement.
 async fn ensure_service(
     verified: &crate::artifacts::Verified,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<(Record, bool)> {
     let home = &verified.installation.home;
     if let Some(record) = state::record(home, &verified.installation.id)?.filter(|r| r.port != 0)
@@ -168,19 +169,19 @@ async fn ensure_service(
         if record.executable == verified.executable
             && record.build_sha256.as_deref() == Some(&verified.executable_sha256)
         {
-            progress("Reusing running GUI");
+            progress(Detail("Reusing running GUI"));
             return Ok((record, true));
         }
-        progress("Restarting GUI with the current build");
+        progress(Detail("Restarting GUI with the current build"));
         stop_record(home, &record).await?;
     }
     Ok((start(verified, progress).await?, false))
 }
 
-async fn start(verified: &crate::artifacts::Verified, progress: &dyn Fn(&str)) -> Result<Record> {
+async fn start(verified: &crate::artifacts::Verified, progress: &dyn Fn(Report)) -> Result<Record> {
     let bin = crate::command_name();
     let installation = &verified.installation;
-    progress("Starting GUI server");
+    progress(Detail("Starting GUI server"));
     // A held lifetime lease prevents replacing an unresponsive but live GUI.
     let lifetime = state::lease(&installation.home, "gui-runtime-lock.sqlite3")
         .context("GUI is running but not responding; no process was stopped or replaced")?;
@@ -232,7 +233,7 @@ async fn start(verified: &crate::artifacts::Verified, progress: &dyn Fn(&str)) -
         if let Some(label) = startup_progress(&bytes[..count])
             && last_progress != Some(label)
         {
-            progress(label);
+            progress(Detail(label));
             last_progress = Some(label);
         }
         if child.try_wait()?.is_some() {

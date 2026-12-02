@@ -139,6 +139,23 @@ Failed, missing, duplicate, skipped or stale evidence cannot qualify a merge.
   for released-image qualification. Keycloak also remains independently
   qualified for discovery, valid/invalid logins, generated credentials, signing
   keys and restart persistence.
+- The `connections` gate drives `connect <cell> mint peer-cln --with-links` the way
+  an outside tool would: it uses only `connection.json` and the files it names.
+  It covers the following:
+  - real calls to mint HTTP (including over `::1`), CDK management gRPC over mTLS,
+    CLN gRPC over mTLS, CLN REST with a rune, LND REST and gRPC `GetInfo` with the
+    macaroon, and bitcoind RPC
+  - the `lndconnect` URI's macaroon
+  - PostgreSQL reachability through the tunnel, plus the exported password
+    against that server; a wrong password must fail
+  - refusal of the gRPC endpoints without a client certificate
+  - owner-only folder and file modes
+  - a loud refusal for a port another session holds
+  - SIGTERM deleting the folder
+  - the same ports and rune after reconnecting, and the same ports after the cell
+    is recreated
+
+  It doesn't cover any specific outside tool, such as Orchard or ThunderHub.
 - CLN uses the 26.06.10 security point release
   ([upstream release notes](https://github.com/ElementsProject/lightning/releases/tag/v26.06.10)).
   Historical release receipts for 26.06.9 and 26.06.7 are not evidence for 26.06.10.

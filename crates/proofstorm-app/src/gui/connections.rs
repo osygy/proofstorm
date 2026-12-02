@@ -123,7 +123,7 @@ impl Connections {
             let connection = tokio::select! {
                 biased;
                 _ = &mut cancel => return Ok(()),
-                result = tokio::time::timeout(Duration::from_secs(15), cells.connect(&cell, &request.component, "http", 0)) => result.map_err(|_| "Connection setup timed out".to_owned())?.map_err(|e|e.to_string())?,
+                result = tokio::time::timeout(Duration::from_secs(15), cells.connect(&cell, &request.component, "http", None)) => result.map_err(|_| "Connection setup timed out".to_owned())?.map_err(|e|e.to_string())?,
             };
             reporter.update(State::Connected, Some(connection.descriptor.url.clone()), None);
             connection.serve_until(async { let _ = cancel.await; }).await.map_err(|e|e.to_string())

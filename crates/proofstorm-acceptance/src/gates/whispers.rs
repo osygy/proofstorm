@@ -215,6 +215,20 @@ pub fn exercise(
         json!({"component":"wallet-a","argv":["sh","-c","exit 99","{{nope}}"],"timeout_seconds":10}),
         "whisper_not_found",
     )?;
+    // An escape passes literal braces that name no whisper, in argv, in the
+    // script text and on stdin (PS-63); it exits 0 only if all three arrive as
+    // `{{nope}}` and nothing was refused.
+    private(
+        client,
+        directory,
+        "escape-literal",
+        "wallet-a",
+        json!({"argv":["sh","-c",
+            r#"test "$1" = '\{{nope}}' && test "$(cat)" = '\{{nope}}'"#,
+            "escape", "\\{{nope}}"],
+            "stdin":"\\{{nope}}"}),
+        0,
+    )?;
     refused_before_running(
         client,
         directory,

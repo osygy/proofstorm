@@ -72,7 +72,8 @@ impl CellUpdatePlan {
                     || previous.kind != component.kind
                 {
                     changes.unsupported.push(format!(
-                        "{}: backend/image replacement requires a validated state migration",
+                        "{}: a new version, image or implementation needs a data migration \
+                         Proofstorm doesn't have; {RECREATE}",
                         component.id
                     ));
                 }
@@ -180,6 +181,9 @@ impl CellUpdatePlan {
     }
 }
 
+/// What to do instead of an in-place change that would need a data migration.
+const RECREATE: &str = "recreate the cell to change it, which starts its data fresh";
+
 fn unsupported_config_change(component: &str, key: &str) -> String {
     if key == "storage_size" {
         format!(
@@ -187,7 +191,9 @@ fn unsupported_config_change(component: &str, key: &str) -> String {
              set storage_size when adding a new component"
         )
     } else {
-        format!("{component}: changing {key} requires an explicit state migration")
+        format!(
+            "{component}: changing {key} needs a data migration Proofstorm doesn't have; {RECREATE}"
+        )
     }
 }
 

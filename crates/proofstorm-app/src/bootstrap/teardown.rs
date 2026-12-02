@@ -2,6 +2,7 @@
 //! Never infer deletion authority from a cluster name or a Docker label alone.
 use super::{docker, process};
 use crate::installation::Installation;
+use crate::report::Report::{self, Detail};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -358,7 +359,7 @@ fn remove(
     expected: &Resources,
     installation: &Installation,
     run: &impl Fn(&[&str]) -> Result<String>,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<()> {
     unchanged(expected, &snapshot(installation, run)?)?;
     exclusive(expected, run)?;
@@ -367,7 +368,7 @@ fn remove(
         unchanged(expected, &current)?;
         exclusive(expected, run)?;
         if current.containers.contains_key(name) {
-            progress("Removing owned runtime container");
+            progress(Detail("Removing owned runtime container"));
             run(&["rm", "--force", id])?; // No -v: volumes are verified separately.
         }
     }
@@ -376,7 +377,7 @@ fn remove(
     if let Some(network) = &expected.network_id {
         let networks = run(&["network", "ls", "--no-trunc", "--format", "{{.ID}}"])?;
         if lines(&networks).contains(&network.as_str()) {
-            progress("Removing owned runtime network");
+            progress(Detail("Removing owned runtime network"));
             run(&["network", "rm", network])?;
         }
     }
@@ -384,7 +385,7 @@ fn remove(
         exclusive(expected, run)?;
         let volumes = run(&["volume", "ls", "--format", "{{.Name}}"])?;
         if lines(&volumes).contains(&name.as_str()) {
-            progress("Removing owned runtime storage");
+            progress(Detail("Removing owned runtime storage"));
             run(&["volume", "rm", name])?;
         }
     }
@@ -410,7 +411,7 @@ fn removal_seconds(args: &[&str]) -> u64 {
 /// Permanently retire an explicitly identified installation's Docker runtime.
 /// State and receipts remain for diagnostics; this home cannot be set up again.
 /// Missing receipts fail closed. Retrying a partially completed delete is safe.
-pub fn retire(home: &Path, installation_id: &str, progress: &dyn Fn(&str)) -> Result<()> {
+pub fn retire(home: &Path, installation_id: &str, progress: &dyn Fn(Report)) -> Result<()> {
     let installation = Installation::load(home)?;
     ensure!(
         installation.id == installation_id,
@@ -420,7 +421,7 @@ pub fn retire(home: &Path, installation_id: &str, progress: &dyn Fn(&str)) -> Re
     retire_locked(&installation, progress)
 }
 
-pub(crate) fn retire_locked(installation: &Installation, progress: &dyn Fn(&str)) -> Result<()> {
+pub(crate) fn retire_locked(installation: &Installation, progress: &dyn Fn(Report)) -> Result<()> {
     ensure!(
         !installation.home.join("gui-process.json").exists(),
         "stop this installation's GUI before retiring its runtime"

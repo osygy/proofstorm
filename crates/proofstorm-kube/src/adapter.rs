@@ -342,6 +342,11 @@ pub fn render_cell(
             .flatten();
         for pod in component.pod_specs_mut() {
             crate::resources::apply(pod, &defaults, own);
+            // Native exec detaches its supervisor so the command outlives the exec
+            // session; the orphan goes to PID 1, and bitcoind, lnd or a mint never
+            // reaps it (1,171 zombies in one chain pod, PS-44). A shared process
+            // namespace makes the pod's pause container PID 1, and it reaps.
+            pod.share_process_namespace = Some(true);
         }
         rendered.append_component(component);
     }

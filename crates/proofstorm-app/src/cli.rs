@@ -1,5 +1,6 @@
 //! Public command grammar and application dispatch.
 mod action;
+mod help;
 pub use action::Action;
 
 use clap::{Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -73,7 +74,7 @@ enum ConfigCommand {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Update this installation from the official release feed.
+    /// Install the latest release.
     #[command(
         visible_alias = "upgrade",
         long_about = "Update the files in this managed installation from proofstorm.com. Running cells and services keep their current versions until you follow the reported runtime refresh steps."
@@ -85,13 +86,19 @@ enum Command {
     },
     /// Prepare and start the local runtime.
     Setup(SetupArgs),
-    /// Stop this installation's runtime and GUI; preserve persistent storage.
+    /// Stop the runtime and GUI; data is kept.
+    #[command(
+        long_about = "Stop this installation's runtime and GUI. Cells and their persistent storage are kept; start resumes them."
+    )]
     Stop(RuntimeLifecycleArgs),
-    /// Resume this installation's saved runtime and wait for services.
+    /// Resume the stopped runtime and its cells.
+    #[command(
+        long_about = "Resume this installation's saved runtime and wait until its services are ready."
+    )]
     Start(RuntimeLifecycleArgs),
-    /// Diagnose installation and runtime problems.
+    /// Find installation and runtime problems.
     Doctor,
-    /// Show or change runtime settings; `setup` applies them.
+    /// Show or change runtime settings.
     #[command(
         long_about = "Show or change this installation's runtime settings in runtime.toml: the controller's CPU and memory, how much work it runs at once, how long an action may wait to start, and how many whispers each cell may hold. Run setup afterwards to apply them."
     )]
@@ -106,12 +113,12 @@ enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Create or update a cell from a JSON specification.
+    /// Create or update a cell from a JSON spec.
     Up(UpArgs),
-    /// List current cells.
+    /// List cells.
     #[command(name = "ls")]
     List(ListArgs),
-    /// Show cell status.
+    /// Show a cell and what needs attention.
     Status {
         /// Cell name or ID.
         #[arg(value_name = "CELL")]
@@ -120,23 +127,30 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         after: u64,
     },
-    /// Open a local connection to a cell service.
+    /// Open components to outside tools.
+    ///
+    /// Each component brings all of its connectable endpoints; COMPONENT:ENDPOINT
+    /// narrows to one. Endpoints keep the same local port between sessions.
     Connect {
         /// Cell name or ID.
         #[arg(value_name = "CELL")]
         name: String,
-        /// Component ID.
-        component: String,
-        /// Endpoint: http (mint) or rpc (Bitcoin).
-        endpoint: String,
-        /// Local port; 0 picks a free port.
-        #[arg(long, default_value_t = 0)]
-        port: u16,
-        /// New private connection file; deleted on disconnect.
+        /// Components, as COMPONENT or COMPONENT:ENDPOINT.
+        #[arg(value_name = "COMPONENT", required = true)]
+        targets: Vec<String>,
+        /// Also connect everything these components depend on (chain,
+        /// Lightning, database), following their links.
+        #[arg(long)]
+        with_links: bool,
+        /// Local port for a single endpoint; it is remembered for next time.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        /// New private folder for connection.json and credential files;
+        /// deleted on disconnect.
         #[arg(long, value_name = "PATH")]
-        config: PathBuf,
+        dir: PathBuf,
     },
-    /// Run a command in a component and record its outcome.
+    /// Run and record a command in a component.
     Exec {
         /// Cell name or ID.
         #[arg(value_name = "CELL")]
@@ -156,8 +170,11 @@ enum Command {
         #[arg(last = true, required = true, value_name = "COMMAND")]
         argv: Vec<String>,
     },
-    /// Delete a cell, its storage, and its activity history.
-    #[command(name = "rm")]
+    /// Delete a cell and all its data.
+    #[command(
+        name = "rm",
+        long_about = "Delete a cell, its storage, and its activity history. This can't be undone."
+    )]
     Remove(RemoveArgs),
     /// Inspect recorded operations.
     Ops {
@@ -214,7 +231,8 @@ struct SetupArgs {
 
 #[derive(ClapArgs)]
 struct RuntimeLifecycleArgs {
-    /// Seconds to wait for active work, graceful shutdown, or readiness.
+    /// Seconds with no progress before giving up on active work, shutdown or
+    /// readiness. A slow start or stop that keeps moving never times out.
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(1..=3600))]
     timeout: u32,
 }
@@ -275,7 +293,7 @@ struct AgentArgs {
 
 #[derive(Subcommand)]
 enum AgentCommand {
-    /// Configure tools and launch the agent.
+    /// Launch a coding agent with Proofstorm.
     Open {
         #[command(flatten)]
         agent: AgentArgs,
@@ -601,16 +619,16 @@ impl Command {
             },
             Self::Connect {
                 name,
-                component,
-                endpoint,
+                targets,
+                with_links,
                 port,
-                config,
+                dir,
             } => Action::Connect {
                 name,
-                component,
-                endpoint,
+                targets,
+                with_links,
                 port,
-                config,
+                dir,
             },
             Self::Exec {
                 name,
@@ -706,10 +724,10 @@ impl Command {
 }
 
 fn help_tree(program: &'static str) -> clap::Command {
-    let examples = format!(
-        "Examples:\n  {program} setup\n  {program} gui\n  {program} up cell.json --name demo\n  {program} status demo\n\nDetails: {program} <command> --help\nAdvanced: {program} help advanced"
-    );
-    Cli::command().bin_name(program).after_help(examples)
+    let mut tree = Cli::command().bin_name(program);
+    tree.build();
+    let page = help::main_page(&tree, program);
+    tree.override_help(page)
 }
 
 fn help(mut command: clap::Command, path: &[String], program: &str) -> clap::Error {
@@ -742,7 +760,10 @@ fn help(mut command: clap::Command, path: &[String], program: &str) -> clap::Err
             command = command.mut_arg(id, |arg| arg.hide(false).hide_env_values(true));
         }
         if path.is_empty() {
-            command = command.mut_subcommand("dev", |c| c.hide(false))
+            // The full generated page, not the grouped one.
+            command = command
+                .override_help(clap::builder::Resettable::<clap::builder::StyledStr>::Reset)
+                .mut_subcommand("dev", |c| c.hide(false))
                 .after_help(format!("External overrides require an external runtime.\n\nContributor tools: {program} dev --help\nAll command flags: {program} help advanced <command>\n\nManual install (use the bundle’s executable):\n  {program} internal install-bundle --bundle PATH --prefix PATH"));
         }
     }
@@ -753,7 +774,7 @@ fn help(mut command: clap::Command, path: &[String], program: &str) -> clap::Err
         .expect_err("the help flag returns a display error")
 }
 
-fn try_parse_from(
+pub(crate) fn try_parse_from(
     input: impl IntoIterator<Item = OsString>,
     program: &'static str,
 ) -> Result<(Options, Action), clap::Error> {
@@ -768,8 +789,15 @@ fn try_parse_from(
 }
 
 pub fn parse() -> (Options, Action) {
-    try_parse_from(std::env::args_os(), proofstorm_app::command_name())
-        .unwrap_or_else(|error| error.exit())
+    try_parse_from(std::env::args_os(), proofstorm_app::command_name()).unwrap_or_else(|error| {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        crate::cli_output::exit_usage_error(&error, &args)
+    })
+}
+
+/// Every command and flag, for recognizing commands named in messages.
+pub fn command_tree() -> clap::Command {
+    Cli::command()
 }
 
 #[cfg(test)]

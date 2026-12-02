@@ -789,6 +789,11 @@ impl Builder<'_> {
                 vec!["bitcoin-core", "lnd", "cln", "cdk", "nutshell-wallet"],
                 false,
             ),
+            (
+                "connections",
+                vec!["bitcoin-core", "lnd", "cln", "postgresql", "cdk"],
+                false,
+            ),
         ] {
             self.gate(gate, &[], &components, BTreeSet::new(), baseline)?;
         }

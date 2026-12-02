@@ -20,6 +20,8 @@ mod sessions;
 pub use session_directory::{SessionFilters, SessionWindow};
 pub use sessions::SessionPage;
 mod cells;
+mod connection_ports;
+pub use connection_ports::PortOwner;
 mod lifecycle;
 pub use lifecycle::{LifecycleGuard, RuntimeBinding};
 mod updates;
@@ -318,6 +320,7 @@ impl Store {
         runs::initialize_schema(&connection)?;
         workspace_evidence::initialize_schema(&connection)?;
         lifecycle::initialize_schema(&connection)?;
+        connection_ports::initialize_schema(&connection)?;
         Ok(Self {
             lifecycle_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             context_sessions: Arc::new(Mutex::new(BTreeSet::new())),

@@ -1,5 +1,6 @@
 use super::{docker, process, teardown, tool, tools};
 use crate::installation::Installation;
+use crate::report::Report::{self, Detail};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -137,18 +138,18 @@ pub(super) fn verify_kubeconfig(installation: &Installation) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn create(installation: &Installation, progress: &dyn Fn(&str)) -> Result<()> {
+pub(super) fn create(installation: &Installation, progress: &dyn Fn(Report)) -> Result<()> {
     let home = &installation.home;
     let receipt_path = home.join("runtime-owner.json");
     if receipt_path.exists() {
-        progress("Verifying existing Kubernetes runtime");
+        progress(Detail("Verifying existing Kubernetes runtime"));
         owned(installation)?;
     } else {
         ensure!(
             !home.join("runtime-resources.json").exists(),
             "an interrupted create has recorded resources; retire this runtime explicitly before starting a new installation"
         );
-        progress("Checking local runtime ports and ownership");
+        progress(Detail("Checking local runtime ports and ownership"));
         // Successful inventory queries are required before interpreting absence.
         let containers = docker(home, &["ps", "-a", "--format", "{{.Names}}"], 15)?;
         let networks = docker(home, &["network", "ls", "--format", "{{.Name}}"], 15)?;
@@ -159,7 +160,7 @@ pub(super) fn create(installation: &Installation, progress: &dyn Fn(&str)) -> Re
         let registry = TcpListener::bind((Ipv4Addr::LOCALHOST, installation.registry_port))
             .context("saved registry port is occupied")?;
         drop((api, registry));
-        progress("Starting Kubernetes; waiting for nodes");
+        progress(Detail("Starting Kubernetes; waiting for nodes"));
         let creation = process::run(
             home,
             &tool(home, "k3d")?,
@@ -185,7 +186,7 @@ pub(super) fn create(installation: &Installation, progress: &dyn Fn(&str)) -> Re
         process::save(&receipt_path, &serde_json::to_vec(&receipt)?)?;
     }
     let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
-    progress("Verifying private cluster connection");
+    progress(Detail("Verifying private cluster connection"));
     if !receipt["kubeconfig_sha256"].is_null() {
         verify_kubeconfig(installation)?;
         return Ok(());

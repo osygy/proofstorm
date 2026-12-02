@@ -4,6 +4,7 @@ mod managed;
 mod process;
 mod schema;
 
+use crate::report::Report::{self, Detail, Done, Plan, Step};
 use anyhow::{Context, Result, ensure};
 use download::Download;
 use managed::Managed;
@@ -79,7 +80,7 @@ impl UpdateResult {
     }
 }
 
-pub async fn run(check: bool, home: Option<&Path>, progress: &dyn Fn(&str)) -> UpdateResult {
+pub async fn run(check: bool, home: Option<&Path>, progress: &dyn Fn(Report)) -> UpdateResult {
     let mut result = UpdateResult::default();
     let outcome = async {
         let installation =
@@ -119,7 +120,7 @@ async fn execute(
     http: &impl Download,
     check: bool,
     home: Option<&Path>,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
     cancel: &mut Cancellation,
     result: &mut UpdateResult,
 ) -> Result<()> {
@@ -130,7 +131,7 @@ async fn execute(
     result.platform = Some(schema::platform()?.into());
     let mut stage = "release_discovery_failed";
     let work = async {
-        progress("Checking official release");
+        progress(Detail("Checking official release"));
         let bytes = http.metadata(cancel).await?;
         stage = "invalid_release_metadata";
         let release: schema::Release = serde_json::from_slice(&bytes)?;
@@ -159,24 +160,31 @@ async fn execute(
                     return Ok(());
                 }
                 Err(error) if ordering.is_gt() => anyhow::bail!("installed files need repair but the feed is older; use the official installer with --version {} --prefix {}: {error:#}", installation.version, installation.prefix.display()),
-                Err(_) => { progress("Repairing current installation"); }
+                Err(_) => { progress(Detail("Repairing current installation")); }
             }
         }
         stage = "release_download_failed";
+        progress(Plan(&["Download", "Checksums", "Install", "Final check"]));
+        progress(Step("Download"));
         let scratch = tempfile::tempdir()?;
         // Fetch through one restricted HTTPS client. The existing installer still
         // owns archive verification, extraction and activation.
         for asset in [&release.installer, &platform.archive, &platform.checksum] {
-            progress(if asset.name == "install.sh" { "Downloading verified installer" } else { "Downloading release files" });
+            progress(Detail(if asset.name == "install.sh" { "Downloading verified installer" } else { "Downloading release files" }));
             http.asset(asset, &scratch.path().join(&asset.name), cancel).await?;
         }
-        progress("Verifying downloaded release");
+        let bytes: u64 = [&release.installer, &platform.archive, &platform.checksum].iter().map(|asset| asset.bytes).sum();
+        progress(Done(&format!("{} · {} MB", release.version, bytes.div_ceil(1_000_000))));
+        progress(Step("Checksums"));
+        progress(Detail("Verifying downloaded release"));
         for asset in [&release.installer, &platform.archive, &platform.checksum] {
             let path = scratch.path().join(&asset.name);
             ensure!(std::fs::metadata(&path)?.len() == asset.bytes && crate::artifacts::hash(&path)? == asset.sha256, "download differs from captured release metadata");
         }
+        progress(Done("match the release"));
         stage = "installation_failed";
-        progress("Installing release files");
+        progress(Step("Install"));
+        progress(Detail("Installing release files"));
         let mut command = Command::new("/bin/sh");
         command.arg(scratch.path().join("install.sh"))
             .arg("--prefix").arg(&installation.prefix)
@@ -192,7 +200,8 @@ async fn execute(
         result.required_actions.clear();
         let installed = process::run(command, Duration::from_secs(300), Some(cancel)).await;
         // Inspect even after interruption or a late installer failure.
-        progress("Verifying installed release");
+        progress(Step("Final check"));
+        progress(Detail("Verifying installed release"));
         let pointer = std::fs::read_link(installation.root.join("current"))?;
         result.activation_changed = pointer != PathBuf::from("versions").join(&installation.id);
         let (active_id, active) = installation.active()?;
@@ -295,6 +304,15 @@ fn follow_ups(
             command: Some(advice_command(installation, home, &["setup", "--recreate"])),
         });
     } else if refresh {
+        // Setup refuses a stopped runtime, so name start first (PS-60). This is
+        // the same check setup itself makes.
+        if crate::bootstrap::lifecycle::ensure_available(home).is_err() {
+            actions.push(FollowUp {
+                message: "The runtime is stopped. Start it first; setup refuses a stopped runtime."
+                    .into(),
+                command: Some(advice_command(installation, home, &["start"])),
+            });
+        }
         actions.push(FollowUp {
             message: "Refresh the controller and tools; installed files were updated separately."
                 .into(),

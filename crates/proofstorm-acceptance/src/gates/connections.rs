@@ -21,7 +21,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 
-use crate::{GateContext, http::curl, json as expect, process};
+use crate::{GateContext, http::curl, json as expect, process, qualification::Observer};
 
 const CELL: &str = "connect-gate";
 /// `mint` with its dependencies, plus a CLN node it doesn't depend on.
@@ -61,12 +61,23 @@ fn cell_document() -> Value {
     })
 }
 
+/// The cell `storm up` creates, with a qualification case's planned versions.
+/// Other gates create cells through the MCP client, which records those
+/// versions for the case; `storm up` bypasses it, so they're recorded here.
+fn planned_document(observer: Option<&Observer>) -> Result<Value> {
+    let mut document = cell_document();
+    if let Some(observer) = observer {
+        observer.document(&mut document)?;
+    }
+    Ok(document)
+}
+
 pub fn run(context: &GateContext) -> Result<()> {
     context.qualification_stage("materialize")?;
     let spec = context.work().join("connections-cell.json");
     fs::write(
         &spec,
-        serde_json::to_vec_pretty(&context.document(cell_document())?)?,
+        serde_json::to_vec_pretty(&planned_document(context.qualification_observer.as_ref())?)?,
     )?;
     super::with_cleanup(
         || body(context, &spec),
@@ -649,4 +660,38 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
         text
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofstorm_qualification::{Identity, Scenario};
+
+    /// A qualification case fails unless every planned version is recorded, so
+    /// the cell `run` writes must record them on both platforms.
+    #[test]
+    fn the_planned_cell_records_every_planned_version() {
+        let plan = proofstorm_qualification::plan(
+            Identity {
+                revision: "a".repeat(40),
+                run_id: "0".into(),
+                attempt: 1,
+            },
+            proofstorm_qualification::Mode::Compatibility,
+        )
+        .unwrap();
+        let mut covered = std::collections::BTreeSet::new();
+        for case in &plan.cases {
+            if !matches!(&case.scenario, Scenario::Gate { name, .. } if name == "connections") {
+                continue;
+            }
+            covered.insert(case.platform.as_str());
+            let observer = Observer::new(case.clone());
+            planned_document(Some(&observer)).unwrap();
+            observer.finish().unwrap();
+        }
+        assert_eq!(covered.len(), 2, "both platforms");
+        // Outside qualification the authored cell is used as written.
+        assert_eq!(planned_document(None).unwrap(), cell_document());
+    }
 }

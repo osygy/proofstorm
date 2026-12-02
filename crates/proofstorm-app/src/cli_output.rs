@@ -195,12 +195,12 @@ fn columns_of(stream: impl std::os::fd::AsFd) -> usize {
         .unwrap_or(80)
 }
 
-/// Brand art only on a color terminal wide enough for it.
+/// Brand art only on a terminal wide enough for it. `NO_COLOR` only takes
+/// the color away.
 fn art_fits() -> bool {
     let stdout = std::io::stdout();
     stdout.is_terminal()
         && std::env::var("TERM").map_or(true, |term| term != "dumb")
-        && Paint::for_terminal(true).color
         && columns_of(stdout) >= brand::MIN_COLUMNS
 }
 

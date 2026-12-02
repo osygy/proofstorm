@@ -2,7 +2,8 @@
 //! colors, shown by `storm version` and, with the Vortex intro, at the end of
 //! the first setup. `logo-dots.txt` is exported from the logo SVGs by
 //! dev/cli-studio (`BrandArt.asset()`): a palette line, then one character per
-//! dot ("." for none), one line per dot row. Only terminals get art.
+//! dot ("." for none), one line per dot row. Only terminals get art; with
+//! `NO_COLOR` it is drawn in the terminal's own text color.
 use std::{fmt::Write as _, time::Duration};
 
 const DOTS: &str = include_str!("logo-dots.txt");
@@ -25,20 +26,34 @@ pub(super) enum Depth {
     True,
     /// The nearest of the 256 standard colors.
     Palette,
+    /// No color (`NO_COLOR`): the same dots in the terminal's text color.
+    Plain,
 }
 
 impl Depth {
     pub(super) fn detect() -> Self {
+        if !super::screen::Paint::for_terminal(true).color {
+            return Self::Plain;
+        }
         match std::env::var("COLORTERM").as_deref() {
             Ok("truecolor" | "24bit") => Self::True,
             _ => Self::Palette,
         }
     }
 
+    /// The escape that sets this color, or nothing without color.
     fn fg(self, [r, g, b]: Rgb) -> String {
         match self {
-            Self::True => format!("38;2;{r};{g};{b}"),
-            Self::Palette => format!("38;5;{}", nearest_256([r, g, b])),
+            Self::True => format!("\x1b[38;2;{r};{g};{b}m"),
+            Self::Palette => format!("\x1b[38;5;{}m", nearest_256([r, g, b])),
+            Self::Plain => String::new(),
+        }
+    }
+
+    fn reset(self) -> &'static str {
+        match self {
+            Self::Plain => "",
+            Self::True | Self::Palette => "\x1b[0m",
         }
     }
 }
@@ -157,12 +172,12 @@ fn braille(buf: &[Option<Rgb>], width: usize, height: usize, depth: Depth) -> Ve
             }
             let color = average(&colors);
             if current != Some(color) {
-                let _ = write!(line, "\x1b[{}m", depth.fg(color));
+                line.push_str(&depth.fg(color));
                 current = Some(color);
             }
             line.push(char::from_u32(0x2800 + bits).unwrap_or(' '));
         }
-        lines.push(format!("{}\x1b[0m", line.trim_end()));
+        lines.push(format!("{}{}", line.trim_end(), depth.reset()));
     }
     lines
 }
@@ -218,9 +233,13 @@ fn readout(spans: &[Span], cut: usize, depth: Depth) -> String {
         let text: String = span.text.chars().take(left).collect();
         left -= text.chars().count();
         let bold = if span.bold { "1;" } else { "" };
-        let _ = write!(line, "\x1b[0;{bold}{}m{text}", depth.fg(span.color));
+        if matches!(depth, Depth::Plain) {
+            line.push_str(&text);
+        } else {
+            let _ = write!(line, "\x1b[0;{bold}m{}{text}", depth.fg(span.color));
+        }
     }
-    line + "\x1b[0m"
+    line + depth.reset()
 }
 
 fn length(spans: &[Span]) -> usize {
@@ -467,6 +486,20 @@ mod tests {
             "a silver wordmark"
         );
         assert!(version_panel("v", "b", Depth::Palette).contains("38;5;"));
+        // NO_COLOR: the same logo and readout, with no escapes at all.
+        let plain = version_panel(
+            "0.1.0-alpha.17",
+            "aarch64-apple-darwin · debug",
+            Depth::Plain,
+        );
+        assert!(!plain.contains('\x1b'));
+        assert_eq!(plain.lines().collect::<Vec<_>>(), lines);
+        let frames = vortex("2s", "v", Depth::Plain);
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.lines.iter().all(|line| !line.contains('\x1b')))
+        );
     }
 
     #[test]

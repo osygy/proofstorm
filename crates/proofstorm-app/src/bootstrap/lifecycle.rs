@@ -73,18 +73,22 @@ fn save(home: &Path, journal: &Journal) -> Result<()> {
 /// Checked by long-lived clients for each runtime call, not just at startup.
 pub fn ensure_available(home: &Path) -> Result<()> {
     if let Some(journal) = read(home)? {
-        anyhow::bail!(
-            "runtime is {}; run {} start to resume, or {} stop to finish shutdown",
-            match journal.phase {
-                Phase::Stopping => "stopping",
-                Phase::Stopped => "stopped",
-                Phase::Starting => "starting",
-            },
-            crate::command_name(),
-            crate::command_name()
-        );
+        anyhow::bail!(unavailable(journal.phase, crate::command_name()));
     }
     Ok(())
+}
+
+/// Only a stop that didn't finish has a stop to finish.
+fn unavailable(phase: Phase, command: &str) -> String {
+    match phase {
+        Phase::Stopped => format!("runtime is stopped; run {command} start to resume"),
+        Phase::Stopping => format!(
+            "runtime is stopping; run {command} stop to finish shutdown, or {command} start to resume"
+        ),
+        Phase::Starting => format!(
+            "runtime is starting; wait for it, or run {command} start again if it was interrupted"
+        ),
+    }
 }
 
 /// A shared cross-process lease closes the check/submission race with shutdown.

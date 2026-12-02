@@ -98,7 +98,9 @@ pub(super) fn result(value: &Value, finish: &Finish) -> String {
     if let Some(command) = command_line(&value["request"]) {
         let _ = writeln!(out, "    {}", paint.dim(&command));
     }
-    if value["kind"] == "component_exec_live" && !receipt.is_null() {
+    if let Some(reason) = refusal(value, receipt, paint) {
+        out.push_str(&reason);
+    } else if value["kind"] == "component_exec_live" && !receipt.is_null() {
         out.push_str(&output(receipt, paint));
     } else if !receipt.is_null() {
         let mut details = String::new();
@@ -118,6 +120,21 @@ pub(super) fn result(value: &Value, finish: &Finish) -> String {
         paint.dim(&format!("{}{when}", field(value, "id")))
     );
     out
+}
+
+/// Why a command was turned away before it ran, such as an unknown whisper.
+/// The controller records `{code, message}` in place of a receipt, so there is
+/// no output to show and the reason is the whole story.
+fn refusal(value: &Value, receipt: &Value, paint: Paint) -> Option<String> {
+    let message = receipt["message"].as_str()?;
+    if value["phase"] != "failed" || !receipt["exit_code"].is_null() {
+        return None;
+    }
+    let mut out = format!("\n    {}\n", clean(message));
+    if let Some(code) = receipt["code"].as_str() {
+        let _ = writeln!(out, "    {}", paint.dim(code));
+    }
+    Some(out)
 }
 
 /// The command's own output, or why it isn't shown.

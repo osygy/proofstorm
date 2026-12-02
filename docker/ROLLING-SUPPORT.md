@@ -81,8 +81,8 @@ refuse a non-zero value because their daemons reject the flag.
 Bitcoin Core 32 also rewrote the `txindex` format, and 31 and 30 can't read it.
 `txindex` is on by default, so a 32.x node can't be moved to an older family in
 place. Editing a component's version is refused today anyway, because it
-replaces the image ("requires a validated state migration"). To change a cell's
-Bitcoin Core family, recreate the cell. If in-place version changes are ever
+replaces the image and Proofstorm has no data migration for that; the refusal
+says to recreate the cell. To change a cell's Bitcoin Core family, recreate the cell. If in-place version changes are ever
 allowed (PS-55), moving from 32 to 31 or 30 with `txindex` on must stay refused.
 A store test pins today's refusal.
 

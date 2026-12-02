@@ -599,13 +599,13 @@ mod tests {
         );
         assert_eq!(shown("a storm is coming"), "a storm is coming");
         let advice = Message {
-            headline: "Runtime is stopped".into(),
+            headline: "Runtime is stopping".into(),
             advice: Some("Run storm start to resume, or storm stop to finish shutdown.".into()),
             ..Message::default()
         };
         assert_eq!(
             advice.render(Paint { color: false }, 40),
-            "  ✗ Runtime is stopped\n    Run storm start to resume, or\n    storm stop to finish shutdown.\n"
+            "  ✗ Runtime is stopping\n    Run storm start to resume, or\n    storm stop to finish shutdown.\n"
         );
     }
 }

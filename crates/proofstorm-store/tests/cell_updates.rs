@@ -422,4 +422,5 @@ fn moving_bitcoin_core_to_an_older_version_in_place_is_refused() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("cell_update_unsupported"), "{refused}");
+    assert!(refused.contains("recreate the cell"), "{refused}");
 }

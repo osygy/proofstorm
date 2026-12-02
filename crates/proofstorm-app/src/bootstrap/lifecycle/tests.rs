@@ -153,3 +153,19 @@ fn linked_transition_and_lock_files_are_refused() {
     assert!(access(Some(&installation)).is_err());
     assert_eq!(fs::read(unrelated).unwrap(), b"untouched");
 }
+
+#[test]
+fn a_stopped_runtime_is_only_told_to_start() {
+    assert_eq!(
+        unavailable(Phase::Stopped, "storm"),
+        "runtime is stopped; run storm start to resume"
+    );
+    // Finishing shutdown is advice only for a stop that didn't finish.
+    assert!(unavailable(Phase::Stopping, "storm").contains("storm stop to finish shutdown"));
+    for phase in [Phase::Stopped, Phase::Starting] {
+        assert!(
+            !unavailable(phase, "storm").contains("storm stop"),
+            "{phase:?}"
+        );
+    }
+}

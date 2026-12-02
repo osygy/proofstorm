@@ -647,6 +647,18 @@ mod tests {
             failed.contains("    stderr\n    boom[31m\n") && !failed.contains('\u{1b}'),
             "{failed}"
         );
+        // Turned away before running: the controller's reason, not "(no output)".
+        let refused = human(
+            "exec",
+            &json!({"id":"exec-3","kind":"component_exec_live","phase":"failed",
+                "request":{"argv":["sh","-c","echo \"{{nope}}\""],"component":"chain"},
+                "artifact":{"content":{"code":"whisper_not_found",
+                "message":"no whisper named {{nope}}. For literal braces, write \\{{name}}. The command was not started."}}}),
+        );
+        assert_eq!(
+            refused,
+            "  ✗ chain  execution failed\n    sh -c 'echo \"{{nope}}\"'\n\n    no whisper named {{nope}}. For literal braces, write \\{{name}}. The command was not started.\n    whisper_not_found\n\n  exec-3\n"
+        );
     }
 
     #[test]

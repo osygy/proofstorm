@@ -83,16 +83,32 @@ impl Message {
     }
 }
 
+/// A failure the command's summary already showed. A terminal gets no second
+/// message; piped output still gets the line, and the exit status is 1.
+#[derive(Debug)]
+pub struct Shown(pub String);
+
+impl std::fmt::Display for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Shown {}
+
 /// Prints a command's error. Piped output keeps the conventional "Error:"
 /// prefix for logs.
 pub fn print_error(error: &anyhow::Error) {
+    if error.downcast_ref::<Shown>().is_some() && super::terminal() {
+        return;
+    }
     let messages = error.chain().map(ToString::to_string);
     let text = if super::terminal() {
         let mut text = String::new();
         if screen::DREW_STEPS.load(std::sync::atomic::Ordering::Relaxed) {
             text.push('\n');
         }
-        text + &Message::from_chain(messages).render(Paint::for_terminal(true), super::columns())
+        text + &for_terminal(error).render(Paint::for_terminal(true), super::columns())
     } else {
         let mut messages = messages;
         let mut text = format!("Error: {}\n", messages.next().unwrap_or_default());
@@ -102,6 +118,36 @@ pub fn print_error(error: &anyhow::Error) {
         text
     };
     let _ = std::io::stderr().lock().write_all(text.as_bytes());
+}
+
+/// The error as a terminal shows it. A missing cell or operation gets the
+/// command that lists them; shared messages stay free of CLI advice.
+pub(super) fn for_terminal(error: &anyhow::Error) -> Message {
+    let mut message = Message::from_chain(error.chain().map(ToString::to_string));
+    if message.advice.is_none() {
+        let bin = proofstorm_app::command_name();
+        message.advice = match missing(error) {
+            Some("cell" | "instance") => Some(format!("Run {bin} ls to see your cells.")),
+            Some("operation") => Some(format!("Run {bin} ops ls CELL to see a cell's operations.")),
+            _ => None,
+        };
+    }
+    message
+}
+
+/// What kind of record wasn't found, such as "cell".
+fn missing(error: &anyhow::Error) -> Option<&str> {
+    error.chain().find_map(|cause| {
+        if let Some(proofstorm_store::StoreError::NotFound { resource, .. }) = cause.downcast_ref()
+        {
+            return Some(*resource);
+        }
+        // The app error keeps the store's message: `cell "demo" was not found`.
+        let app = cause.downcast_ref::<proofstorm_app::Error>()?;
+        (app.kind == proofstorm_app::ErrorKind::Missing)
+            .then(|| app.message.split_once(" \"").map(|(resource, _)| resource))
+            .flatten()
+    })
 }
 
 /// Prints an argument error in the same shape as other errors, then exits.
@@ -316,7 +362,7 @@ fn sentence(text: &str) -> String {
 
 /// Marks each "storm COMMAND [--flag] [PLACEHOLDER]" so wrapping keeps it on one
 /// line and painting can color it. Words must name real commands.
-fn mark_commands(text: &str) -> String {
+pub(super) fn mark_commands(text: &str) -> String {
     let tree = crate::cli::command_tree();
     let names = [proofstorm_app::command_name(), "storm", "proofstorm"];
     let words: Vec<&str> = text.split(' ').collect();
@@ -378,7 +424,7 @@ fn mark_commands(text: &str) -> String {
 }
 
 /// Paints marked commands cyan and restores their spaces.
-fn show_commands(line: &str, paint: Paint) -> String {
+pub(super) fn show_commands(line: &str, paint: Paint) -> String {
     let mut text = String::new();
     let mut rest = line;
     while let Some(start) = rest.find(START) {
@@ -499,6 +545,37 @@ mod tests {
             "--home must be absolute"
         );
         assert_eq!(capitalize("storm setup refused"), "storm setup refused");
+    }
+
+    #[test]
+    fn a_missing_cell_or_operation_says_how_to_list_them() {
+        let bin = proofstorm_app::command_name();
+        let cell = anyhow::Error::from(proofstorm_app::Error::missing(
+            "cell \"demo\" was not found",
+            None,
+        ));
+        let message = for_terminal(&cell);
+        assert_eq!(message.headline, "Cell \"demo\" was not found");
+        assert_eq!(
+            message.advice,
+            Some(format!("Run {bin} ls to see your cells."))
+        );
+        let operation = anyhow::Error::from(proofstorm_store::StoreError::NotFound {
+            resource: "operation",
+            id: "exec-1".into(),
+        });
+        assert!(
+            for_terminal(&operation)
+                .advice
+                .unwrap()
+                .contains("ops ls CELL")
+        );
+        // Advice in the message itself wins.
+        let advised = anyhow::anyhow!("cell \"demo\" was not found; check the name");
+        assert_eq!(
+            for_terminal(&advised).advice.as_deref(),
+            Some("Check the name.")
+        );
     }
 
     #[test]

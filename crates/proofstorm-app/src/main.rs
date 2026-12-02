@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use proofstorm_app::{
     cell::Cells,
     config::{DEFAULT_NAMESPACE, DEFAULT_WORKSPACE},
@@ -31,6 +31,11 @@ async fn main() -> std::process::ExitCode {
 )]
 async fn run() -> Result<()> {
     let (args, command) = cli::parse();
+    // A bad cell spec fails at once, before any spinner or runtime check.
+    let spec = match &command {
+        Command::Up { file, .. } => Some(read_spec(file)?),
+        _ => None,
+    };
     let (output_kind, label) = match &command {
         Command::Update { .. } => ("update", Some("Checking official release")),
         Command::Setup { .. } => ("setup", Some("Checking installation")),
@@ -89,10 +94,12 @@ async fn run() -> Result<()> {
         .await?;
         output.end(!matches!(command, Command::RuntimeStart { .. }) || result["ready"] == true);
         output.show(&result)?;
-        anyhow::ensure!(
-            !matches!(command, Command::RuntimeStart { .. }) || result["ready"] == true,
-            "runtime started, but some services are not ready; inspect the reported workloads or retry start"
-        );
+        if matches!(command, Command::RuntimeStart { .. }) && result["ready"] != true {
+            return Err(cli_output::Shown(
+                "runtime started, but some services are not ready; inspect the reported workloads or retry start".into(),
+            )
+            .into());
+        }
         return Ok(());
     }
     if let Command::Update { check } = command {
@@ -102,10 +109,12 @@ async fn run() -> Result<()> {
         .await;
         output.end(result.success());
         output.show(&result)?;
-        anyhow::ensure!(
-            result.success(),
-            "Proofstorm update did not complete; see the update result above"
-        );
+        if !result.success() {
+            return Err(cli_output::Shown(
+                "Proofstorm update did not complete; see the update result above".into(),
+            )
+            .into());
+        }
         return Ok(());
     }
     if let Command::DevReset { yes } = command {
@@ -390,33 +399,13 @@ async fn run() -> Result<()> {
         );
         if let Command::Doctor {} = command {
             let report = proofstorm_app::bootstrap::doctor(home);
-            output.stop();
-            if args.json {
-                print(&report)?;
-            } else {
-                for check in report["checks"]
-                    .as_array()
-                    .context("doctor checks missing")?
-                {
-                    println!(
-                        "{}: {}{}",
-                        check["name"].as_str().unwrap_or("check"),
-                        if check["ok"] == true {
-                            "OK"
-                        } else {
-                            "NOT READY"
-                        },
-                        check["message"]
-                            .as_str()
-                            .map_or_else(String::new, |message| format!(" — {message}"))
-                    );
-                }
-                println!("Agent connections: not checked.");
+            output.show(&report)?;
+            if report["ok"] != true {
+                return Err(cli_output::Shown(
+                    "installation is not ready; see doctor checks".into(),
+                )
+                .into());
             }
-            anyhow::ensure!(
-                report["ok"] == true,
-                "installation is not ready; see doctor checks"
-            );
             return Ok(());
         }
         if let Command::Setup {
@@ -597,22 +586,14 @@ async fn run() -> Result<()> {
             unreachable!("release metadata is handled before environment resolution")
         }
         Command::Up {
-            file,
             name,
             wait,
             preview,
             delete_data,
             delete_retained,
+            ..
         } => {
-            let bytes =
-                std::fs::read(&file).with_context(|| format!("can't read {}", file.display()))?;
-            let spec: CellSpec = serde_json::from_slice(&bytes).with_context(|| {
-                format!(
-                    "{} isn't a valid cell spec; see {} help up for the format",
-                    file.display(),
-                    proofstorm_app::command_name()
-                )
-            })?;
+            let spec = spec.context("cell spec was read before startup")?;
             let name = name.as_deref().unwrap_or(&spec.name);
             if preview {
                 output.show(&cells.plan_edit(name, &spec, delete_data, &delete_retained)?)?;
@@ -659,9 +640,10 @@ async fn run() -> Result<()> {
                     .as_ref()
                     .is_some_and(|r| r.phase == InstancePhase::Ready)
             {
-                bail!(
-                    "cell has not reached Ready; inspect the reported phase and blockers before retrying"
-                );
+                return Err(cli_output::Shown(
+                    "cell has not reached Ready; inspect the reported phase and blockers before retrying".into(),
+                )
+                .into());
             }
         }
         Command::Environment {
@@ -750,7 +732,10 @@ async fn run() -> Result<()> {
                         && artifact.content["exit_signal"].is_null()
                 })
             {
-                bail!("operation did not report success; inspect its receipt before any retry");
+                return Err(cli_output::Shown(
+                    "operation did not report success; inspect its receipt before any retry".into(),
+                )
+                .into());
             }
         }
         Command::Down { name, wait } => output.show(
@@ -802,6 +787,13 @@ async fn shutdown_signal() -> Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+fn read_spec(file: &std::path::Path) -> Result<CellSpec> {
+    let bytes = std::fs::read(file).with_context(|| format!("can't read {}", file.display()))?;
+    // The parse error names the field, line and column.
+    serde_json::from_slice(&bytes)
+        .with_context(|| format!("{} isn't a valid cell spec", file.display()))
 }
 
 fn new_request_id() -> Result<String> {

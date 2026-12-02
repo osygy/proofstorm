@@ -1,10 +1,13 @@
 //! Human-first CLI output. Machine output never contains progress or terminal escapes.
 mod brand;
 mod cells;
+mod doctor;
 mod errors;
+mod operations;
 mod screen;
+mod update;
 
-pub use errors::{exit_usage_error, print_error};
+pub use errors::{Shown, exit_usage_error, print_error};
 
 use anyhow::Result;
 use proofstorm_app::report::Report;
@@ -319,7 +322,7 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
     let bin = proofstorm_app::command_name();
     match command {
         "runtime-stop" | "runtime-start" => runtime_summary(command, value, bin, finish),
-        "update" => update_summary(value),
+        "update" => update::summary(value, finish),
         "config" => config_summary(value, bin),
         "setup" if value["ready"] == true || value["prepared"] == true => {
             setup_summary(value, bin, finish)
@@ -378,31 +381,9 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
         "up" | "down" | "status" | "sync" if value.get("cell").is_some() => {
             cells::status(value, finish)
         }
-        "ops-list" => {
-            let mut text = String::new();
-            if let Some(items) = value["items"].as_array() {
-                if items.is_empty() {
-                    text.push_str("No recorded operations.\n");
-                }
-                for item in items {
-                    let _ = writeln!(text, "{}  {}", field(item, "id"), operation_summary(item));
-                }
-            }
-            describe(&mut text, "next cursor", &value["next_cursor"], 0);
-            text
-        }
-        "exec" | "result" => {
-            let mut text = format!(
-                "Operation {}: {}\n",
-                field(value, "id"),
-                operation_summary(value)
-            );
-            describe(&mut text, "result", &value["artifact"]["content"], 0);
-            if value["artifact"]["content"].get("private_output").is_some() {
-                text.push_str("Command output kept private.\n");
-            }
-            text
-        }
+        "doctor" => doctor::summary(value, finish),
+        "ops-list" => operations::list(value, finish),
+        "exec" | "result" => operations::result(value, finish),
         _ => {
             // Inspection and dry-run details use labeled fields rather than JSON punctuation.
             let mut text = String::new();
@@ -461,61 +442,6 @@ fn runtime_summary(command: &str, value: &Value, bin: &str, finish: &Finish) -> 
             (format!("{bin} start"), "retry"),
         ])
     }
-}
-
-// Only human output interprets the native receipt. The operation phase and
-// machine-readable receipt retain their existing, independent meanings.
-fn operation_summary(value: &Value) -> String {
-    let phase = field(value, "phase");
-    if value["kind"] != "component_exec_live" {
-        return phase.into();
-    }
-    if matches!(phase, "pending" | "running") {
-        return format!("execution {phase}");
-    }
-    let receipt = &value["artifact"]["content"];
-    // ops ls receives the compact Activity projection instead of the artifact.
-    let exit = receipt["exit_code"]
-        .as_i64()
-        .or_else(|| value["native_exit_code"].as_i64());
-    let signal = receipt["exit_signal"].as_i64();
-    let timed_out = receipt["timed_out"]
-        .as_bool()
-        .or_else(|| value["native_timed_out"].as_bool());
-    let cleanup = receipt["cleanup_verified"]
-        .as_bool()
-        .or_else(|| value["cleanup_verified"].as_bool());
-    let command = if receipt["cancelled"] == true {
-        "command cancelled".into()
-    } else if timed_out == Some(true) {
-        "command timed out".into()
-    } else if let Some(signal) = signal {
-        format!("command terminated (signal {signal})")
-    } else if let Some(exit) = exit {
-        if exit != 0 {
-            format!("command failed (exit {exit})")
-        } else if cleanup == Some(true) && phase != "cancelled" {
-            "command succeeded (exit 0)".into()
-        } else {
-            "command exited 0".into()
-        }
-    } else {
-        "command outcome unknown".into()
-    };
-    let mut summary = format!(
-        "execution {}; {command}",
-        if phase == "succeeded" {
-            "completed"
-        } else {
-            phase
-        }
-    );
-    if cleanup != Some(true)
-        && (exit.is_some() || signal.is_some() || timed_out == Some(true) || cleanup == Some(false))
-    {
-        summary.push_str("; cleanup unverified");
-    }
-    summary
 }
 
 fn connect_summary(value: &Value) -> String {
@@ -594,43 +520,6 @@ fn describe(text: &mut String, label: &str, value: &Value, indent: usize) {
     }
 }
 
-fn update_summary(value: &Value) -> String {
-    use std::fmt::Write;
-    let mut text = format!(
-        "Proofstorm update: {}.\nInstalled: {} | Available: {}\n",
-        field(value, "status").replace('_', " "),
-        field(value, "installed_version"),
-        field(value, "available_version")
-    );
-    if let Some(message) = value["error"]["message"].as_str() {
-        let _ = writeln!(text, "{message}");
-    }
-    if value["activation_changed"] == true {
-        text.push_str("Active files changed. Runtime refresh is separate.\n");
-    }
-    if value["status"] == "update_available" {
-        let _ = writeln!(
-            text,
-            "Run {} update to install it.",
-            proofstorm_app::command_name()
-        );
-    }
-    if let Some(actions) = value["required_actions"].as_array() {
-        for action in actions {
-            let _ = writeln!(text, "{}", field(action, "message"));
-            if let Some(command) = action["command"].as_array() {
-                let quoted: Vec<_> = command
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| format!("'{}'", s.replace('\'', "'\"'\"'")))
-                    .collect();
-                let _ = writeln!(text, "  {}", quoted.join(" "));
-            }
-        }
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,83 +531,121 @@ mod tests {
     }
 
     #[test]
-    fn native_operation_headlines_use_receipts_without_interpreting_output() {
-        for (receipt, expected) in [
+    fn operation_outcomes_come_from_receipts_not_command_output() {
+        use operations::{Mark, outcome};
+        for (receipt, mark, phrase) in [
             (
                 json!({"exit_code":1,"cleanup_verified":true,"stderr":"[lncli] FAILED"}),
-                "execution completed; command failed (exit 1)",
+                Mark::Failed,
+                "failed (exit 1)",
             ),
             (
                 json!({"exit_code":0,"cleanup_verified":true,"stdout":"{\"status\":\"FAILED\"}"}),
-                "execution completed; command succeeded (exit 0)",
+                Mark::Ok,
+                "succeeded",
             ),
-            (Value::Null, "execution completed; command outcome unknown"),
+            (Value::Null, Mark::Warning, "outcome unknown"),
             (
                 json!({"exit_code":null,"cleanup_verified":true}),
-                "execution completed; command outcome unknown",
+                Mark::Warning,
+                "outcome unknown",
             ),
             (
                 json!({"exit_code":0,"cleanup_verified":false}),
-                "execution completed; command exited 0; cleanup unverified",
+                Mark::Warning,
+                "exited 0; cleanup unverified",
             ),
             (
                 json!({"exit_code":0}),
-                "execution completed; command exited 0; cleanup unverified",
+                Mark::Warning,
+                "exited 0; cleanup unverified",
             ),
             (
                 json!({"exit_code":0,"timed_out":true,"cleanup_verified":true}),
-                "execution completed; command timed out",
+                Mark::Failed,
+                "timed out",
             ),
             (
                 json!({"exit_code":null,"exit_signal":15,"cleanup_verified":true}),
-                "execution completed; command terminated (signal 15)",
+                Mark::Failed,
+                "terminated (signal 15)",
             ),
             (
                 json!({"exit_code":0,"cancelled":true,"cleanup_verified":true}),
-                "execution completed; command cancelled",
+                Mark::Warning,
+                "cancelled",
             ),
         ] {
-            // Raw output mode does not produce projection_succeeded.
-            assert!(receipt.get("projection_succeeded").is_none());
             let operation = json!({"id":"native-test","kind":"component_exec_live",
                 "phase":"succeeded","artifact":{"content":receipt}});
+            assert_eq!(outcome(&operation), (mark, phrase.to_owned()), "{receipt}");
             for command in ["exec", "result"] {
                 let text = human(command, &operation);
-                assert_eq!(
-                    text.lines().next().unwrap(),
-                    format!("Operation native-test: {expected}"),
-                    "{command}: {receipt}"
+                let first = text.lines().next().unwrap();
+                assert!(
+                    first.ends_with(&format!("  {phrase}")),
+                    "{command}: {first}"
                 );
             }
         }
-        for phase in ["pending", "running", "failed", "cancelled"] {
+        for (phase, mark, phrase) in [
+            ("pending", Mark::Waiting, "pending"),
+            ("running", Mark::Waiting, "running"),
+            ("failed", Mark::Failed, "execution failed"),
+            ("cancelled", Mark::Warning, "cancelled"),
+        ] {
             let operation = json!({"id":"native-test","kind":"component_exec_live","phase":phase});
-            let suffix = if matches!(phase, "pending" | "running") {
-                ""
-            } else {
-                "; command outcome unknown"
-            };
-            assert_eq!(
-                human("result", &operation),
-                format!("Operation native-test: execution {phase}{suffix}\n")
-            );
+            assert_eq!(outcome(&operation), (mark, phrase.to_owned()));
         }
         assert_eq!(
-            human(
-                "result",
-                &json!({"id":"restart","kind":"component_restart","phase":"succeeded"})
-            ),
-            "Operation restart: succeeded\n"
+            outcome(&json!({"id":"restart","kind":"component_restart","phase":"succeeded"})),
+            (Mark::Ok, "succeeded".to_owned())
         );
         // Activity omits the receipt's cancellation flag. A cancelled operation
         // must not become a successful command just because an exit is recorded.
+        let listed = human(
+            "ops-list",
+            &json!({"items":[{"id":"exec-cancelled","kind":"component_exec_live",
+            "phase":"cancelled","native_exit_code":0,"cleanup_verified":true}]}),
+        );
+        assert!(
+            listed.contains("! cancelled") && !listed.contains('✓'),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn public_output_is_shown_and_private_output_is_only_counted() {
+        // Every exec receipt carries private_output byte counts; only the mode
+        // says whether the output itself was kept back.
+        let operation = |mode: &str| {
+            json!({"id":"exec-1","kind":"component_exec_live","phase":"succeeded","completed_at_unix":0,
+                "request":{"argv":["cdk-cli","mint","http://mint:3338","100"],"component":"wallet"},
+                "artifact":{"content":{"component":"wallet","exit_code":0,"cleanup_verified":true,
+                "output_mode":mode,"stdout":"Minted 100 sat\n","stderr":"",
+                "private_output":{"stdout":{"bytes_observed":15},"stderr":{"bytes_observed":0}}}}})
+        };
         assert_eq!(
-            human(
-                "ops-list",
-                &json!({"items":[{"id":"cancelled","kind":"component_exec_live",
-                "phase":"cancelled","native_exit_code":0,"cleanup_verified":true}]})
-            ),
-            "cancelled  execution cancelled; command exited 0\n"
+            human("result", &operation("public")),
+            "  ✓ wallet  succeeded\n    cdk-cli mint http://mint:3338 100\n\n    Minted 100 sat\n\n  exec-1 · just now\n"
+        );
+        let private = human("result", &operation("private"));
+        assert!(private.contains("Output kept private: 15 bytes of stdout, 0 of stderr"));
+        assert!(!private.contains("Minted"));
+        let failed = human(
+            "exec",
+            &json!({"id":"exec-2","kind":"component_exec_live","phase":"succeeded",
+                "request":{"argv":["sh","-c","echo hi; exit 3"]},
+                "artifact":{"content":{"component":"node","exit_code":3,"cleanup_verified":true,
+                "output_mode":"public","stdout":"hi\n","stderr":"boom\u{1b}[31m\n"}}}),
+        );
+        assert!(
+            failed.starts_with("  ✗ node  failed (exit 3)\n    sh -c 'echo hi; exit 3'\n"),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("    stderr\n    boom[31m\n") && !failed.contains('\u{1b}'),
+            "{failed}"
         );
     }
 

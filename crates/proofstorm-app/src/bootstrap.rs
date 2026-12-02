@@ -305,7 +305,11 @@ pub fn doctor(home: &Path) -> Value {
     let mut checks = Vec::new();
     let mut check = |name: &str, result: Result<Value>| match result {
         Ok(details) => checks.push(json!({"name":name,"ok":true,"details":details})),
-        Err(error) => checks.push(json!({"name":name,"ok":false,"message":format!("{error:#}")})),
+        // The chain keeps what happened apart from why, for people.
+        Err(error) => checks.push(
+            json!({"name":name,"ok":false,"message":format!("{error:#}"),
+            "chain":error.chain().map(ToString::to_string).collect::<Vec<_>>()}),
+        ),
     };
     check("docker", preflight(home));
     check("controller_compatibility", selected_controller(home));
@@ -313,7 +317,13 @@ pub fn doctor(home: &Path) -> Value {
         "tools",
         (|| {
             for pin in tools::pins()? {
-                tools::verified(home, &pin)?;
+                tools::verified(home, &pin).with_context(|| {
+                    format!(
+                        "{} is missing or changed; run {} setup",
+                        pin.name,
+                        crate::command_name()
+                    )
+                })?;
             }
             Ok(json!({"checksums_verified":true}))
         })(),

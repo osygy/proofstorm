@@ -221,20 +221,20 @@ fn recorded_native_operations(
             OperationPhase::Succeeded,
             json!({"exit_code":1,"exit_signal":null,"timed_out":false,
                 "cancelled":false,"cleanup_verified":true,"stderr":"[lncli] FAILED"}),
-            "execution completed; command failed (exit 1)",
+            "✗ failed (exit 1)",
         ),
         (
             "history-query",
             OperationPhase::Succeeded,
             json!({"exit_code":0,"exit_signal":null,"timed_out":false,
                 "cancelled":false,"cleanup_verified":true,"stdout":"{\"status\":\"FAILED\"}"}),
-            "execution completed; command succeeded (exit 0)",
+            "✓ succeeded",
         ),
         (
             "lost-receipt",
             OperationPhase::Failed,
             json!({"code":"native_receipt_unavailable"}),
-            "execution failed; command outcome unknown",
+            "✗ execution failed",
         ),
     ]
     .into_iter()
@@ -286,10 +286,11 @@ fn native_result_headlines_preserve_inspection_exit_status_and_json_receipts() {
     );
     let listed = String::from_utf8(listed.stdout).unwrap();
     for (operation, summary) in operations {
+        // The result comes from the receipt, never from what the command printed.
         assert!(
             listed
                 .lines()
-                .any(|line| line == format!("{}  {summary}", operation.id)),
+                .any(|line| line.trim_start().starts_with(&operation.id) && line.contains(summary)),
             "{listed}"
         );
         let output = read(&["ops", "show", &operation.id]);
@@ -300,9 +301,14 @@ fn native_result_headlines_preserve_inspection_exit_status_and_json_receipts() {
             String::from_utf8_lossy(&output.stderr)
         );
         let text = String::from_utf8(output.stdout).unwrap();
+        let (icon, phrase) = summary.split_once(' ').unwrap();
         assert_eq!(
             text.lines().next().unwrap(),
-            format!("Operation {}: {summary}", operation.id)
+            format!("  {icon} chain  {phrase}")
+        );
+        assert!(
+            text.contains("fixture-command") && text.contains(&operation.id),
+            "{text}"
         );
         let machine = read(&["--json", "ops", "show", &operation.id]);
         assert!(machine.status.success());

@@ -1,6 +1,7 @@
 //! Whispers: named private values in a cell's private database. An agent sees
-//! its own whispers and every shared one. Only the controller reads a value, to
-//! put it into a command; nothing here infers what a value means.
+//! its own whispers, those shared with the whole cell, and those shared with it
+//! by name. Only the controller reads a value, to put it into a command; nothing
+//! here infers what a value means.
 use crate::{ident, now, open_db};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
@@ -47,12 +48,30 @@ impl Default for WhisperLimits {
     }
 }
 
+/// Who besides its owner can use a whisper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Audience {
+    /// Only the agent that saved it.
+    Owner,
+    /// Every agent on the cell.
+    Cell,
+    /// These agents. The owner is always included and need not be named.
+    Agents(BTreeSet<String>),
+}
+
+/// Most agents one whisper can be shared with by name.
+pub const MAX_AUDIENCE: usize = 64;
+
 /// A whisper as agents see it: never its content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WhisperRecord {
     pub name: String,
     pub mine: bool,
     pub shared: bool,
+    /// The agents it is shared with by name; empty when it is the whole cell's
+    /// or only its owner's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_with: Vec<String>,
     pub kind: String,
     pub bytes: u64,
     pub sha256: String,
@@ -68,7 +87,17 @@ pub struct Whispers {
 }
 
 const COLUMNS: &str =
-    "name, owner, shared, kind, bytes, sha256, saved_at, operation, uses, revealed";
+    "name, owner, shared, kind, bytes, sha256, saved_at, operation, uses, revealed,
+    (SELECT group_concat(principal) FROM whisper_audience a
+     WHERE a.owner=whispers.owner AND a.name=whispers.name)";
+
+/// Whether agent `?1` can use a row of `whispers`: it owns it, or it is shared
+/// with the whole cell (shared, with no audience rows), or with `?1` by name.
+const VISIBLE: &str = "(owner=?1 OR (shared=1 AND (
+    NOT EXISTS (SELECT 1 FROM whisper_audience a
+                WHERE a.owner=whispers.owner AND a.name=whispers.name)
+    OR EXISTS (SELECT 1 FROM whisper_audience a
+               WHERE a.owner=whispers.owner AND a.name=whispers.name AND a.principal=?1))))";
 
 /// SQLite stores integers as i64; every count and size here is non-negative.
 fn unsigned(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
@@ -85,11 +114,50 @@ fn signed(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| WhisperError::Invalid)
 }
 
+/// The agents a whisper is shared with by name, without its owner.
+fn named_agents<'a>(owner: &str, audience: &'a Audience) -> Result<Vec<&'a str>> {
+    let Audience::Agents(agents) = audience else {
+        return Ok(Vec::new());
+    };
+    let agents: Vec<&str> = agents
+        .iter()
+        .map(String::as_str)
+        .filter(|agent| *agent != owner)
+        .collect();
+    if agents.len() > MAX_AUDIENCE || !agents.iter().all(|agent| ident(agent)) {
+        return Err(WhisperError::Invalid);
+    }
+    Ok(agents)
+}
+
+/// Replace who a whisper is shared with by name.
+fn set_audience(db: &Connection, owner: &str, name: &str, agents: &[&str]) -> Result<()> {
+    db.execute(
+        "DELETE FROM whisper_audience WHERE owner=?1 AND name=?2",
+        params![owner, name],
+    )
+    .map_err(storage)?;
+    for agent in agents {
+        db.execute(
+            "INSERT OR IGNORE INTO whisper_audience(owner,name,principal) VALUES(?1,?2,?3)",
+            params![owner, name, agent],
+        )
+        .map_err(storage)?;
+    }
+    Ok(())
+}
+
 fn record(principal: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<WhisperRecord> {
+    let mut shared_with: Vec<String> = row
+        .get::<_, Option<String>>(10)?
+        .map(|names| names.split(',').map(str::to_owned).collect())
+        .unwrap_or_default();
+    shared_with.sort();
     Ok(WhisperRecord {
         name: row.get(0)?,
         mine: row.get::<_, String>(1)? == principal,
         shared: row.get(2)?,
+        shared_with,
         kind: row.get(3)?,
         bytes: unsigned(row, 4)?,
         sha256: row.get(5)?,
@@ -110,6 +178,9 @@ impl Whispers {
                 uses INTEGER NOT NULL DEFAULT 0, revealed INTEGER NOT NULL DEFAULT 0,
                 body BLOB NOT NULL, PRIMARY KEY (owner, name));
             CREATE UNIQUE INDEX IF NOT EXISTS whispers_shared ON whispers(name) WHERE shared=1;
+            CREATE TABLE IF NOT EXISTS whisper_audience (owner TEXT NOT NULL,
+                name TEXT NOT NULL, principal TEXT NOT NULL,
+                PRIMARY KEY (owner, name, principal));
             CREATE TABLE IF NOT EXISTS whisper_usage (singleton INTEGER PRIMARY KEY
                 CHECK(singleton=1), count INTEGER NOT NULL, bytes INTEGER NOT NULL);
             INSERT OR IGNORE INTO whisper_usage VALUES (1, 0, 0);",
@@ -155,17 +226,19 @@ impl Whispers {
             .map_err(storage)
     }
 
-    /// Save or replace `owner`'s whisper. Replacing keeps the name's owner; a shared
-    /// name stays unique in the cell.
+    /// Save or replace `owner`'s whisper, with who else can use it. Replacing
+    /// keeps the name's owner and replaces its audience; a name shared beyond its
+    /// owner stays unique in the cell.
     pub fn save(
         &mut self,
         owner: &str,
         name: &str,
-        shared: bool,
+        audience: &Audience,
         kind: &str,
         operation: &str,
         value: &[u8],
     ) -> Result<WhisperRecord> {
+        let agents = named_agents(owner, audience)?;
         if !ident(owner)
             || !ident(name)
             || operation.is_empty()
@@ -175,6 +248,8 @@ impl Whispers {
         {
             return Err(WhisperError::Invalid);
         }
+        // Naming only yourself shares with no one.
+        let shared = matches!(audience, Audience::Cell) || !agents.is_empty();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -245,6 +320,7 @@ impl Whispers {
             params![signed(count)?, signed(bytes)?],
         )
         .map_err(storage)?;
+        set_audience(&tx, owner, name, &agents)?;
         let saved = tx
             .query_row(
                 &format!("SELECT {COLUMNS} FROM whispers WHERE owner=?1 AND name=?2"),
@@ -256,7 +332,7 @@ impl Whispers {
         Ok(saved)
     }
 
-    /// Values for each name: the caller's own whisper first, else a shared one.
+    /// Values for each name: the caller's own whisper first, else one shared with it.
     /// Every missing name is reported together. Reading changes nothing.
     pub fn resolve(
         &self,
@@ -287,8 +363,10 @@ impl Whispers {
             .map_err(storage)?;
         for name in names {
             tx.execute(
-                "UPDATE whispers SET uses=uses+1 WHERE rowid=(SELECT rowid FROM whispers
-                 WHERE name=?2 AND (owner=?1 OR shared=1) ORDER BY owner=?1 DESC LIMIT 1)",
+                &format!(
+                    "UPDATE whispers SET uses=uses+1 WHERE rowid=(SELECT rowid FROM whispers
+                     WHERE name=?2 AND {VISIBLE} ORDER BY owner=?1 DESC LIMIT 1)"
+                ),
                 params![principal, name],
             )
             .map_err(storage)?;
@@ -296,7 +374,7 @@ impl Whispers {
         tx.commit().map_err(storage)
     }
 
-    /// Whether `name` is shared by an agent other than `owner`.
+    /// Whether `name` is shared, with anyone, by an agent other than `owner`.
     pub fn taken(&self, owner: &str, name: &str) -> Result<bool> {
         self.db
             .query_row(
@@ -310,8 +388,10 @@ impl Whispers {
     fn lookup(&self, principal: &str, name: &str) -> Result<Option<(String, Vec<u8>)>> {
         self.db
             .query_row(
-                "SELECT owner, body FROM whispers WHERE name=?2 AND (owner=?1 OR shared=1)
-                 ORDER BY owner=?1 DESC LIMIT 1",
+                &format!(
+                    "SELECT owner, body FROM whispers WHERE name=?2 AND {VISIBLE}
+                     ORDER BY owner=?1 DESC LIMIT 1"
+                ),
                 params![principal, name],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -324,7 +404,7 @@ impl Whispers {
         let mut statement = self
             .db
             .prepare(&format!(
-                "SELECT {COLUMNS} FROM whispers WHERE (owner=?1 OR shared=1) AND name>?2
+                "SELECT {COLUMNS} FROM whispers WHERE {VISIBLE} AND name>?2
                  ORDER BY name, owner=?1 DESC LIMIT ?3"
             ))
             .map_err(storage)?;
@@ -350,8 +430,10 @@ impl Whispers {
             .map_err(storage)?;
         let found: Option<(String, Vec<u8>)> = tx
             .query_row(
-                "SELECT owner, body FROM whispers WHERE name=?2 AND (owner=?1 OR shared=1)
-                 ORDER BY owner=?1 DESC LIMIT 1",
+                &format!(
+                    "SELECT owner, body FROM whispers WHERE name=?2 AND {VISIBLE}
+                     ORDER BY owner=?1 DESC LIMIT 1"
+                ),
                 params![principal, name],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -391,14 +473,15 @@ impl Whispers {
             .optional()
             .map_err(storage)?;
         let Some(bytes) = bytes else {
-            let shared: bool = tx
+            // Only say someone else owns it when the caller can see it at all.
+            let visible: bool = tx
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM whispers WHERE name=?1 AND shared=1)",
-                    [name],
+                    &format!("SELECT EXISTS(SELECT 1 FROM whispers WHERE name=?2 AND {VISIBLE})"),
+                    params![principal, name],
                     |r| r.get(0),
                 )
                 .map_err(storage)?;
-            return Err(if shared {
+            return Err(if visible {
                 WhisperError::NotOwner(name.into())
             } else {
                 WhisperError::NotFound(vec![name.into()])
@@ -406,6 +489,11 @@ impl Whispers {
         };
         tx.execute(
             "DELETE FROM whispers WHERE owner=?1 AND name=?2",
+            params![principal, name],
+        )
+        .map_err(storage)?;
+        tx.execute(
+            "DELETE FROM whisper_audience WHERE owner=?1 AND name=?2",
             params![principal, name],
         )
         .map_err(storage)?;
@@ -421,11 +509,11 @@ impl Whispers {
     pub fn closest(&self, principal: &str, name: &str) -> Result<Vec<String>> {
         let mut statement = self
             .db
-            .prepare(
-                "SELECT DISTINCT name FROM whispers WHERE (owner=?1 OR shared=1)
+            .prepare(&format!(
+                "SELECT DISTINCT name FROM whispers WHERE {VISIBLE}
                  ORDER BY (substr(name,1,3)=substr(?2,1,3)) DESC, abs(length(name)-length(?2)), name
-                 LIMIT 5",
-            )
+                 LIMIT 5"
+            ))
             .map_err(storage)?;
         statement
             .query_map(params![principal, name], |r| r.get(0))
@@ -449,12 +537,33 @@ mod tests {
     #[test]
     fn agents_see_their_own_and_shared_whispers_only() {
         let (_root, mut w) = store(WhisperLimits::default());
-        w.save("alice", "tok", false, "cashu_token", "op-1", b"alice-token")
-            .unwrap();
-        w.save("alice", "inv", true, "bolt11", "op-2", b"alice-invoice")
-            .unwrap();
-        w.save("bob", "tok", false, "cashu_token", "op-3", b"bob-token")
-            .unwrap();
+        w.save(
+            "alice",
+            "tok",
+            &Audience::Owner,
+            "cashu_token",
+            "op-1",
+            b"alice-token",
+        )
+        .unwrap();
+        w.save(
+            "alice",
+            "inv",
+            &Audience::Cell,
+            "bolt11",
+            "op-2",
+            b"alice-invoice",
+        )
+        .unwrap();
+        w.save(
+            "bob",
+            "tok",
+            &Audience::Owner,
+            "cashu_token",
+            "op-3",
+            b"bob-token",
+        )
+        .unwrap();
         let names = |list: Vec<WhisperRecord>| {
             list.into_iter()
                 .map(|r| (r.name, r.mine))
@@ -493,13 +602,13 @@ mod tests {
     #[test]
     fn shared_names_are_unique_and_only_owners_delete() {
         let (_root, mut w) = store(WhisperLimits::default());
-        w.save("alice", "inv", true, "bolt11", "op-1", b"one")
+        w.save("alice", "inv", &Audience::Cell, "bolt11", "op-1", b"one")
             .unwrap();
         assert_eq!(
-            w.save("bob", "inv", true, "bolt11", "op-2", b"two"),
+            w.save("bob", "inv", &Audience::Cell, "bolt11", "op-2", b"two"),
             Err(WhisperError::Taken("inv".into()))
         );
-        w.save("bob", "inv", false, "bolt11", "op-2", b"two")
+        w.save("bob", "inv", &Audience::Owner, "bolt11", "op-2", b"two")
             .unwrap();
         assert_eq!(
             w.delete("carol", "inv"),
@@ -518,17 +627,124 @@ mod tests {
     }
 
     #[test]
+    fn whispers_shared_by_name_reach_only_those_agents() {
+        let (_root, mut w) = store(WhisperLimits::default());
+        let bob = Audience::Agents(BTreeSet::from(["bob".into(), "alice".into()]));
+        let saved = w
+            .save("alice", "tok", &bob, "cashu_token", "op-1", b"alice-token")
+            .unwrap();
+        assert!(saved.shared, "shared beyond its owner");
+        assert_eq!(saved.shared_with, ["bob"], "the owner is implied");
+        let one = |name: &str| BTreeSet::from([name.to_owned()]);
+        assert_eq!(
+            w.resolve("bob", &one("tok")).unwrap()["tok"],
+            b"alice-token"
+        );
+        assert_eq!(
+            w.resolve("alice", &one("tok")).unwrap()["tok"],
+            b"alice-token"
+        );
+        assert_eq!(
+            w.resolve("carol", &one("tok")),
+            Err(WhisperError::NotFound(vec!["tok".into()]))
+        );
+        assert!(w.list("carol", "", 10).unwrap().is_empty());
+        assert!(w.closest("carol", "tok").unwrap().is_empty());
+        assert_eq!(
+            w.read("carol", "tok", true),
+            Err(WhisperError::NotFound(vec!["tok".into()]))
+        );
+        assert_eq!(
+            w.delete("carol", "tok"),
+            Err(WhisperError::NotFound(vec!["tok".into()])),
+            "an agent left out is not told the whisper exists"
+        );
+        assert_eq!(
+            w.delete("bob", "tok"),
+            Err(WhisperError::NotOwner("tok".into()))
+        );
+        let listed = w.list("bob", "", 10).unwrap();
+        assert_eq!(
+            (listed.len(), listed[0].mine, listed[0].shared_with.clone()),
+            (1, false, vec!["bob".to_owned()])
+        );
+        w.used("carol", &one("tok")).unwrap();
+        assert_eq!(
+            w.list("alice", "", 10).unwrap()[0].uses,
+            0,
+            "carol used nothing"
+        );
+        w.used("bob", &one("tok")).unwrap();
+        assert_eq!(w.list("alice", "", 10).unwrap()[0].uses, 1);
+
+        // A name shared with some agents is still unique in the cell.
+        assert_eq!(
+            w.save("carol", "tok", &Audience::Cell, "text", "op-2", b"carol"),
+            Err(WhisperError::Taken("tok".into()))
+        );
+        w.save("carol", "tok", &Audience::Owner, "text", "op-2", b"carol")
+            .unwrap();
+        assert_eq!(w.resolve("carol", &one("tok")).unwrap()["tok"], b"carol");
+
+        // Re-saving replaces the audience; naming only yourself shares with no one.
+        let carol = Audience::Agents(BTreeSet::from(["carol".into()]));
+        w.save("alice", "tok", &carol, "text", "op-3", b"again")
+            .unwrap();
+        assert_eq!(
+            w.resolve("bob", &one("tok")),
+            Err(WhisperError::NotFound(vec!["tok".into()]))
+        );
+        assert_eq!(
+            w.resolve("carol", &one("tok")).unwrap()["tok"],
+            b"carol",
+            "own first"
+        );
+        let me = Audience::Agents(BTreeSet::from(["alice".into()]));
+        assert!(
+            !w.save("alice", "tok", &me, "text", "op-4", b"mine")
+                .unwrap()
+                .shared
+        );
+        w.delete("alice", "tok").unwrap();
+        let rows: i64 =
+            w.db.query_row("SELECT count(*) FROM whisper_audience", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(rows, 0, "deleting removes the audience too");
+
+        let crowd = (0..=MAX_AUDIENCE).map(|i| format!("agent-{i}")).collect();
+        assert_eq!(
+            w.save(
+                "alice",
+                "big",
+                &Audience::Agents(crowd),
+                "text",
+                "op-5",
+                b"x"
+            ),
+            Err(WhisperError::Invalid)
+        );
+        let odd = Audience::Agents(BTreeSet::from(["bob carol".into()]));
+        assert_eq!(
+            w.save("alice", "odd", &odd, "text", "op-6", b"x"),
+            Err(WhisperError::Invalid)
+        );
+    }
+
+    #[test]
     fn limits_count_replacements_once_and_reads_record_reveals() {
         let (_root, mut w) = store(WhisperLimits {
             count: 2,
             bytes: 10,
         });
         w.room("a", &["x"]).unwrap();
-        w.save("a", "x", false, "text", "op-1", b"12345").unwrap();
-        w.save("a", "x", false, "text", "op-2", b"1234567").unwrap();
+        w.save("a", "x", &Audience::Owner, "text", "op-1", b"12345")
+            .unwrap();
+        w.save("a", "x", &Audience::Owner, "text", "op-2", b"1234567")
+            .unwrap();
         w.room("a", &["x", "y"])
             .expect("one new name fits the count cap");
-        w.save("a", "y", false, "text", "op-3", b"123").unwrap();
+        w.save("a", "y", &Audience::Owner, "text", "op-3", b"123")
+            .unwrap();
         assert_eq!(
             w.room("a", &["z"]),
             Err(WhisperError::Capacity("whisper count"))
@@ -539,11 +755,13 @@ mod tests {
             "a full cell starts no saving command, even a replacement"
         );
         // A command that already ran still saves: a value is never lost to a cap.
-        w.save("a", "y", false, "text", "op-5", b"12345").unwrap();
+        w.save("a", "y", &Audience::Owner, "text", "op-5", b"12345")
+            .unwrap();
         assert_eq!(w.usage().unwrap().1, 12);
         w.delete("a", "y").unwrap();
         w.room("a", &["z"]).unwrap();
-        w.save("a", "z", false, "text", "op-6", b"123").unwrap();
+        w.save("a", "z", &Audience::Owner, "text", "op-6", b"123")
+            .unwrap();
         let (seen, value) = w.read("a", "x", true).unwrap();
         assert_eq!(value, b"1234567");
         assert!(seen.revealed && seen.mine);

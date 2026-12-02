@@ -299,7 +299,7 @@ fn save_whispers(
         };
         match value {
             Ok(value) => {
-                saved.insert(name.clone(), WhisperShape::of(&value, save.share));
+                saved.insert(name.clone(), WhisperShape::of(&value, save));
                 body.extend_from_slice(&value);
                 values.push((name.clone(), value));
             }

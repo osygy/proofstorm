@@ -134,7 +134,8 @@ pub struct CellExecRequest {
     /// (`cashu_token`, `bolt11`, `bolt12`, `bitcoin_address`, `pubkey`, `hex32`);
     /// `prefix` + `prefix`; `line` + `line`; `file` + `path`. Saved only on exit 0
     /// with exactly one match. Private to you unless `"share": true` (every agent
-    /// on the cell). The receipt shows each whisper's kind, size and hash under
+    /// on the cell) or `"share_with": ["bob", "carol"]` (only those agents, by
+    /// their agent names, and you). The receipt shows each whisper's kind, size and hash under
     /// `whispers`, or why it was missed, and public output shows `{{name}}` in
     /// place of the value.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1615,7 +1616,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "whisper_list",
-        description = "List the whispers you can use in a cell: your own and shared ones, with kind, size, hash, uses and whether a raw peek revealed them. Never their values. Pass next_after as after for the next page."
+        description = "List the whispers you can use in a cell: your own and those shared with you (with the whole cell, or with you by name), with kind, size, hash, who it is shared with, uses and whether a raw peek revealed them. Never their values. Pass next_after as after for the next page."
     )]
     async fn proofstorm_whisper_list(
         &self,

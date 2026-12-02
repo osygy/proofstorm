@@ -6,10 +6,10 @@ use super::{Api, Error, Pod, ProofstormCell};
 use proofstorm_core::{
     ControllerLimits,
     native::NativeCommand,
-    whisper::{self, MAX_ARGUMENT_BYTES, Placement, WhisperInput, WhisperShape},
+    whisper::{self, MAX_ARGUMENT_BYTES, Placement, WhisperInput, WhisperSave, WhisperShape},
 };
 use proofstorm_kube::{ComponentExecLiveAction, NativeExecutionRef};
-use proofstorm_transfer::{WhisperError, WhisperLimits, Whispers};
+use proofstorm_transfer::{Audience, WhisperError, WhisperLimits, Whispers};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +44,17 @@ pub(super) fn open(cell: &ProofstormCell, limits: &ControllerLimits) -> Result<W
     .map_err(|_| Error::LiveExec("whisper storage unavailable".into()))
 }
 
+/// Who besides its owner may use a whisper saved as `save` asks.
+fn audience(save: &WhisperSave) -> Audience {
+    if save.share {
+        Audience::Cell
+    } else if save.share_with.is_empty() {
+        Audience::Owner
+    } else {
+        Audience::Agents(save.share_with.iter().cloned().collect())
+    }
+}
+
 fn placeholders<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
     names
         .into_iter()
@@ -72,7 +83,7 @@ pub(super) fn prepare(
     let shared: Vec<_> = command
         .whisper
         .iter()
-        .filter(|(_, save)| save.share)
+        .filter(|(_, save)| save.shared())
         .map(|(name, _)| name)
         .collect();
     if names.is_empty() && command.whisper.is_empty() {
@@ -239,13 +250,13 @@ pub(super) async fn collect(
             match store.save(
                 &action.spec.principal_id,
                 &name,
-                save.share,
+                &audience(save),
                 whisper::kind(value),
                 &action.spec.operation_id,
                 value,
             ) {
                 Ok(_) => {
-                    kept.insert(name, WhisperShape::of(value, save.share));
+                    kept.insert(name, WhisperShape::of(value, save));
                 }
                 Err(WhisperError::Taken(_)) => {
                     // Another agent shared this name while the command ran. Keep the
@@ -254,13 +265,13 @@ pub(super) async fn collect(
                         .save(
                             &action.spec.principal_id,
                             &name,
-                            false,
+                            &Audience::Owner,
                             whisper::kind(value),
                             &action.spec.operation_id,
                             value,
                         )
                         .map_err(|_| Error::LiveExec("whisper storage unavailable".into()))?;
-                    kept.insert(name.clone(), WhisperShape::of(value, false));
+                    kept.insert(name.clone(), WhisperShape::private(value));
                     notes.insert(
                         name,
                         json!("another agent shared this name while the command ran; saved as your private whisper"),
@@ -573,6 +584,7 @@ mod tests {
             name: format!("page-whisper-{i:04}"),
             mine: true,
             shared: false,
+            shared_with: Vec::new(),
             kind: "cashu_token".into(),
             bytes: 1800,
             sha256: "a".repeat(64),

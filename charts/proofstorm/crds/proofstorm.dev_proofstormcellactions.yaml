@@ -173,6 +173,11 @@ spec:
                               type: string
                             share:
                               type: boolean
+                            share_with:
+                              items:
+                                type: string
+                              maxItems: 64
+                              type: array
                           required:
                           - from
                           type: object

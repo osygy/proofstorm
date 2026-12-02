@@ -7,7 +7,7 @@
 )]
 
 mod whispers;
-pub use whispers::{WhisperError, WhisperLimits, WhisperRecord, Whispers};
+pub use whispers::{Audience, MAX_AUDIENCE, WhisperError, WhisperLimits, WhisperRecord, Whispers};
 
 use std::{
     fs::{self, OpenOptions},

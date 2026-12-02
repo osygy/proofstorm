@@ -1,17 +1,34 @@
 //! Human-first CLI output. Machine output never contains progress or terminal escapes.
+mod brand;
+mod cells;
+mod errors;
+mod screen;
+
+pub use errors::{exit_usage_error, print_error};
+
 use anyhow::Result;
+use proofstorm_app::report::Report;
+use screen::{Event, Paint, Screen};
 use serde_json::Value;
 use std::{
+    fmt::Write as _,
     io::{IsTerminal, Write},
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// How often the spinner and step timers redraw.
+const FRAME: Duration = Duration::from_millis(80);
 
 pub struct Output {
     json: bool,
     command: &'static str,
     progress: Option<Progress>,
+    started: Instant,
+    warnings: usize,
+    /// The first setup on this machine ends with the brand intro.
+    welcome: bool,
 }
 
 impl Output {
@@ -20,17 +37,39 @@ impl Output {
             json,
             command,
             progress: label.filter(|_| !json).map(Progress::start),
+            started: Instant::now(),
+            warnings: 0,
+            welcome: false,
         }
     }
 
-    pub fn update(&self, label: &str) {
+    /// End a successful setup with the brand intro (terminal only).
+    pub fn welcome(&mut self) {
+        self.welcome = true;
+    }
+
+    /// A progress report from the running command.
+    pub fn report(&self, report: Report) {
         if let Some(progress) = &self.progress {
-            let _ = progress.sender.send(Some(label.to_owned()));
+            let _ = progress.sender.send(Message::Event(report.into()));
         }
     }
 
+    /// Shorthand for a detail report, for commands without steps.
+    pub fn update(&self, label: &str) {
+        self.report(Report::Detail(label));
+    }
+
+    /// Ends the display. A command that failed marks its last step failed.
+    pub fn end(&mut self, ok: bool) {
+        if let Some(mut progress) = self.progress.take() {
+            self.warnings += progress.finish(ok);
+        }
+    }
+
+    /// Ends the display; its last step counts as done.
     pub fn stop(&mut self) {
-        self.progress.take();
+        self.end(true);
     }
 
     pub fn show(&mut self, value: &impl serde::Serialize) -> Result<()> {
@@ -39,43 +78,81 @@ impl Output {
         let text = if self.json {
             serde_json::to_string_pretty(&value)? + "\n"
         } else {
-            human(self.command, &value)
+            let finish = Finish {
+                elapsed: self.started.elapsed(),
+                warnings: self.warnings,
+                paint: Paint::for_terminal(std::io::stdout().is_terminal()),
+                now: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|now| i64::try_from(now.as_secs()).ok())
+                    .unwrap_or(0),
+            };
+            if self.welcome && self.command == "setup" && value["ready"] == true && art_fits() {
+                // The intro's READY line replaces the success line.
+                let mut stdout = std::io::stdout().lock();
+                thread::sleep(Duration::from_millis(250));
+                stdout.write_all(b"\n")?;
+                let total = screen::span(finish.elapsed);
+                let version = env!("CARGO_PKG_VERSION");
+                brand::play(
+                    &mut stdout,
+                    &brand::vortex(&total, version, brand::Depth::detect()),
+                )?;
+                setup_next(proofstorm_app::command_name(), &finish)
+            } else {
+                human(self.command, &value, &finish)
+            }
         };
         std::io::stdout().lock().write_all(text.as_bytes())?;
         Ok(())
     }
 }
 
+enum Message {
+    Event(Event),
+    Finish(bool),
+}
+
 struct Progress {
-    sender: Sender<Option<String>>,
-    worker: Option<JoinHandle<()>>,
+    sender: Sender<Message>,
+    worker: Option<JoinHandle<usize>>,
 }
 
 impl Progress {
     fn start(label: &str) -> Self {
         let (sender, receiver) = mpsc::channel();
-        let animated = std::io::stderr().is_terminal()
-            && std::env::var("TERM").map_or(true, |term| term != "dumb");
-        let mut label = label.to_owned();
+        let animated = terminal();
+        let mut screen = Screen::new(
+            std::io::stderr(),
+            animated,
+            Paint::for_terminal(animated),
+            columns,
+            label,
+        );
         // Render synchronously, before any artifact verification or runtime checks.
-        let mut stderr = std::io::stderr();
-        let mut width = render(&mut stderr, animated, &label, 0, 0);
+        screen.start(Instant::now());
         let worker = thread::spawn(move || {
-            let mut frame = 0;
+            let mut frame = Instant::now();
             loop {
-                match receiver.recv_timeout(Duration::from_millis(100)) {
-                    Ok(Some(next)) if next == label => continue,
-                    Ok(Some(next)) => label = next,
-                    Ok(None) | Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) if !animated => continue,
+                let wait = if animated {
+                    FRAME.saturating_sub(frame.elapsed())
+                } else {
+                    Duration::from_secs(3600)
+                };
+                match receiver.recv_timeout(wait) {
+                    Ok(Message::Event(event)) => screen.apply(event, Instant::now()),
+                    Ok(Message::Finish(ok)) => return screen.finish(ok, Instant::now()),
+                    // The command ended without saying it succeeded.
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return screen.finish(false, Instant::now());
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                 }
-                frame += 1;
-                width = render(&mut stderr, animated, &label, frame, width);
-            }
-            if animated {
-                let _ = write!(stderr, "\r{:width$}\r", "");
-                let _ = stderr.flush();
+                if animated && frame.elapsed() >= FRAME {
+                    frame = Instant::now();
+                    screen.tick(frame);
+                }
             }
         });
         Self {
@@ -83,46 +160,121 @@ impl Progress {
             worker: Some(worker),
         }
     }
+
+    /// Ends the display and returns how many warnings it showed.
+    fn finish(&mut self, ok: bool) -> usize {
+        let _ = self.sender.send(Message::Finish(ok));
+        self.worker
+            .take()
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or(0)
+    }
 }
 
 impl Drop for Progress {
+    /// Dropped without `stop` or `show`: an error is on its way up.
     fn drop(&mut self) {
-        let _ = self.sender.send(None);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        self.finish(false);
+    }
+}
+
+/// Animated output only on an interactive terminal.
+fn terminal() -> bool {
+    std::io::stderr().is_terminal() && std::env::var("TERM").map_or(true, |term| term != "dumb")
+}
+
+fn columns() -> usize {
+    columns_of(std::io::stderr())
+}
+
+fn columns_of(stream: impl std::os::fd::AsFd) -> usize {
+    rustix::termios::tcgetwinsize(stream)
+        .ok()
+        .map(|size| usize::from(size.ws_col))
+        .filter(|columns| *columns > 0)
+        .unwrap_or(80)
+}
+
+/// Brand art only on a color terminal wide enough for it.
+fn art_fits() -> bool {
+    let stdout = std::io::stdout();
+    stdout.is_terminal()
+        && std::env::var("TERM").map_or(true, |term| term != "dumb")
+        && Paint::for_terminal(true).color
+        && columns_of(stdout) >= brand::MIN_COLUMNS
+}
+
+/// `storm version` on a terminal: the logo with a version readout. Returns
+/// false, printing nothing, where the plain line belongs instead.
+pub fn version_panel(version: &str, build: &str) -> bool {
+    if !art_fits() {
+        return false;
+    }
+    let panel = brand::version_panel(version, build, brand::Depth::detect());
+    std::io::stdout().lock().write_all(panel.as_bytes()).is_ok()
+}
+
+/// What a finished command's summary may mention.
+pub struct Finish {
+    elapsed: Duration,
+    warnings: usize,
+    paint: Paint,
+    /// Unix seconds, for "15 days ago".
+    now: i64,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self {
+            elapsed: Duration::ZERO,
+            warnings: 0,
+            paint: Paint { color: false },
+            now: 0,
         }
     }
 }
 
-fn render(
-    writer: &mut impl Write,
-    animated: bool,
-    label: &str,
-    frame: usize,
-    previous: usize,
-) -> usize {
-    if !animated {
-        let _ = writeln!(writer, "{label}...");
-        let _ = writer.flush();
-        return 0;
+impl Finish {
+    /// "  ✓ Proofstorm is ready · set up in 1m 12s · 1 warning".
+    fn success(&self, headline: &str, took: &str) -> String {
+        let paint = self.paint;
+        let mut line = format!(
+            "\n  {} {} {}",
+            paint.green("✓"),
+            paint.bold(headline),
+            paint.dim(&format!("· {took} {}", screen::span(self.elapsed)))
+        );
+        if self.warnings > 0 {
+            let count = format!(
+                "{} warning{}",
+                self.warnings,
+                if self.warnings == 1 { "" } else { "s" }
+            );
+            let _ = write!(line, " {} {}", paint.dim("·"), paint.yellow(&count));
+        }
+        line + "\n"
     }
-    // Keep the label short, ASCII-only and control-character-free.
-    let label: String = label
-        .chars()
-        .filter(char::is_ascii)
-        .filter(|c| !c.is_control())
-        .take(48)
-        .collect();
-    let line = format!("{} {label}", ['|', '/', '-', '\\'][frame % 4]);
-    let width = line.len();
-    let _ = write!(
-        writer,
-        "\r{line}{:padding$}",
-        "",
-        padding = previous.saturating_sub(width)
-    );
-    let _ = writer.flush();
-    width
+
+    /// The commands to run next, aligned: "  Next  storm gui   open the browser GUI".
+    fn next(&self, steps: &[(String, &str)]) -> String {
+        let paint = self.paint;
+        let width = steps
+            .iter()
+            .map(|(command, _)| command.chars().count())
+            .max()
+            .unwrap_or(0);
+        let mut text = String::from("\n");
+        for (index, (command, why)) in steps.iter().enumerate() {
+            let lead = if index == 0 {
+                format!("  {}  ", paint.dim("Next"))
+            } else {
+                " ".repeat(8)
+            };
+            let pad = " ".repeat(width - command.chars().count() + 3);
+            let _ = writeln!(text, "{lead}{}{pad}{}", paint.cyan(command), paint.dim(why));
+        }
+        text
+    }
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
@@ -162,16 +314,15 @@ fn config_summary(value: &Value, bin: &str) -> String {
     text
 }
 
-fn human(command: &str, value: &Value) -> String {
+fn human(command: &str, value: &Value, finish: &Finish) -> String {
     use std::fmt::Write;
     let bin = proofstorm_app::command_name();
     match command {
-        "runtime-stop" | "runtime-start" => runtime_summary(command, value, bin),
+        "runtime-stop" | "runtime-start" => runtime_summary(command, value, bin, finish),
         "update" => update_summary(value),
         "config" => config_summary(value, bin),
-        "setup" if value["ready"] == true => format!("Runtime ready.\nOpen the GUI: {bin} gui\n"),
-        "setup" if value["prepared"] == true => {
-            format!("Tools prepared. Runtime not started.\nStart it: {bin} setup\n")
+        "setup" if value["ready"] == true || value["prepared"] == true => {
+            setup_summary(value, bin, finish)
         }
         "gui" if value["sign_in_link"] == true => format!("{}\n", field(value, "url")),
         "gui" => format!(
@@ -219,12 +370,14 @@ fn human(command: &str, value: &Value) -> String {
         ),
         "install" => installation_summary(value),
         "connect" => connect_summary(value),
-        "environment" => cells_summary(value),
+        "environment" => cells::list(value, finish),
         "down" if value["cell"]["phase"] == "closed" => format!(
             "Removed cell {}.\nDeleted its workloads, storage, and activity history.\n",
             field(&value["cell"], "name")
         ),
-        "up" | "down" | "status" | "sync" if value.get("cell").is_some() => cell_summary(value),
+        "up" | "down" | "status" | "sync" if value.get("cell").is_some() => {
+            cells::status(value, finish)
+        }
         "ops-list" => {
             let mut text = String::new();
             if let Some(items) = value["items"].as_array() {
@@ -259,16 +412,54 @@ fn human(command: &str, value: &Value) -> String {
     }
 }
 
-fn runtime_summary(command: &str, value: &Value, bin: &str) -> String {
+fn setup_summary(value: &Value, bin: &str, finish: &Finish) -> String {
+    if value["ready"] != true {
+        return finish.success("Tools prepared; the runtime isn't started", "took")
+            + &finish.next(&[(format!("{bin} setup"), "start the runtime")]);
+    }
+    finish.success("Proofstorm is ready", "set up in") + &setup_next(bin, finish)
+}
+
+fn setup_next(bin: &str, finish: &Finish) -> String {
+    finish.next(&[
+        (format!("{bin} gui"), "open the browser GUI"),
+        (
+            format!("{bin} agent open claude"),
+            "open it in Claude Code, Codex or OpenCode",
+        ),
+    ])
+}
+
+fn runtime_summary(command: &str, value: &Value, bin: &str, finish: &Finish) -> String {
+    let gui = || finish.next(&[(format!("{bin} gui"), "open the browser GUI")]);
     if command == "runtime-stop" {
-        format!("Proofstorm stopped. Persistent cell data is preserved.\nResume: {bin} start\n")
+        finish.success("Proofstorm stopped; cell data is kept", "stopped in")
+            + &finish.next(&[(format!("{bin} start"), "resume")])
+    } else if value["ready"] == true && value["already_running"] == true {
+        finish.success("Proofstorm is already running", "checked in") + &gui()
     } else if value["ready"] == true {
-        format!("Proofstorm runtime ready.\nOpen the GUI: {bin} gui\n")
+        finish.success("Proofstorm is running", "started in") + &gui()
     } else {
+        let paint = finish.paint;
+        let unready: Vec<String> = value["unready_workloads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|workload| {
+                workload
+                    .as_str()
+                    .map_or_else(|| workload.to_string(), str::to_owned)
+            })
+            .collect();
         format!(
-            "Proofstorm runtime running; some services are not ready: {}\nInspect cells with {bin} ls and {bin} status CELL.\n",
-            value["unready_workloads"]
-        )
+            "\n  {} {}\n    {}\n",
+            paint.yellow("!"),
+            paint.bold("Proofstorm is running, but some services aren't ready"),
+            unready.join(", ")
+        ) + &finish.next(&[
+            (format!("{bin} ls"), "see which cells are affected"),
+            (format!("{bin} start"), "retry"),
+        ])
     }
 }
 
@@ -363,74 +554,6 @@ fn installation_summary(value: &Value) -> String {
     text
 }
 
-fn cells_summary(value: &Value) -> String {
-    use std::fmt::Write;
-
-    let mut text = String::new();
-    if let Some(cells) = value["cells"]["items"].as_array() {
-        if cells.is_empty() {
-            text.push_str("No cells.\n");
-        }
-        for cell in cells {
-            let _ = writeln!(
-                text,
-                "{}: {} ({})",
-                cell["handle"]["name"]
-                    .as_str()
-                    .unwrap_or_else(|| field(cell, "id")),
-                cell["runtime"]["phase"].as_str().unwrap_or("unknown"),
-                field(&cell["runtime"], "state")
-            );
-            for key in ["error", "message"] {
-                describe(&mut text, key, &cell["runtime"][key], 2);
-            }
-            describe(&mut text, "read error", &cell["read_error"], 2);
-        }
-    }
-    describe(&mut text, "next cursor", &value["cells"]["next_cursor"], 0);
-    text
-}
-
-fn cell_summary(value: &Value) -> String {
-    use std::fmt::Write;
-
-    let runtime = &value["runtime"];
-    let mut text = format!(
-        "Cell {}: {}\n",
-        field(&value["cell"], "name"),
-        runtime["phase"]
-            .as_str()
-            .unwrap_or_else(|| field(&value["cell"], "phase"))
-    );
-    for key in ["message", "retained_storage"] {
-        describe(&mut text, key, &runtime[key], 0);
-    }
-    describe(
-        &mut text,
-        "reconciliation error",
-        &value["reconciliation_error"],
-        0,
-    );
-    if let Some(components) = runtime["components"].as_array() {
-        for component in components {
-            let _ = writeln!(
-                text,
-                "  {}: {}",
-                field(component, "id"),
-                if component["ready"] == true {
-                    "ready"
-                } else {
-                    "not ready"
-                }
-            );
-            if component["ready"] != true {
-                describe(&mut text, "conditions", &component["conditions"], 4);
-            }
-        }
-    }
-    text
-}
-
 fn describe(text: &mut String, label: &str, value: &Value, indent: usize) {
     use std::fmt::Write;
     if value.is_null()
@@ -512,6 +635,11 @@ fn update_summary(value: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Summaries as piped output shows them.
+    fn human(command: &str, value: &Value) -> String {
+        super::human(command, value, &Finish::default())
+    }
 
     #[test]
     fn native_operation_headlines_use_receipts_without_interpreting_output() {
@@ -662,16 +790,19 @@ mod tests {
         assert!(status.success());
         assert!(first.is_some_and(|first| first < Duration::from_secs(5)));
         let progress = String::from_utf8(progress).unwrap();
-        assert!(
-            progress.contains("| Checking installation")
-                && progress.contains("/ Checking installation")
-        );
-        assert!(progress.contains("Ready") && progress.ends_with('\r'));
-        assert!(!progress.contains(['(', ')', '\x1b']));
+        // The spinner animates its label before any step starts.
+        assert!(progress.contains("⠋") && progress.contains("⠙"));
+        assert!(progress.contains("Checking installation") && progress.contains("Ready"));
+        // Then finished steps stay, with their results and the warning.
+        assert!(progress.contains("✓") && progress.contains("Docker"));
+        assert!(progress.contains("16 CPUs · 31 GiB memory"));
+        assert!(progress.contains("Tools are old") && progress.contains("Fix: update them"));
+        assert!(progress.ends_with("\x1b[J"));
         output.seek(SeekFrom::Start(0)).unwrap();
         let mut result = String::new();
         output.read_to_string(&mut result).unwrap();
-        assert!(result.contains("Runtime ready.") && !result.contains("\"ready\""));
+        assert!(result.contains("Proofstorm is ready") && result.contains("1 warning"));
+        assert!(!result.contains("\"ready\"") && !result.contains('\x1b'));
     }
 
     #[test]
@@ -685,6 +816,14 @@ mod tests {
         thread::sleep(Duration::from_millis(350));
         output.update("Ready");
         thread::sleep(Duration::from_millis(150));
+        output.report(Report::Plan(&["Docker", "Tools"]));
+        output.report(Report::Step("Docker"));
+        output.report(Report::Detail("Checking Docker"));
+        thread::sleep(Duration::from_millis(200));
+        output.report(Report::Done("16 CPUs · 31 GiB memory"));
+        output.report(Report::Step("Tools"));
+        output.report(Report::Warning("Tools are old\nFix: update them"));
+        thread::sleep(Duration::from_millis(100));
         output.show(&json!({"ready":true})).unwrap();
     }
 
@@ -695,9 +834,9 @@ mod tests {
                 "setup",
                 &json!({"ready":true,"capacity":{"secret":"noise"}})
             ),
-            "Runtime ready.\nOpen the GUI: proofstorm gui\n"
+            "\n  ✓ Proofstorm is ready · set up in 0.0s\n\n  Next  proofstorm gui                 open the browser GUI\n        proofstorm agent open claude   open it in Claude Code, Codex or OpenCode\n"
         );
-        assert!(human("setup", &json!({"prepared":true})).contains("not started"));
+        assert!(human("setup", &json!({"prepared":true})).contains("isn't started"));
         assert!(
             human(
                 "gui",
@@ -706,21 +845,6 @@ mod tests {
             .starts_with("GUI ready:")
         );
         assert!(human("stop", &json!({"stopped":false})).contains("not running"));
-    }
-
-    #[test]
-    fn plain_progress_has_no_terminal_controls_and_frames_animate() {
-        let mut plain = Vec::new();
-        render(&mut plain, false, "Checking installation", 0, 0);
-        assert_eq!(plain, b"Checking installation...\n");
-        let mut terminal = Vec::new();
-        let width = render(&mut terminal, true, "Checking installation", 0, 0);
-        render(&mut terminal, true, "Ready", 1, width);
-        let text = String::from_utf8(terminal).unwrap();
-        assert!(text.contains("| Checking installation"));
-        assert!(text.contains("/ Ready"));
-        assert!(!text.contains(['(', ')']));
-        assert!(!text.contains('\x1b'));
     }
 
     #[test]

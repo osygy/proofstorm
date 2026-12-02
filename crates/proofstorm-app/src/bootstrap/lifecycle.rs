@@ -5,6 +5,7 @@ mod workloads;
 
 use super::{docker, process, teardown};
 use crate::installation::Installation;
+use crate::report::Report::{self, Detail, Plan, Step, Warning};
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
@@ -183,12 +184,35 @@ pub(super) fn doctor(installation: &Installation) -> Result<Option<Value>> {
     ))
 }
 
+/// The steps start and stop report, in order.
+const START_STEPS: &[&str] = &[
+    "Connections",
+    "Containers",
+    "Kubernetes",
+    "Cell services",
+    "Readiness",
+];
+const STOP_STEPS: &[&str] = &[
+    "Connections",
+    "Operations",
+    "Controller",
+    "Cell services",
+    "Containers",
+];
+
+/// Both transitions first wait for active clients, so none acts mid-transition.
+fn begin(start: bool, progress: &dyn Fn(Report)) {
+    progress(Plan(if start { START_STEPS } else { STOP_STEPS }));
+    progress(Step("Connections"));
+    progress(Detail("Waiting for active client calls"));
+}
+
 /// Start never rebuilds, pulls images, runs Helm, or creates replacement resources.
 pub async fn run(
     home: &Path,
     start: bool,
     timeout_seconds: u32,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<Value> {
     let installation = Installation::load(home)?;
     let _installation = Installation::lock(&installation.home)?;
@@ -206,6 +230,7 @@ pub async fn run(
             .iter()
             .all(|running| *running)
     {
+        progress(Detail("Already running; checking readiness"));
         let unready = workloads::wait_ready(&installation, None, window)
             .await
             .with_context(|| {
@@ -246,10 +271,10 @@ pub async fn run(
         Phase::Stopping
     };
     save(home, &journal)?;
-    progress("Waiting for active client calls");
+    begin(start, progress);
     // Existing connection processes observe the marker and close their tunnels.
     let _access = exclusive(home, Instant::now() + window).await?;
-    progress("Stopping GUI");
+    progress(Detail("Stopping GUI"));
     crate::gui::stop(home).await?;
     let result = if start {
         resume(&installation, &mut journal, window, progress).await
@@ -295,10 +320,11 @@ async fn suspend(
     installation: &Installation,
     journal: &mut Journal,
     window: Duration,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<()> {
     if !journal.workloads_stopped {
-        progress("Waiting for active operations to finish");
+        progress(Step("Operations"));
+        progress(Detail("Waiting for active operations to finish"));
         if journal.controller.is_none() {
             workloads::drain(installation, window).await?;
             journal.controller =
@@ -309,7 +335,8 @@ async fn suspend(
             .controller
             .as_ref()
             .context("controller snapshot missing")?;
-        progress("Stopping controller");
+        progress(Step("Controller"));
+        progress(Detail("Stopping controller"));
         workloads::scale(installation, controller, 0, Instant::now() + window).await?;
         workloads::wait_stopped(installation, std::slice::from_ref(controller), window).await?;
         if journal.workloads.is_none() {
@@ -319,7 +346,8 @@ async fn suspend(
                 Some(workloads::inventory(installation, Instant::now() + window).await?);
             save(&installation.home, journal)?;
         }
-        progress("Shutting down cell services; preserving volumes");
+        progress(Step("Cell services"));
+        progress(Detail("Shutting down cell services; preserving volumes"));
         let workloads = journal
             .workloads
             .as_ref()
@@ -329,7 +357,8 @@ async fn suspend(
         journal.workloads_stopped = true;
         save(&installation.home, journal)?;
     }
-    progress("Stopping runtime containers and registry");
+    progress(Step("Containers"));
+    progress(Detail("Stopping runtime containers and registry"));
     let containers = teardown::preserved_runtime(installation)?;
     let home = &installation.home;
     let network = installation.network_name();
@@ -418,19 +447,27 @@ fn pin_addresses(
     installation: &Installation,
     journal: &Journal,
     containers: &BTreeMap<String, String>,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<()> {
     let home = &installation.home;
     let network = installation.network_name();
+    let mut refused = Vec::new();
     for (name, address) in &journal.addresses {
         if let Some(id) = containers.get(name)
             && !running(home, id)?
             && !pin(&|args| docker(home, args, 30), id, &network, *address)?
         {
-            progress(&format!(
-                "Docker refused to pin {name} to {address}; it may change address on the next start. Docker 29.0.4 or newer, or a runtime from storm setup --recreate (deletes all cells), keeps addresses fixed"
-            ));
+            refused.push(format!("{name} → {address}"));
         }
+    }
+    if !refused.is_empty() {
+        progress(Warning(&format!(
+            "Docker couldn't keep fixed addresses for {} container{}\n{}\nThey may get new addresses on the next start.\nFix: use Docker 29.0.4 or newer, or {} setup --recreate (deletes all cells)",
+            refused.len(),
+            if refused.len() == 1 { "" } else { "s" },
+            refused.join("\n"),
+            crate::command_name()
+        )));
     }
     Ok(())
 }
@@ -449,9 +486,10 @@ async fn resume(
     installation: &Installation,
     journal: &mut Journal,
     window: Duration,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<Vec<String>> {
-    progress("Starting saved runtime containers");
+    progress(Step("Containers"));
+    progress(Detail("Starting saved runtime containers"));
     let containers = teardown::preserved_runtime(installation)?;
     // Repairs a stop that ended mid-pin; already pinned containers are untouched.
     pin_addresses(installation, journal, &containers, progress)?;
@@ -465,9 +503,11 @@ async fn resume(
             docker(&installation.home, &["start", id], 30)?;
         }
     }
-    progress("Waiting for Kubernetes");
+    progress(Step("Kubernetes"));
+    progress(Detail("Waiting for Kubernetes"));
     workloads::wait_api(installation, window).await?;
-    progress("Restoring saved cell services");
+    progress(Step("Cell services"));
+    progress(Detail("Restoring saved cell services"));
     if let Some(workloads) = &journal.workloads {
         // A retry may have reached controller startup. Quiesce it before restoring placement.
         let controller = journal
@@ -511,6 +551,7 @@ async fn resume(
         )
         .await?;
     }
-    progress("Waiting for controller and cell services");
+    progress(Step("Readiness"));
+    progress(Detail("Waiting for controller and cell services"));
     workloads::wait_ready(installation, journal.workloads.as_deref(), window).await
 }

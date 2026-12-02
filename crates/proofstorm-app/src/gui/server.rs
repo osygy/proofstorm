@@ -257,7 +257,9 @@ pub(super) async fn serve(home: &Path, instance: &str, allow_development: bool) 
             .is_none_or(|sha| sha == &verified.executable_sha256),
         "GUI executable changed during launch; stop and reopen the GUI"
     );
-    crate::bootstrap::check_verified_runtime(&verified, &super::report_startup)?;
+    crate::bootstrap::check_verified_runtime(&verified, &|report| {
+        super::report_startup(&report.to_string());
+    })?;
     super::report_startup("Starting local GUI service");
     let environment = environment(installation)?;
     ensure!(

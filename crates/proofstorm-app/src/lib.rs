@@ -28,6 +28,7 @@ pub mod observer;
 pub mod platform;
 pub mod query;
 pub mod release;
+pub mod report;
 pub mod runtime;
 pub mod runtime_settings;
 pub mod self_update;

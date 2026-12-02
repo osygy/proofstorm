@@ -40,6 +40,7 @@ reqwest.workspace = true
 regex = "1"
 semver = "1"
 nix = { version = "0.29", features = ["signal", "process", "fs"] }
+rustix = { version = "1", features = ["termios"] }
 
 [dev-dependencies]
 proofstorm-driver = { path = "../proofstorm-driver", default-features = false, features = ["observation"] }

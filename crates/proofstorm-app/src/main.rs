@@ -14,12 +14,22 @@ mod cli_output;
 mod cli;
 use cli::Action as Command;
 
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            cli_output::print_error(&error);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "CLI command dispatch keeps argument-to-application mappings together"
 )]
-#[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let (args, command) = cli::parse();
     let (output_kind, label) = match &command {
         Command::Update { .. } => ("update", Some("Checking official release")),
@@ -74,9 +84,10 @@ async fn main() -> Result<()> {
             home,
             matches!(command, Command::RuntimeStart { .. }),
             *timeout,
-            &|label| output.update(label),
+            &|report| output.report(report),
         )
         .await?;
+        output.end(!matches!(command, Command::RuntimeStart { .. }) || result["ready"] == true);
         output.show(&result)?;
         anyhow::ensure!(
             !matches!(command, Command::RuntimeStart { .. }) || result["ready"] == true,
@@ -85,10 +96,11 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     if let Command::Update { check } = command {
-        let result = proofstorm_app::self_update::run(check, args.home.as_deref(), &|label| {
-            output.update(label);
+        let result = proofstorm_app::self_update::run(check, args.home.as_deref(), &|report| {
+            output.report(report);
         })
         .await;
+        output.end(result.success());
         output.show(&result)?;
         anyhow::ensure!(
             result.success(),
@@ -133,7 +145,7 @@ async fn main() -> Result<()> {
                 target["installation_id"]
                     .as_str()
                     .context("reset identity missing")?,
-                &|label| output.update(label),
+                &|report| output.report(report),
             )
             .await?,
         );
@@ -144,10 +156,23 @@ async fn main() -> Result<()> {
         if args.json {
             return print(&info);
         }
-        println!(
-            "Proofstorm {}",
-            info["version"].as_str().unwrap_or("unknown")
-        );
+        let version = info["version"].as_str().unwrap_or("unknown");
+        // A terminal gets the logo, whose readout carries the build details.
+        let revision = info["source_revision"]
+            .as_str()
+            .filter(|revision| *revision != "unknown")
+            .map(|revision| revision.chars().take(7).collect::<String>());
+        let build = [info["target"].as_str(), info["build_profile"].as_str()]
+            .into_iter()
+            .flatten()
+            .map(str::to_owned)
+            .chain(revision)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if cli_output::version_panel(version, &build) {
+            return Ok(());
+        }
+        println!("Proofstorm {version}");
         if verbose {
             for (label, key) in [
                 ("Target", "target"),
@@ -182,8 +207,8 @@ async fn main() -> Result<()> {
             .home
             .as_ref()
             .context("runtime deletion requires an explicit --home")?;
-        proofstorm_app::bootstrap::teardown::retire(home, installation_id, &|label| {
-            output.update(label);
+        proofstorm_app::bootstrap::teardown::retire(home, installation_id, &|report| {
+            output.report(report);
         })?;
         return output.show(&serde_json::json!({"deleted":true,"installation_id":installation_id,"diagnostics_retained":true}));
     }
@@ -236,8 +261,8 @@ async fn main() -> Result<()> {
         );
         return match &command {
             Command::GuiStart { allow_development } => output.show(
-                &proofstorm_app::gui::start_service(home, *allow_development, &|label| {
-                    output.update(label);
+                &proofstorm_app::gui::start_service(home, *allow_development, &|report| {
+                    output.report(report);
                 })
                 .await?,
             ),
@@ -246,9 +271,15 @@ async fn main() -> Result<()> {
                 allow_development,
                 no_open,
             } => output.show(
-                &proofstorm_app::gui::open(home, project, *allow_development, *no_open, &|label| {
-                    output.update(label);
-                })
+                &proofstorm_app::gui::open(
+                    home,
+                    project,
+                    *allow_development,
+                    *no_open,
+                    &|report| {
+                        output.report(report);
+                    },
+                )
                 .await?,
             ),
             Command::Stop => output.show(&proofstorm_app::gui::stop(home).await?),
@@ -396,6 +427,10 @@ async fn main() -> Result<()> {
             yes,
         } = command
         {
+            // Before setup creates it: no installation yet means this is the first setup.
+            if !recreate && !home.join("installation.json").exists() {
+                output.welcome();
+            }
             if recreate {
                 let target = proofstorm_app::dev_reset::describe(home)?;
                 output.stop();
@@ -419,7 +454,7 @@ async fn main() -> Result<()> {
                     target["installation_id"]
                         .as_str()
                         .context("reset identity missing")?,
-                    &|label| output.update(label),
+                    &|report| output.report(report),
                 )
                 .await?;
             }
@@ -430,7 +465,7 @@ async fn main() -> Result<()> {
                 allow_development,
                 prepare_only,
                 prefetch_all,
-                &|label| output.update(label),
+                &|report| output.report(report),
             )?;
             return output.show(&result);
         }
@@ -569,7 +604,15 @@ async fn main() -> Result<()> {
             delete_data,
             delete_retained,
         } => {
-            let spec: CellSpec = serde_json::from_slice(&std::fs::read(file)?)?;
+            let bytes =
+                std::fs::read(&file).with_context(|| format!("can't read {}", file.display()))?;
+            let spec: CellSpec = serde_json::from_slice(&bytes).with_context(|| {
+                format!(
+                    "{} isn't a valid cell spec; see {} help up for the format",
+                    file.display(),
+                    proofstorm_app::command_name()
+                )
+            })?;
             let name = name.as_deref().unwrap_or(&spec.name);
             if preview {
                 output.show(&cells.plan_edit(name, &spec, delete_data, &delete_retained)?)?;

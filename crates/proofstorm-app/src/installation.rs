@@ -145,8 +145,13 @@ impl Installation {
             )
         })?;
         let path = home.join(MANIFEST);
-        let bytes =
-            fs::read(&path).with_context(|| format!("read {}; run setup first", path.display()))?;
+        let bytes = fs::read(&path).with_context(|| {
+            format!(
+                "Proofstorm isn't set up in {}; run {} setup",
+                home.display(),
+                crate::command_name()
+            )
+        })?;
         let installation: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("invalid installation manifest {}", path.display()))?;
         ensure!(

@@ -200,7 +200,7 @@ pub fn cleanup(work: &Path) -> Result<()> {
     let result = proofstorm_app::bootstrap::teardown::retire(
         &installation.home,
         &installation.id,
-        &|label| eprintln!("{label}..."),
+        &proofstorm_app::report::log,
     );
     if let Err(error) = result {
         errors.push(format!("runtime: {error:#}"));

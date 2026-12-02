@@ -1,6 +1,7 @@
 //! Explicit runtime retirement and fresh state for a checkout or an installed release.
 //! Build caches and installed release files are never deleted.
 use crate::installation::Installation;
+use crate::report::Report::{self, Detail};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -228,7 +229,7 @@ pub fn describe(home: &Path) -> Result<Value> {
 }
 
 /// The caller must obtain explicit confirmation before entering this operation.
-pub async fn run(home: &Path, expected_id: &str, progress: &dyn Fn(&str)) -> Result<Value> {
+pub async fn run(home: &Path, expected_id: &str, progress: &dyn Fn(Report)) -> Result<Value> {
     let source = target(home)?;
     let work = reset_root(home).context("reset root missing")?;
     let _operation = operation_lock(work)?;
@@ -248,20 +249,20 @@ pub async fn run(home: &Path, expected_id: &str, progress: &dyn Fn(&str)) -> Res
     };
     save(&pending, &journal)?;
     if !journal.runtime_removed {
-        progress("Stopping GUI");
+        progress(Detail("Stopping GUI"));
         crate::gui::stop(home).await?;
         let _state = Installation::lock_state(home, None, Duration::ZERO)?;
         ensure!(
             Installation::load(home)? == journal.previous,
             "installation changed during reset"
         );
-        progress("Verifying runtime ownership");
+        progress(Detail("Verifying runtime ownership"));
         crate::bootstrap::teardown::prepare_dev_reset(&journal.previous)?;
         crate::bootstrap::teardown::retire_locked(&journal.previous, progress)?;
         journal.runtime_removed = true;
         save(&pending, &journal)?;
     }
-    progress("Creating fresh installation state");
+    progress(Detail("Creating fresh installation state"));
     let archive = finish(home, source.as_deref(), &mut journal, &pending)?;
     let next = journal
         .replacement

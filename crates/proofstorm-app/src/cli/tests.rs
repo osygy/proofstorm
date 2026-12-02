@@ -213,7 +213,17 @@ fn help_is_concise_and_advanced_options_are_discoverable() {
     assert!(!text.starts_with("error:"));
     assert_eq!(text, parse(&["--help"]).err().unwrap().to_string());
     assert_eq!(text, parse(&["help"]).err().unwrap().to_string());
-    assert!(text.contains("storm <command> --help"));
+    assert!(text.contains("storm COMMAND --help for details"));
+    // Grouped by task, each command with what it takes.
+    for line in [
+        "  Get started",
+        "    status CELL ",
+        "    exec CELL COMPONENT -- COMMAND... ",
+        "    agent open AGENT ",
+        "  Global flags: --json, --home HOME",
+    ] {
+        assert!(text.contains(line), "{line:?} in {text}");
+    }
     for hidden in [
         "checkout-register",
         "install-bundle",
@@ -223,6 +233,7 @@ fn help_is_concise_and_advanced_options_are_discoverable() {
         assert!(!text.contains(hidden), "{hidden}");
     }
     let advanced = parse(&["help", "advanced"]).err().unwrap().to_string();
+    assert!(advanced.contains("Usage:") && !advanced.contains("Get started"));
     assert!(
         advanced.contains("--database") && advanced.contains("--principal"),
         "{advanced}"
@@ -233,4 +244,19 @@ fn help_is_concise_and_advanced_options_are_discoverable() {
         nested,
         parse(&["gui", "stop", "--help"]).err().unwrap().to_string()
     );
+}
+
+#[test]
+fn every_visible_command_is_on_the_main_help_page() {
+    let tree = Cli::command();
+    for command in tree.get_subcommands().filter(|c| !c.is_hide_set()) {
+        let name = command.get_name();
+        assert!(
+            name == "help"
+                || super::help::GROUPS.iter().any(|(_, paths)| paths
+                    .iter()
+                    .any(|path| path.split(' ').next() == Some(name))),
+            "add {name} to a group in cli/help.rs"
+        );
+    }
 }

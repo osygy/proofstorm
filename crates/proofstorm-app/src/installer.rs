@@ -145,7 +145,14 @@ fn verify_with_metadata(
     );
     let mut observed = BTreeSet::new();
     inventory(root, root, &mut observed)?;
-    let manifest: Value = serde_json::from_slice(&fs::read(root.join("manifest.json"))?)?;
+    let manifest = fs::read(root.join("manifest.json")).with_context(|| {
+        format!(
+            "{} is not an installed Proofstorm release; run the installed {} command, or a checkout's development launcher",
+            root.display(),
+            crate::command_name()
+        )
+    })?;
+    let manifest: Value = serde_json::from_slice(&manifest)?;
     ensure!(
         manifest["format_version"] == 1
             && manifest["target"] == crate::platform::target()

@@ -1,6 +1,7 @@
 //! Checkout builds publish only into their verified installation-local registry.
 use super::{cluster, digest, docker, process, registry};
 use crate::installation::{CATALOG_REGISTRY, Installation};
+use crate::report::Report::{self, Detail};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -195,9 +196,9 @@ fn local_image(
     installation: &Installation,
     source: &Path,
     sha: &str,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<(String, Value)> {
-    progress("Building checkout controller (may take minutes)");
+    progress(Detail("Building checkout controller (may take minutes)"));
     let iid = tempfile::NamedTempFile::new_in(&installation.home)?;
     let tag = format!("proofstorm-checkout-source:{sha}");
     let cached = docker(
@@ -207,7 +208,7 @@ fn local_image(
     )
     .ok();
     let inspect: Value = if let Some(value) = cached {
-        progress("Verifying matching local controller image");
+        progress(Detail("Verifying matching local controller image"));
         serde_json::from_str(&value)?
     } else {
         process::controller_build(
@@ -266,12 +267,12 @@ pub(super) fn prepare(
     installation: &Installation,
     source: &Path,
     sha: &str,
-    progress: &dyn Fn(&str),
+    progress: &dyn Fn(Report),
 ) -> Result<Value> {
     cluster::owned(installation)?;
     let registry = registry::Registry::new(installation)?;
     if let Some(value) = reusable(installation, &registry, sha)? {
-        progress("Reusing verified controller");
+        progress(Detail("Reusing verified controller"));
         return Ok(value);
     }
     ensure!(

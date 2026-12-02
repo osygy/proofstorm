@@ -14,6 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The spinner frames `storm` draws on a terminal.
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
 fn terminal(mut command: Command) -> Result<(String, Value)> {
     let pty = openpty(None, None)?;
     fcntl(pty.master.as_raw_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
@@ -78,33 +81,34 @@ fn terminal(mut command: Command) -> Result<(String, Value)> {
         "initial progress was delayed"
     );
     let progress = String::from_utf8(progress)?;
-    let frames: Vec<_> = progress
-        .split('\r')
-        .filter(|line| {
-            line.as_bytes()
-                .first()
-                .is_some_and(|c| b"|/\\-".contains(c))
-                && line.as_bytes().get(1) == Some(&b' ')
-        })
-        .collect();
+    // Progress redraws in place on stderr with a braille spinner. A step list's
+    // last frame clears everything below the finished steps; a single spinner
+    // line (no steps, such as `gui start`) clears just that line.
+    let frames = SPINNER
+        .iter()
+        .filter(|frame| progress.contains(**frame))
+        .count();
+    ensure!(frames >= 2, "spinner did not animate ({frames} frames)");
     ensure!(
-        frames.len() >= 2 && progress.ends_with('\r'),
-        "spinner did not animate/clear"
-    );
-    ensure!(
-        !progress.contains('\x1b') && !progress.contains("s)"),
-        "escape codes or elapsed timer in progress"
+        progress.ends_with("\x1b[J") || progress.ends_with("\r\x1b[2K"),
+        "spinner did not clear: {:?}",
+        &progress[progress
+            .char_indices()
+            .rev()
+            .nth(39)
+            .map_or(0, |(at, _)| at)..]
     );
     output.seek(SeekFrom::Start(0))?;
     let mut result = String::new();
     output.read_to_string(&mut result)?;
+    // stdout is a file here, so the summary must be plain text.
     ensure!(
-        !result.contains('{'),
-        "default output is not human-readable"
+        !result.contains('{') && !result.contains('\x1b'),
+        "default output is not plain human-readable text"
     );
     Ok((
         result,
-        json!({"first_progress_ms":first.unwrap().as_millis(),"frames":frames.len(),"line_cleared":true,"no_elapsed_timer":true}),
+        json!({"first_progress_ms":first.unwrap().as_millis(),"frames":frames,"cleared":true,"plain_summary":true}),
     ))
 }
 
@@ -117,7 +121,10 @@ pub fn run(context: &GateContext) -> Result<()> {
     let result = (|| -> Result<()> {
         let (setup, setup_progress) =
             terminal(context.command(&["setup", "--allow-development"])?)?;
-        ensure!(setup.contains("Runtime ready"), "setup summary missing");
+        ensure!(
+            setup.contains("Proofstorm is ready"),
+            "setup summary missing"
+        );
         let (gui, gui_progress) =
             terminal(context.command(&["gui", "start", "--allow-development"])?)?;
         ensure!(

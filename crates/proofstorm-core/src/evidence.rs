@@ -3,37 +3,42 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Capability, CellOperation, Experiment, OperationArtifact, OperationKind, OperationPhase,
+    Capability, CellOperation, OperationArtifact, OperationKind, OperationPhase,
     PublishedRevision, digest_json,
 };
 
-pub const EVIDENCE_API_VERSION: &str = "proofstorm/evidence/v1alpha1";
-pub const EVIDENCE_MEDIA_TYPE: &str = "application/vnd.proofstorm.evidence.v1alpha1+json";
+pub const EVIDENCE_API_VERSION: &str = "proofstorm/evidence/v1alpha2";
+pub const EVIDENCE_MEDIA_TYPE: &str = "application/vnd.proofstorm.evidence.v1alpha2+json";
 
+/// One cell's recorded activity, exported as a file by `storm export` and
+/// saved when a cell is removed. It covers every finished action from
+/// sequence 1 through `through_sequence`, so the same activity always gives
+/// the same bytes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvidenceBundleContent {
+    pub api_version: String,
+    pub workspace_id: String,
+    pub cell: EvidenceCell,
+    /// The last exported sequence: every action up to it is finished, and the
+    /// next one (if any) was still pending or running.
+    pub through_sequence: u64,
+    /// Every exported action, in sequence order.
+    pub activity: Vec<EvidenceAction>,
+    /// The result of every exported action that recorded one.
+    pub artifacts: Vec<EvidenceArtifact>,
+    /// Immutable configurations the exported actions and captures used.
+    pub revisions: Vec<PublishedRevision>,
     /// Explicit, immutable captures of cell-owned tasks; tasks may continue running.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspace_captures: Vec<crate::workspace::evidence::WorkspaceEvidence>,
-    /// Immutable configurations actually used by the journal, including earlier cell generations.
-    #[serde(default)]
-    pub revisions: Vec<PublishedRevision>,
-    pub api_version: String,
-    pub workspace_id: String,
-    pub experiment: Experiment,
-    pub instance: EvidenceInstance,
-    pub revision: PublishedRevision,
-    pub journal: Vec<EvidenceAction>,
-    pub artifacts: Vec<EvidenceArtifact>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EvidenceInstance {
-    pub id: String,
-    pub revision_digest: String,
-    pub lock_digest: String,
+pub struct EvidenceCell {
+    pub name: String,
+    pub instance_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -43,8 +48,6 @@ pub struct EvidenceAction {
     pub revision_digest: String,
     pub id: String,
     pub instance_id: String,
-    pub experiment_id: String,
-    pub session_id: String,
     pub principal_id: String,
     pub sequence: u64,
     pub kind: OperationKind,
@@ -71,8 +74,6 @@ impl From<&CellOperation> for EvidenceAction {
             revision_digest: operation.revision_digest.clone(),
             id: operation.id.clone(),
             instance_id: operation.instance_id.clone(),
-            experiment_id: operation.experiment_id.clone(),
-            session_id: operation.session_id.clone(),
             principal_id: operation.principal_id.clone(),
             sequence: operation.sequence,
             kind: operation.kind,
@@ -113,7 +114,7 @@ pub struct EvidenceArtifact {
 pub struct EvidenceBundle {
     pub media_type: String,
     pub digest: String,
-    pub byte_length: u32,
+    pub byte_length: u64,
     pub content: EvidenceBundleContent,
 }
 
@@ -129,7 +130,7 @@ impl EvidenceBundle {
         Self {
             media_type: EVIDENCE_MEDIA_TYPE.to_owned(),
             digest: digest_json(&content),
-            byte_length: u32::try_from(encoded.len()).unwrap_or(u32::MAX),
+            byte_length: u64::try_from(encoded.len()).unwrap_or(u64::MAX),
             content,
         }
     }

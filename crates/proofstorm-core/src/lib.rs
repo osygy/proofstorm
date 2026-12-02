@@ -75,7 +75,7 @@ pub use coverage::{
 };
 pub use evidence::{
     EVIDENCE_API_VERSION, EVIDENCE_MEDIA_TYPE, EvidenceAction, EvidenceArtifact, EvidenceBundle,
-    EvidenceBundleContent, EvidenceInstance,
+    EvidenceBundleContent, EvidenceCell,
 };
 pub use experiment::{Experiment, ExperimentPhase, Session, SessionPhase};
 pub use instance::{

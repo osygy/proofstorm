@@ -90,6 +90,7 @@ impl Cells {
             activity,
             next_sequence,
             observed_at_unix: now(),
+            history_file: None,
         })
     }
 

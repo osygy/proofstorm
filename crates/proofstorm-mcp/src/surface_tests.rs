@@ -488,13 +488,12 @@ async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports
     }))
     .await
     .unwrap();
-    let export = EvidenceExportRequest {
-        experiment_id: first.experiment_id.clone(),
-        include_oracle_artifacts: false,
-        artifact_operation_ids: vec![first.id.clone()],
-        include_content: false,
-    };
-    let before = mcp.build_evidence_bundle(&export).unwrap();
+    let before = mcp
+        .store
+        .cell_export("alpha", "designer", instance)
+        .unwrap()
+        .bundle;
+    assert_eq!(before.content.activity.len(), 1);
     let repeated = mcp
         .store
         .create_operation(
@@ -553,10 +552,27 @@ async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports
     let mut component = spec()["components"][0].clone();
     component["config"]["txindex"] = json!(false);
     mcp.proofstorm_cell_up(Parameters(request(json!({"name":"run-cell","request_id":"later-edit","expected_generation":1,"expected_instance_key":created["instance_key"],"patch":[{"op":"update_component","component":component}]})))).await.unwrap();
+    let after = mcp
+        .store
+        .cell_export("alpha", "designer", instance)
+        .unwrap()
+        .bundle;
     assert_eq!(
-        mcp.build_evidence_bundle(&export).unwrap().digest,
-        before.digest,
-        "sealed evidence survives later cell configuration changes"
+        after.content.activity[0], before.content.activity[0],
+        "recorded activity survives later cell configuration changes"
+    );
+    assert_eq!(after.content.artifacts[0], before.content.artifacts[0]);
+    assert!(
+        after
+            .content
+            .revisions
+            .contains(&before.content.revisions[0]),
+        "the revision the first action used stays in the export"
+    );
+    assert_eq!(
+        after.content.activity.last().unwrap().id,
+        second.id,
+        "later finished actions extend the export"
     );
 }
 

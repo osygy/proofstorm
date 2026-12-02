@@ -173,9 +173,14 @@ enum Command {
     /// Delete a cell and all its data.
     #[command(
         name = "rm",
-        long_about = "Delete a cell, its storage, and its activity history. This can't be undone."
+        long_about = "Delete a cell and its storage. Its whole activity is first saved to ~/.proofstorm/history/<cell>-<instance>.json, the same file storm export writes; if that save fails, nothing is deleted. The cell itself can't be brought back."
     )]
     Remove(RemoveArgs),
+    /// Save a cell's recorded activity to a file.
+    #[command(
+        long_about = "Save a cell's recorded activity to a file: every finished action, its result, the configurations used and workspace captures, with a SHA-256 fingerprint. Exporting again with nothing newly finished gives the same bytes. An export stops before the first action that is still running and names it."
+    )]
+    Export(ExportArgs),
     /// Inspect recorded operations.
     Ops {
         #[command(subcommand)]
@@ -386,6 +391,16 @@ enum OpsCommand {
     },
     /// Collect operation results into history.
     Sync(SyncArgs),
+}
+
+#[derive(ClapArgs)]
+struct ExportArgs {
+    /// Cell name or ID.
+    #[arg(value_name = "CELL")]
+    name: String,
+    /// File to write; defaults to <cell>-<instance>.json in this folder.
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
 }
 
 #[derive(ClapArgs)]
@@ -660,6 +675,7 @@ impl Command {
             Self::Ops {
                 command: OpsCommand::Show { id },
             } => Action::Result { id },
+            Self::Export(ExportArgs { name, out }) => Action::Export { name, out },
             Self::Ops {
                 command: OpsCommand::Sync(SyncArgs { name, watch }),
             } => Action::Sync { name, watch },

@@ -374,22 +374,87 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
         "install" => installation_summary(value),
         "connect" => connect_summary(value),
         "environment" => cells::list(value, finish),
-        "down" if value["cell"]["phase"] == "closed" => format!(
-            "Removed cell {}.\nDeleted its workloads, storage, and activity history.\n",
-            field(&value["cell"], "name")
-        ),
+        "down" if value["cell"]["phase"] == "closed" => match value["history_file"].as_str() {
+            Some(file) => format!(
+                "Removed cell {}.\nSaved its activity to {file}\nDeleted its workloads and storage.\n",
+                field(&value["cell"], "name")
+            ),
+            None => format!(
+                "Removed cell {}.\nDeleted its workloads, storage, and activity history.\n",
+                field(&value["cell"], "name")
+            ),
+        },
         "up" | "down" | "status" | "sync" if value.get("cell").is_some() => {
             cells::status(value, finish)
         }
         "doctor" => doctor::summary(value, finish),
         "ops-list" => operations::list(value, finish),
         "exec" | "result" => operations::result(value, finish),
+        "export" => export_summary(value, finish),
         _ => {
             // Inspection and dry-run details use labeled fields rather than JSON punctuation.
             let mut text = String::new();
             describe(&mut text, "", value, 0);
             text
         }
+    }
+}
+
+/// `export`: what was saved, where, and what it stopped before.
+fn export_summary(value: &Value, finish: &Finish) -> String {
+    let paint = finish.paint;
+    let cell = field(value, "cell");
+    let through = value["through_sequence"].as_u64().unwrap_or(0);
+    let still_running: Vec<&str> = value["still_running"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let headline = match (through, still_running.is_empty()) {
+        (0, _) => format!("Exported {cell}: no finished actions yet"),
+        (_, true) => format!("Exported {cell}: actions 1–{through}, complete"),
+        (_, false) => format!("Exported {cell}: actions 1–{through}"),
+    };
+    let mut text = finish.success(&headline, "took");
+    let bytes = value["byte_length"].as_u64().unwrap_or(0);
+    let _ = writeln!(
+        text,
+        "    {}  {} {}",
+        paint.dim("file  "),
+        field(value, "file"),
+        paint.dim(&format!("({})", size(bytes)))
+    );
+    let _ = writeln!(
+        text,
+        "    {}  {}",
+        paint.dim("digest"),
+        field(value, "digest")
+    );
+    if !still_running.is_empty() {
+        let _ = writeln!(
+            text,
+            "    {}  {}",
+            paint.dim("stopped before"),
+            still_running.join(", ")
+        );
+        text.push_str("    Those actions are still running; export again once they finish.\n");
+    }
+    text
+}
+
+/// A byte count for people: 980 B, 4.2 KB, 3.1 MB.
+fn size(bytes: u64) -> String {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "one decimal place for display only"
+    )]
+    let value = bytes as f64;
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.1} KB", value / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", value / 1e6),
+        _ => format!("{:.1} GB", value / 1e9),
     }
 }
 

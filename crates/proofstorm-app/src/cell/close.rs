@@ -65,6 +65,17 @@ impl Cells {
         Ok(status)
     }
 
+    /// The history file the purge saved, whichever reconciler purged the cell.
+    fn saved_history(
+        &self,
+        cell: &proofstorm_store::CellHandle,
+    ) -> Result<Option<std::path::PathBuf>, Error> {
+        Ok(
+            crate::lifecycle::history_file(&self.store, &cell.name, &cell.instance_id)?
+                .filter(|path| path.exists()),
+        )
+    }
+
     async fn finalize_operations(&self, instance: &CellInstance) -> Result<(), Error> {
         for operation in self
             .store
@@ -149,6 +160,7 @@ impl Cells {
                 )
                 .await?;
                 view.cell.phase = CellHandlePhase::Closed;
+                view.history_file = self.saved_history(&view.cell)?;
                 progress("Cell cleanup verified");
                 return Ok(view);
             }
@@ -203,6 +215,7 @@ impl Cells {
                 view.activity.clear();
                 view.next_sequence = None;
                 view.observed_at_unix = now();
+                view.history_file = self.saved_history(&view.cell)?;
                 return Ok(view);
             }
             if first {

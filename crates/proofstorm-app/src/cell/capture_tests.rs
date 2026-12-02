@@ -28,13 +28,12 @@ fn fixture() -> (
         Capability::ExperimentClose,
         Capability::ComponentExecLive,
         Capability::ArtifactRead,
+        Capability::CellOperate,
+        Capability::CellClose,
     ] {
         store.grant("local", "actor", capability).unwrap();
     }
     let (mut cell, pod) = workspace_fixture::materialize(&store);
-    store
-        .create_experiment("local", "actor", "run", "instance", "run")
-        .unwrap();
     cell.metadata.namespace = Some("system".into());
     let cluster = Arc::new(Mutex::new(Cluster {
         cell: cell.resource,
@@ -85,7 +84,6 @@ fn fixture() -> (
     let request = WorkspaceCaptureRequest {
         name: "instance".into(),
         component: "scripts".into(),
-        run_id: "run".into(),
         request_id: "capture".into(),
         selection: CaptureSelection {
             task_id: "miner".into(),
@@ -108,6 +106,19 @@ fn fixture() -> (
         )],
     };
     (service, request, snapshot, cluster)
+}
+
+fn recorded(service: &Cells, request: &WorkspaceCaptureRequest) -> bool {
+    service
+        .store
+        .workspace_capture(
+            "local",
+            "actor",
+            &request.capture_id("local", "actor"),
+            &digest_json(request),
+        )
+        .unwrap()
+        .is_some()
 }
 
 #[tokio::test]
@@ -207,7 +218,7 @@ async fn controller_capture_preserves_original_receipts_and_records_later_cleanu
 }
 
 #[tokio::test]
-async fn capture_attaches_before_release_and_exact_retry_works_after_run_closure_offline() {
+async fn capture_is_recorded_as_an_action_before_release_and_exact_retry_works_offline() {
     let (service, request, snapshot, cluster) = fixture();
     let mut downloads = 0;
     let receipt = service
@@ -216,18 +227,7 @@ async fn capture_attaches_before_release_and_exact_retry_works_after_run_closure
             let bytes = if args[2] == "capture" {
                 serde_json::to_vec(&snapshot).unwrap()
             } else {
-                assert!(
-                    service
-                        .store
-                        .workspace_capture(
-                            "local",
-                            "actor",
-                            &snapshot.capture_id,
-                            &digest_json(&request)
-                        )
-                        .unwrap()
-                        .is_some()
-                );
+                assert!(recorded(&service, &request), "recorded before release");
                 b"{}".to_vec()
             };
             std::future::ready(Ok(bytes))
@@ -235,11 +235,30 @@ async fn capture_attaches_before_release_and_exact_retry_works_after_run_closure
         .await
         .unwrap();
     assert_eq!(downloads, 2);
-    assert_eq!(receipt.task_phase, "running");
-    service
+    assert_eq!(receipt.capture.task_phase, "running");
+    let export = service
         .store
-        .close_experiment("local", "actor", "run", "finish")
-        .unwrap();
+        .cell_export("local", "actor", "instance")
+        .unwrap()
+        .bundle
+        .content;
+    let [action] = export.activity.as_slice() else {
+        panic!("one recorded capture action: {:?}", export.activity)
+    };
+    assert_eq!(action.id, receipt.capture.capture_id);
+    assert_eq!(
+        action.kind,
+        proofstorm_core::OperationKind::WorkspaceCapture
+    );
+    assert_eq!(action.sequence, receipt.sequence);
+    assert_eq!(action.principal_id, "actor");
+    assert_eq!(
+        export.artifacts[0].artifact.content,
+        serde_json::to_value(&receipt.capture).unwrap(),
+        "the action's result is the capture summary"
+    );
+    assert_eq!(export.workspace_captures.len(), 1);
+    assert_eq!(export.workspace_captures[0].digest, receipt.capture.digest);
     cluster.lock().unwrap().unavailable = true;
     let replay = service
         .capture_with(&request, |_, _| async {
@@ -247,7 +266,8 @@ async fn capture_attaches_before_release_and_exact_retry_works_after_run_closure
         })
         .await
         .unwrap();
-    assert_eq!(replay.digest, receipt.digest);
+    assert_eq!(replay.capture, receipt.capture);
+    assert_eq!(replay.sequence, receipt.sequence);
     let mut changed = request.clone();
     changed.selection.include_logs = true;
     assert!(
@@ -261,15 +281,18 @@ async fn capture_attaches_before_release_and_exact_retry_works_after_run_closure
     assert_eq!(
         service
             .store
-            .workspace_captures("local", "actor", "run")
+            .cell_export("local", "actor", "instance")
             .unwrap()
+            .bundle
+            .content
+            .activity
             .len(),
         1
     );
 }
 
 #[tokio::test]
-async fn capture_racing_run_closure_cannot_attach_or_release_the_transfer() {
+async fn capture_racing_cell_removal_cannot_record_or_release_the_transfer() {
     let (service, request, snapshot, _) = fixture();
     let mut downloads = 0;
     let outcome = service
@@ -277,20 +300,14 @@ async fn capture_racing_run_closure_cannot_attach_or_release_the_transfer() {
             downloads += 1;
             service
                 .store
-                .close_experiment("local", "actor", "run", "finish")
+                .begin_instance_close("local", "actor", "instance")
                 .unwrap();
             std::future::ready(Ok(serde_json::to_vec(&snapshot).unwrap()))
         })
         .await;
     assert!(outcome.is_err());
-    assert_eq!(downloads, 1);
-    assert!(
-        service
-            .store
-            .workspace_captures("local", "actor", "run")
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(downloads, 1, "a refused capture keeps its transfer copy");
+    assert!(!recorded(&service, &request));
 }
 
 #[tokio::test]
@@ -313,11 +330,5 @@ async fn capture_rejects_replaced_pods_and_corrupt_file_bodies_without_attaching
             .await
             .is_err()
     );
-    assert!(
-        service
-            .store
-            .workspace_captures("local", "actor", "run")
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!recorded(&service, &request));
 }

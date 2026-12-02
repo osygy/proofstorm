@@ -384,10 +384,12 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
             "run_finish",
             json!({"run_id":run,"request_id":"candidate-run-finish"}),
         )?;
-        let evidence = cell::evidence(client, json!({"run_id":run}))?;
+        let evidence = cell::export(context, name)?;
         context.record(&format!("{prefix}-evidence.json"), &evidence)?;
-        let exported = expect::array(&evidence, "/content/revision/lock/entries")?
+        let exported = expect::array(&evidence, "/content/revisions")?
             .iter()
+            .filter_map(|revision| revision.pointer("/lock/entries")?.as_array())
+            .flatten()
             .find(|entry| entry["component_id"] == component_id)
             .context("exported candidate lock missing")?;
         ensure!(

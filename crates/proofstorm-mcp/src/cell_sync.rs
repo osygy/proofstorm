@@ -87,6 +87,7 @@ mod tests {
             activity,
             next_sequence,
             observed_at_unix: 2,
+            history_file: None,
         }
     }
 

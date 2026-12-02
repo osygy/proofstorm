@@ -29,6 +29,41 @@ pub fn omit_native_request_source(actions: &mut [Value]) {
     }
 }
 
+/// An export holds every recorded output. Strip what a caller deliberately
+/// asked to see or supplied: the result of each native command that projected
+/// an invoice (output mode `bolt11` or `lnd_invoice`), and native request
+/// sources. Everything else in the export stays subject to disclosure checks.
+pub fn omit_caller_material(export: &mut Value) -> Result<()> {
+    let activity = export
+        .pointer_mut("/content/activity")
+        .and_then(Value::as_array_mut)
+        .context("export has no activity")?;
+    let projected = activity
+        .iter()
+        .filter(|action| {
+            matches!(
+                action.pointer("/request/output/mode").and_then(Value::as_str),
+                Some("bolt11" | "lnd_invoice")
+            )
+        })
+        .filter_map(|action| action["id"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    omit_native_request_source(activity);
+    for artifact in export
+        .pointer_mut("/content/artifacts")
+        .and_then(Value::as_array_mut)
+        .context("export has no artifacts")?
+    {
+        if artifact["operation_id"]
+            .as_str()
+            .is_some_and(|id| projected.iter().any(|seen| seen == id))
+        {
+            artifact["artifact"] = Value::Null;
+        }
+    }
+    Ok(())
+}
+
 pub fn execute(
     client: &mut McpClient,
     name: &str,

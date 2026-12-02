@@ -190,14 +190,13 @@ pub fn run(context: &GateContext) -> Result<()> {
             "run_finish",
             json!({"run_id":RUN,"request_id":"surface-finish"}),
         )?;
-        let export = client.call("evidence_export", json!({"run_id":RUN}))?;
-        let journal = client.call(
-            "evidence_section_read",
-            json!({"run_id":RUN,"section":"journal","limit":2}),
-        )?;
+        let export = cell::export(context, NAME)?;
+        let recorded = expect::array(&export, "/content/activity")?.clone();
         ensure!(
-            export["digest"] == journal["evidence_digest"],
-            "sealed manifest and journal differ"
+            recorded
+                .iter()
+                .any(|action| action["id"] == "surface-exit-seven"),
+            "exported activity omitted the native exit"
         );
         client.call("cell_exec",json!({"name":NAME,"component":"chain","request_id":"surface-continued","script":format!("{} getblockcount",native::BITCOIN_ROOT),"output":{"mode":"public"}}))?;
         let continued = cell::wait_succeeded(&mut client, "surface-continued")?;
@@ -205,9 +204,11 @@ pub fn run(context: &GateContext) -> Result<()> {
             continued["run_id"] != RUN,
             "new default work stayed in a sealed run"
         );
+        let later = cell::export(context, NAME)?;
+        let extended = expect::array(&later, "/content/activity")?;
         ensure!(
-            client.call("evidence_export", json!({"run_id":RUN}))?["digest"] == export["digest"],
-            "continued work changed sealed evidence"
+            extended.len() > recorded.len() && extended[..recorded.len()] == recorded[..],
+            "continued work changed earlier recorded activity"
         );
         context.record("surface-evidence.json", &export)?;
         Ok(())

@@ -320,18 +320,20 @@ pub fn run(context: &GateContext) -> Result<()> {
     // The log read is evidence like any execution, so it is exported too.
     let mut operation_ids: Vec<&str> = records.iter().map(|(id, _, _, _)| id.as_str()).collect();
     operation_ids.push(logs_operation.as_str());
-    let evidence = crate::cell::evidence(
-        &mut client,
-        json!({
-            "run_id": experiment,
-            "include_oracle_artifacts": false,
-
-            "artifact_operation_ids": operation_ids
-        }),
-    )?;
+    let evidence = crate::cell::export(context, &instance)?;
+    let recorded = |pointer: &str, field: &str| -> Result<Vec<String>> {
+        expect::array(&evidence, pointer)?
+            .iter()
+            .map(|entry| expect::string(entry, field).map(str::to_owned))
+            .collect()
+    };
+    let activity = recorded("/content/activity", "/id")?;
+    let artifacts = recorded("/content/artifacts", "/operation_id")?;
     if !expect::string(&evidence, "/digest")?.starts_with("sha256:")
-        || expect::array(&evidence, "/content/journal")?.len() != 7
-        || expect::array(&evidence, "/content/artifacts")?.len() != 7
+        || operation_ids.len() != 7
+        || !operation_ids.iter().all(|id| {
+            activity.iter().any(|seen| seen == id) && artifacts.iter().any(|seen| seen == id)
+        })
     {
         bail!("native exec evidence is incomplete: {evidence}");
     }

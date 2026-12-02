@@ -616,7 +616,7 @@ fn run_scoped(context: &GateContext, projection_only: bool, transfer: bool) -> R
         "run_finish",
         json!({"request_id":"20852","run_id":EXPERIMENT}),
     );
-    let evidence = crate::cell::evidence(&mut client, json!({"run_id":EXPERIMENT,}));
+    let evidence = crate::cell::export(context, INSTANCE);
     if let Ok(value) = &evidence {
         save(&directory, "evidence", value)?;
     }

@@ -820,9 +820,6 @@
             "null"
           ]
         },
-        "experiment_id": {
-          "type": "string"
-        },
         "id": {
           "type": "string"
         },
@@ -851,9 +848,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "session_id": {
-          "type": "string"
-        },
         "started_at_unix": {
           "format": "int64",
           "type": [
@@ -865,8 +859,6 @@
       "required": [
         "id",
         "instance_id",
-        "experiment_id",
-        "session_id",
         "principal_id",
         "sequence",
         "kind",
@@ -906,38 +898,40 @@
     },
     "EvidenceBundleContent": {
       "additionalProperties": false,
+      "description": "One cell's recorded activity, exported as a file by `storm export` and\nsaved when a cell is removed. It covers every finished action from\nsequence 1 through `through_sequence`, so the same activity always gives\nthe same bytes.",
       "properties": {
-        "api_version": {
-          "type": "string"
-        },
-        "artifacts": {
-          "items": {
-            "$ref": "#/$defs/EvidenceArtifact"
-          },
-          "type": "array"
-        },
-        "experiment": {
-          "$ref": "#/$defs/Experiment"
-        },
-        "instance": {
-          "$ref": "#/$defs/EvidenceInstance"
-        },
-        "journal": {
+        "activity": {
+          "description": "Every exported action, in sequence order.",
           "items": {
             "$ref": "#/$defs/EvidenceAction"
           },
           "type": "array"
         },
-        "revision": {
-          "$ref": "#/$defs/PublishedRevision"
+        "api_version": {
+          "type": "string"
+        },
+        "artifacts": {
+          "description": "The result of every exported action that recorded one.",
+          "items": {
+            "$ref": "#/$defs/EvidenceArtifact"
+          },
+          "type": "array"
+        },
+        "cell": {
+          "$ref": "#/$defs/EvidenceCell"
         },
         "revisions": {
-          "default": [],
-          "description": "Immutable configurations actually used by the journal, including earlier cell generations.",
+          "description": "Immutable configurations the exported actions and captures used.",
           "items": {
             "$ref": "#/$defs/PublishedRevision"
           },
           "type": "array"
+        },
+        "through_sequence": {
+          "description": "The last exported sequence: every action up to it is finished, and the\nnext one (if any) was still pending or running.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "workspace_captures": {
           "description": "Explicit, immutable captures of cell-owned tasks; tasks may continue running.",
@@ -953,80 +947,29 @@
       "required": [
         "api_version",
         "workspace_id",
-        "experiment",
-        "instance",
-        "revision",
-        "journal",
-        "artifacts"
+        "cell",
+        "through_sequence",
+        "activity",
+        "artifacts",
+        "revisions"
       ],
       "type": "object"
     },
-    "EvidenceInstance": {
+    "EvidenceCell": {
       "additionalProperties": false,
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "lock_digest": {
-          "type": "string"
-        },
-        "revision_digest": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "revision_digest",
-        "lock_digest"
-      ],
-      "type": "object"
-    },
-    "Experiment": {
-      "additionalProperties": false,
-      "properties": {
-        "closed_at_unix": {
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "created_at_unix": {
-          "format": "int64",
-          "type": "integer"
-        },
-        "id": {
-          "type": "string"
-        },
         "instance_id": {
           "type": "string"
         },
-        "owner_principal_id": {
-          "type": "string"
-        },
-        "phase": {
-          "$ref": "#/$defs/ExperimentPhase"
-        },
-        "workspace_id": {
+        "name": {
           "type": "string"
         }
       },
       "required": [
-        "id",
-        "workspace_id",
-        "instance_id",
-        "owner_principal_id",
-        "phase",
-        "created_at_unix"
+        "name",
+        "instance_id"
       ],
       "type": "object"
-    },
-    "ExperimentPhase": {
-      "enum": [
-        "active",
-        "closed"
-      ],
-      "type": "string"
     },
     "LinkKind": {
       "enum": [
@@ -1259,7 +1202,8 @@
         "component_logs",
         "authentication_conformance",
         "authentication_protected_spend",
-        "authentication_replay"
+        "authentication_replay",
+        "workspace_capture"
       ],
       "type": "string"
     },
@@ -1444,6 +1388,7 @@
       "additionalProperties": false,
       "properties": {
         "capture_id": {
+          "description": "Also the ID of the capture's action in the cell's activity.",
           "type": "string"
         },
         "component": {
@@ -1470,9 +1415,6 @@
         "revision_digest": {
           "type": "string"
         },
-        "run_id": {
-          "type": "string"
-        },
         "snapshot": {
           "$ref": "#/$defs/TaskCapture"
         },
@@ -1482,7 +1424,6 @@
       },
       "required": [
         "capture_id",
-        "run_id",
         "principal_id",
         "instance_id",
         "instance_key",
@@ -1500,7 +1441,7 @@
   "additionalProperties": false,
   "properties": {
     "byte_length": {
-      "format": "uint32",
+      "format": "uint64",
       "minimum": 0,
       "type": "integer"
     },

@@ -51,6 +51,9 @@ pub enum OperationKind {
     AuthenticationConformance,
     AuthenticationProtectedSpend,
     AuthenticationReplay,
+    // A workspace task snapshot Proofstorm records itself; never sent to the
+    // runtime. The bulk content is exported with the cell's activity.
+    WorkspaceCapture,
 }
 
 impl OperationKind {

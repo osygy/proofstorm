@@ -62,7 +62,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         "run_finish",
         json!({"request_id":"4597","run_id":EXPERIMENT}),
     );
-    if let Ok(export) = crate::cell::evidence(&mut client, json!({"run_id":EXPERIMENT,})) {
+    if let Ok(export) = crate::cell::export(context, INSTANCE) {
         fs::write(
             directory.join("evidence.json"),
             serde_json::to_vec_pretty(&export)?,

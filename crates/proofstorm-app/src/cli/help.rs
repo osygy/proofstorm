@@ -8,7 +8,9 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
     ("Get started", &["setup", "gui", "agent open"]),
     (
         "Cells",
-        &["up", "ls", "status", "connect", "exec", "ops", "rm"],
+        &[
+            "up", "ls", "status", "connect", "exec", "ops", "export", "rm",
+        ],
     ),
     (
         "Runtime",

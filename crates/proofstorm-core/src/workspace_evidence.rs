@@ -1,4 +1,4 @@
-//! Immutable task captures, attached explicitly before a run is sealed.
+//! Immutable task captures, each recorded as an action in the cell's activity.
 use super::{TaskStart, validate_path, validate_task_id};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use schemars::JsonSchema;
@@ -189,8 +189,8 @@ fn validate_digest(digest: &str) -> Result<(), &'static str> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceEvidenceContent {
+    /// Also the ID of the capture's action in the cell's activity.
     pub capture_id: String,
-    pub run_id: String,
     pub principal_id: String,
     pub instance_id: String,
     pub instance_key: String,

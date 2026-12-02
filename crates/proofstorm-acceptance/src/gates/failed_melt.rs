@@ -167,15 +167,7 @@ pub fn run(context: &GateContext) -> Result<()> {
     )?;
     expect::equals(&closed_experiment, "/phase", &Value::from("closed"))?;
 
-    let evidence = crate::cell::evidence(
-        &mut client,
-        json!({
-            "run_id": EXPERIMENT,
-            "include_oracle_artifacts": false,
-
-            "artifact_operation_ids": ["failed-melt-pay", "failed-melt-pay-observe", "failed-melt-mint-observe", "failed-melt-receive-observe"]
-        }),
-    )?;
+    let evidence = crate::cell::export(context, INSTANCE)?;
     if !expect::string(&evidence, "/digest")?.starts_with("sha256:") {
         bail!("failed melt evidence was not exported: {evidence}");
     }

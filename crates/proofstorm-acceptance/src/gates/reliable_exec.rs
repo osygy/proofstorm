@@ -239,10 +239,7 @@ pub fn run(context: &GateContext) -> Result<()> {
             "run_finish",
             json!({"request_id":"8498","run_id":EXPERIMENT}),
         )?;
-        let evidence = crate::cell::evidence(
-            &mut client,
-            json!({"run_id":EXPERIMENT,"artifact_operation_ids":["private","projection","format-failure","native-exit","deadline","cancel","once"]}),
-        )?;
+        let evidence = crate::cell::export(context, INSTANCE)?;
         if evidence.to_string().contains(canary) {
             bail!("evidence export disclosed private output");
         }

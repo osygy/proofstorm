@@ -23,6 +23,8 @@ mod capture;
 mod component_reference;
 mod create;
 mod diagnostics;
+mod export;
+pub use export::write_export;
 mod edit;
 mod planning;
 pub use planning::{PreparedPlan, prepare_plan};
@@ -39,7 +41,7 @@ mod execute;
 mod workspace_fixture;
 pub use execute::NativeExecutionRequest;
 mod upload;
-pub use capture::{WorkspaceCaptureReceipt, WorkspaceCaptureRequest};
+pub use capture::{CaptureSummary, WorkspaceCaptureReceipt, WorkspaceCaptureRequest};
 pub use upload::WorkspaceUploadRequest;
 pub(crate) use upload::read_local_file;
 mod identity;
@@ -67,6 +69,10 @@ pub struct CellView {
     pub activity: Vec<Activity>,
     pub next_sequence: Option<u64>,
     pub observed_at_unix: i64,
+    /// After removal: the file holding the cell's whole activity, saved just
+    /// before the store purged it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_file: Option<std::path::PathBuf>,
 }
 
 impl Cells {

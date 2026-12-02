@@ -569,3 +569,235 @@ fn admission_reads_the_last_sequence_from_an_index() {
         "{plan}"
     );
 }
+
+#[test]
+fn a_cell_export_stops_before_unfinished_work_and_repeats_byte_for_byte() {
+    let store = Store::memory().unwrap();
+    seed(&store);
+    store
+        .grant("workspace", "sender", Capability::CellStatus)
+        .unwrap();
+    let finish = |id: &str, body: &str| {
+        store
+            .record_operation_result(
+                "workspace",
+                id,
+                OperationPhase::Succeeded,
+                json!({"out": body}),
+            )
+            .unwrap();
+    };
+    submit(&store, "sender", "", "one");
+    submit(&store, "receiver", "", "two");
+    submit(&store, "sender", "", "three");
+    finish("one", "first-output");
+    finish("three", "third-output");
+
+    // "two" is still pending, so the export stops before it, even though
+    // "three" after it has finished.
+    let export = store
+        .cell_export("workspace", "sender", "instance")
+        .unwrap();
+    let content = &export.bundle.content;
+    assert_eq!(content.through_sequence, 1);
+    assert_eq!(
+        content
+            .activity
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect::<Vec<_>>(),
+        ["one"]
+    );
+    assert_eq!(export.still_running, ["two"]);
+
+    // Admitting more work changes nothing until something finishes.
+    submit(&store, "receiver", "", "four");
+    let again = store
+        .cell_export("workspace", "sender", "instance")
+        .unwrap();
+    assert_eq!(again.bundle, export.bundle);
+    assert_eq!(again.still_running, ["two", "four"]);
+
+    finish("two", "second-output");
+    finish("four", "fourth-output");
+    let complete = store
+        .cell_export("workspace", "sender", "instance")
+        .unwrap();
+    let content = &complete.bundle.content;
+    assert!(complete.still_running.is_empty());
+    assert_eq!(content.through_sequence, 4);
+    assert_eq!(
+        content
+            .activity
+            .iter()
+            .map(|a| (a.id.as_str(), a.principal_id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("one", "sender"),
+            ("two", "receiver"),
+            ("three", "sender"),
+            ("four", "receiver")
+        ]
+    );
+    assert_eq!(content.artifacts.len(), 4, "every result is in the file");
+    assert_eq!(
+        content
+            .revisions
+            .iter()
+            .map(|r| r.digest.as_str())
+            .collect::<Vec<_>>(),
+        ["revision"]
+    );
+    assert_eq!(content.cell.instance_id, "instance");
+    // The operator's view keeps author-only records whole, whoever exports,
+    // but never runtime-only fields.
+    let encoded = serde_json::to_string(&complete.bundle).unwrap();
+    assert!(encoded.contains("second-output") && encoded.contains("\"method\":\"list\""));
+    assert!(!encoded.contains("instance-key") && !encoded.contains("resource_name"));
+    assert_eq!(
+        complete.bundle.digest,
+        proofstorm_core::digest_json(&complete.bundle.content)
+    );
+}
+
+fn record_local(
+    store: &Store,
+    actor: &str,
+    id: &str,
+    result: &serde_json::Value,
+) -> Result<CellOperation, StoreError> {
+    store.record_local_action(
+        "workspace",
+        actor,
+        &LocalAction {
+            instance_id: "instance",
+            id,
+            kind: OperationKind::Whisper,
+            capability: Capability::ComponentExecLive,
+            request: &json!({"action":{"method":"note"}}),
+            result,
+        },
+    )
+}
+
+#[test]
+fn a_local_action_is_admitted_in_sequence_already_finished_and_retries_return_the_first_record() {
+    let store = Store::memory().unwrap();
+    seed(&store);
+    store
+        .grant("workspace", "sender", Capability::CellStatus)
+        .unwrap();
+    submit(&store, "sender", "", "remote");
+    let local = record_local(&store, "receiver", "local", &json!({"note": "first"})).unwrap();
+    assert_eq!(local.sequence, 2, "next sequence after the pending action");
+    assert_eq!(local.phase, OperationPhase::Succeeded);
+    assert_eq!(local.principal_id, "receiver");
+    assert_eq!(local.revision_digest, "revision");
+    assert_eq!(local.completed_at_unix, Some(local.accepted_at_unix));
+    assert_eq!(
+        local.artifact.as_ref().unwrap().content,
+        json!({"note": "first"})
+    );
+    assert_eq!(
+        store.operation_unchecked("workspace", "local").unwrap(),
+        local,
+        "the stored record matches the returned one"
+    );
+    assert_eq!(
+        store
+            .active_operations("workspace", "instance")
+            .unwrap()
+            .iter()
+            .map(|operation| operation.id.as_str())
+            .collect::<Vec<_>>(),
+        ["remote"],
+        "a local action is never in flight"
+    );
+
+    // An exact retry returns the first record, even with a newer result.
+    assert_eq!(
+        record_local(&store, "receiver", "local", &json!({"note": "second"})).unwrap(),
+        local
+    );
+    // The same ID with another request, or from another agent, is a conflict.
+    assert!(matches!(
+        store.record_local_action(
+            "workspace",
+            "receiver",
+            &LocalAction {
+                instance_id: "instance",
+                id: "local",
+                kind: OperationKind::Whisper,
+                capability: Capability::ComponentExecLive,
+                request: &json!({"action":{"method":"other"}}),
+                result: &json!({}),
+            },
+        ),
+        Err(StoreError::IdempotencyConflict { .. })
+    ));
+    assert!(matches!(
+        record_local(&store, "sender", "local", &json!({})),
+        Err(StoreError::Conflict { .. })
+    ));
+
+    // It is exported in sequence once the actions before it finish.
+    let early = store
+        .cell_export("workspace", "sender", "instance")
+        .unwrap();
+    assert!(early.bundle.content.activity.is_empty());
+    assert_eq!(early.still_running, ["remote"]);
+    store
+        .record_operation_result("workspace", "remote", OperationPhase::Succeeded, json!({}))
+        .unwrap();
+    let export = store
+        .cell_export("workspace", "sender", "instance")
+        .unwrap();
+    assert_eq!(
+        export
+            .bundle
+            .content
+            .activity
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["remote", "local"]
+    );
+    assert_eq!(
+        export.bundle.content.artifacts[1].artifact,
+        local.artifact.unwrap()
+    );
+}
+
+#[test]
+fn a_local_action_is_refused_without_permission_over_the_limit_or_in_a_closing_cell() {
+    let store = Store::memory().unwrap();
+    seed(&store);
+    store
+        .revoke("workspace", "stranger", Capability::ComponentExecLive)
+        .unwrap();
+    assert!(matches!(
+        record_local(&store, "stranger", "denied", &json!({})),
+        Err(StoreError::AccessDenied { .. })
+    ));
+    let oversized = json!({"body": "x".repeat(MAX_ARTIFACT_BYTES)});
+    assert!(matches!(
+        record_local(&store, "sender", "oversized", &oversized),
+        Err(StoreError::ArtifactTooLarge { .. })
+    ));
+    assert!(matches!(
+        record_local(&store, "sender", "bad id!", &json!({})),
+        Err(StoreError::Validation(_))
+    ));
+    store
+        .begin_instance_close("workspace", "sender", "instance")
+        .unwrap();
+    assert!(record_local(&store, "sender", "late", &json!({})).is_err());
+    assert!(matches!(
+        store.operation_unchecked("workspace", "late"),
+        Err(StoreError::NotFound { .. })
+    ));
+    assert!(matches!(
+        store.operation_unchecked("workspace", "oversized"),
+        Err(StoreError::NotFound { .. })
+    ));
+}

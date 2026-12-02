@@ -5,10 +5,12 @@ use kube::{
     Api, ResourceExt,
     api::{DeleteParams, ListParams, Preconditions},
 };
-use proofstorm_core::{Capability, CellInstance, CellInstanceStatus, PublishedRevision};
+use proofstorm_core::{
+    Capability, CellInstance, CellInstanceStatus, OperationPhase, PublishedRevision,
+};
 use proofstorm_kube::ProofstormCell;
 use proofstorm_store::{LifecycleGuard, RuntimeBinding, Store, StoreError};
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 /// Wait up to a minute for another lifecycle transition (create, edit, close).
 /// Image pulls happen before the guard, so transitions under it are short.
@@ -121,8 +123,66 @@ pub async fn reconcile_name(
     }
     runtime.verify_absent(instance.clone()).await?;
     remove_receipts(runtime, &instance, binding.as_ref()).await?;
+    save_history(store, &instance)?;
     store.purge_cell(&instance)?;
     Ok(true)
+}
+
+/// Where a removed cell's history file is saved: `<cell>-<instance_id>.json`
+/// (`<instance_id>.json` for an unnamed cell) in the store's history
+/// directory. None for an in-memory store.
+pub fn history_file(
+    store: &Store,
+    name: &str,
+    instance_id: &str,
+) -> Result<Option<PathBuf>, Error> {
+    let file = if name == instance_id {
+        format!("{instance_id}.json")
+    } else {
+        format!("{name}-{instance_id}.json")
+    };
+    Ok(store
+        .history_directory()?
+        .map(|directory| directory.join(file)))
+}
+
+/// Save the cell's whole activity, the same file `storm export` writes, just
+/// before the purge. The runtime is verified gone, so an action still in
+/// flight can never finish: record it cancelled first so the file is not cut
+/// short. A failed write stops the removal; retrying writes it again.
+/// Lifecycle only: call it after the runtime is verified gone. Returns the
+/// file, or None for an in-memory store.
+pub fn save_history(store: &Store, instance: &CellInstance) -> Result<Option<PathBuf>, Error> {
+    let workspace = &instance.workspace_id;
+    for operation in store.active_operations(workspace, &instance.id)? {
+        crate::journal::record(
+            store,
+            workspace,
+            &operation,
+            OperationPhase::Cancelled,
+            serde_json::json!({"code":"cell_removed_without_runtime_result",
+                "message":"the cell's runtime was verified gone before a terminal result was observed",
+                "cleanup_verified":true}),
+        )?;
+    }
+    let (name, export) = store.history_export(instance)?;
+    let Some(path) = history_file(store, &name, &instance.id)? else {
+        return Ok(None);
+    };
+    let failed = |error: std::io::Error| {
+        Error::problem(
+            "history_write_failed",
+            format!(
+                "Could not save the cell's activity to {}: {error}. Nothing was removed; free space or fix permissions, then remove the cell again",
+                path.display()
+            ),
+        )
+    };
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory).map_err(failed)?;
+    }
+    crate::cell::write_export(&path, &export.bundle).map_err(failed)?;
+    Ok(Some(path))
 }
 
 /// Existing desired revisions are resumable; deleted cells are not resurrected by retries.

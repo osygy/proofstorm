@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 use crate::{GateContext, cell, json as expect, native::omit_native_request_source};
@@ -175,19 +175,9 @@ pub fn run(context: &GateContext) -> Result<()> {
         "run_finish",
         json!({"request_id":"13809","run_id": experiment}),
     )?;
-    let evidence = crate::cell::evidence(
-        &mut client,
-        json!({
-            "run_id": experiment, "include_oracle_artifacts": false,
-            "artifact_operation_ids": ["compose-pay", "compose-pay-observe", "compose-claim-observe", "external-invoice", "external-claim", "external-claim-observe"]
-        }),
-    )?;
+    let evidence = crate::cell::export(context, &instance)?;
     let mut generated_evidence = evidence.clone();
-    let journal = generated_evidence
-        .pointer_mut("/content/journal")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| anyhow!("exported evidence has no journal"))?;
-    omit_native_request_source(journal);
+    crate::native::omit_caller_material(&mut generated_evidence)?;
     assert_no_invoice(
         &generated_evidence,
         "evidence outside caller-supplied native requests",

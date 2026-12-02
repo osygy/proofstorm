@@ -1,6 +1,6 @@
 {
   "api_version": "proofstorm/configuration-coverage/v1alpha1",
-  "catalog_digest": "sha256:7cc05c882bc0d556a6652a6b4214fdf47244a40e92ca66cd0a84f4c704a32846",
+  "catalog_digest": "sha256:9c29655e842d771266d8433ac34ed5654ff2da202eb9f2cb6ac3699a57ab0213",
   "entries": [
     {
       "implementation": "bark-server",

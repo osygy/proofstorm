@@ -39,6 +39,7 @@ pub const fn action_title(kind: OperationKind) -> &'static str {
         OperationKind::AuthenticationConformance => "Test authentication",
         OperationKind::AuthenticationProtectedSpend => "Test authenticated spend",
         OperationKind::AuthenticationReplay => "Test authentication replay",
+        OperationKind::WorkspaceCapture => "Capture workspace",
     }
 }
 #[must_use]
@@ -105,8 +106,6 @@ pub fn tool_title(name: &str) -> Option<&'static str> {
         "operation_status" => "Check operation status",
         "operation_wait" => "Wait for operation",
         "operation_cancel" => "Cancel operation",
-        "evidence_export" => "Export evidence",
-        "evidence_section_read" => "View evidence section",
         "wallet_balance" => action_title(OperationKind::WalletBalance),
         _ => return None,
     })

@@ -720,7 +720,8 @@
         "component_logs",
         "authentication_conformance",
         "authentication_protected_spend",
-        "authentication_replay"
+        "authentication_replay",
+        "workspace_capture"
       ]
     },
     "OperationPhase": {

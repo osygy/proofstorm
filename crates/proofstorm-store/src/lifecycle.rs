@@ -254,6 +254,7 @@ impl Store {
             }
         }
         for table in [
+            "workspace_evidence",
             "actions",
             "sessions",
             "experiments",

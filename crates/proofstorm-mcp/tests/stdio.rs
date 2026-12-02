@@ -98,9 +98,13 @@ fn assert_resource_contract(client: &mut McpClient) {
     expect::equals(
         &templates,
         "/resourceTemplates/0/uriTemplate",
-        &Value::from("proofstorm://evidence/{run_id}/{digest}{?oracles,artifacts}"),
+        &Value::from("proofstorm://candidate-build/{candidate_id}/record{?path,offset,digest}"),
     )
-    .expect("evidence resource template");
+    .expect("candidate record resource template");
+    assert!(
+        !templates.to_string().contains("proofstorm://evidence/"),
+        "evidence is exported with storm export, not an MCP resource"
+    );
 
     let missing_resource = client
         .request_error("resources/read", json!({"uri": "proofstorm://unknown"}))

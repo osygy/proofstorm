@@ -32,15 +32,10 @@ mod status_search;
 pub use activity_search::ActivitySearchRequest;
 mod operation_read;
 pub use operation_read::OperationReadRequest;
-mod evidence;
 mod input_error;
 mod output_guidance;
 mod tool_error;
 mod tool_schema;
-pub use evidence::{
-    EvidenceExportRequest, EvidenceExportResponse, EvidenceSection, EvidenceSectionReadRequest,
-    EvidenceSectionReadResponse,
-};
 
 use proofstorm_app::runtime::missing_action_artifact;
 #[cfg(test)]
@@ -920,7 +915,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "workspace_capture",
-        description = "Attach an immutable workspace task snapshot to an open run in the same cell. selection contains task_id, optional output_paths relative to output/<task_id>, and include_logs (default false). Includes captured source, task command/environment, task state, control mailbox and current controller receipts; selected files and logs are raw data shared with run readers. Does not stop or wait for the task. Files are observed sequentially; this is not an atomic application checkpoint. Retry the entire request unchanged for the same capture. Finish after its receipt, then evidence_export includes captures automatically. Download its resource before cell removal, which purges local run history. Returns metadata only; use evidence_section_read section workspace_capture with capture_id and a JSON pointer after run_finish. Limits: 64 output paths, 4096 files, 24 MiB file content and 40 MiB total capture. Missing, linked, oversized or changing selected files fail the capture."
+        description = "Record an immutable workspace task snapshot as your action in the cell's activity. selection contains task_id, optional output_paths relative to output/<task_id>, and include_logs (default false). Includes captured source, task command/environment, task state, control mailbox and current controller receipts; selected files and logs are raw data the operator receives in storm export. Does not stop or wait for the task. Files are observed sequentially; this is not an atomic application checkpoint. Retry the entire request unchanged for the same capture. Returns the capture's sequence and a summary (the action's ID is capture_id); file bodies are not returned. Cell removal purges it after saving the cell's history file. Limits: 64 output paths, 4096 files, 24 MiB file content and 40 MiB total capture. Missing, linked, oversized or changing selected files fail the capture."
     )]
     async fn proofstorm_workspace_capture(
         &self,
@@ -1005,7 +1000,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "cell_remove",
-        description = "Finish a named cell: revoke actions, collect owned work and verify teardown. Export evidence first. Returns complete, requested_timeout_seconds, effective_timeout_seconds and a verified teardown_receipt. Each call waits at most 30 seconds; complete=false is progress, so repeat with the same name and expected_instance_key. Exact retries verify absence even after records are removed. A replaced cell is never closed by an old request."
+        description = "Finish a named cell: revoke actions, collect owned work and verify teardown. Removal saves the cell's whole activity to a history file for the operator, then deletes it from the store. Returns complete, requested_timeout_seconds, effective_timeout_seconds and a verified teardown_receipt. Each call waits at most 30 seconds; complete=false is progress, so repeat with the same name and expected_instance_key. Exact retries verify absence even after records are removed. A replaced cell is never closed by an old request."
     )]
     async fn proofstorm_cell_remove(
         &self,
@@ -1443,7 +1438,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "run_finish",
-        description = "Finish a run after its actions are terminal. Proofstorm first reconciles completed runtime actions into the journal; if any are still active, wait for the returned operation IDs. Finalization order: operation waits, run_finish, evidence_export; sessions do not block finalization"
+        description = "Finish a run after its actions are terminal. Proofstorm first reconciles completed runtime actions into the journal; if any are still active, wait for the returned operation IDs. Finalization order: operation waits, then run_finish; sessions do not block finalization"
     )]
     async fn proofstorm_run_finish(
         &self,
@@ -1954,28 +1949,6 @@ impl ProofstormMcp {
         }
         Ok(())
     }
-
-    #[tool(
-        name = "evidence_export",
-        description = "Export deterministic evidence for a closed experiment, including offline archives. Every action and artifact descriptor is in the journal; select optional full bodies with artifact_operation_ids. No journal-count or bundle-size admission cap. Bulk content stays at resource_uri; use evidence_section_read for bounded inspection"
-    )]
-    fn proofstorm_evidence_export(
-        &self,
-        Parameters(request): Parameters<EvidenceExportRequest>,
-    ) -> Result<Json<EvidenceExportResponse>, ErrorData> {
-        self.export_evidence(&request)
-    }
-
-    #[tool(
-        name = "evidence_section_read",
-        description = "Read one bounded semantic section of a closed experiment's deterministic evidence bundle. Use JSON Pointer for large revision, lock, or artifact documents"
-    )]
-    fn proofstorm_evidence_section_read(
-        &self,
-        Parameters(request): Parameters<EvidenceSectionReadRequest>,
-    ) -> Result<Json<EvidenceSectionReadResponse>, ErrorData> {
-        self.read_evidence_section(request)
-    }
 }
 
 struct TopologySummary {
@@ -2203,7 +2176,7 @@ impl ServerHandler for ProofstormMcp {
             env!("CARGO_PKG_NAME"),
             env!("CARGO_PKG_VERSION"),
         ))
-        .with_instructions("One Proofstorm toolset covers discovery, cells, native execution, lifecycle, faults and evidence. Read catalog entries for exact versions, configuration and native CLI guidance. Preview optionally with cell_plan; submit full specifications, stable-ID patches or bound plans through cell_up. Copy desired_generation and instance_key from cell_inspect to fence edits. Reuse the entire request and request_id for exact retries. Acceptance is separate from readiness: use cell_wait and component status. Use cell_exec for native commands; verify native exit, process cleanup and application effects separately. Stop/start/restart through component controls; use network_partition, network_probe and network_heal for faults. Sessions and runs are automatic; optional run_start/run_finish group sealed evidence without stopping the cell. Use environment_read and session_list to discover records; scan/filter/search first, then read exact configuration or operation pointers and slices. Follow continuations even on empty pages and retain digests. Move long strings such as tokens, invoices and addresses between commands with whispers: save output with the cell_exec whisper field, then write {{name}} in argv, script or stdin (\\{{ for a literal {{); whispers stay private unless shared. Export evidence after run_finish and before cell_remove; removal deletes cell-owned state. Permissions and runtime availability filter this same contract; no profile switching is required.")
+        .with_instructions("One Proofstorm toolset covers discovery, cells, native execution, lifecycle, faults and evidence. Read catalog entries for exact versions, configuration and native CLI guidance. Preview optionally with cell_plan; submit full specifications, stable-ID patches or bound plans through cell_up. Copy desired_generation and instance_key from cell_inspect to fence edits. Reuse the entire request and request_id for exact retries. Acceptance is separate from readiness: use cell_wait and component status. Use cell_exec for native commands; verify native exit, process cleanup and application effects separately. Stop/start/restart through component controls; use network_partition, network_probe and network_heal for faults. Sessions and runs are automatic; optional run_start/run_finish group sealed evidence without stopping the cell. Use environment_read and session_list to discover records; scan/filter/search first, then read exact configuration or operation pointers and slices. Follow continuations even on empty pages and retain digests. Move long strings such as tokens, invoices and addresses between commands with whispers: save output with the cell_exec whisper field, then write {{name}} in argv, script or stdin (\\{{ for a literal {{); whispers stay private unless shared. Every action is recorded in the cell's activity; the operator exports it with storm export, and removal saves it to a history file before deleting cell-owned state. Permissions and runtime availability filter this same contract; no profile switching is required.")
     }
 
     async fn list_resource_templates(
@@ -2212,15 +2185,6 @@ impl ServerHandler for ProofstormMcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
         Ok(ListResourceTemplatesResult::with_all_items(vec![
-            ResourceTemplate::new(
-                "proofstorm://evidence/{run_id}/{digest}{?oracles,artifacts}",
-                "proofstorm-evidence-bundle",
-            )
-            .with_title("Proofstorm evidence bundle")
-            .with_description(
-                "Complete deterministic evidence bundle identified by a manifest returned from evidence_export",
-            )
-            .with_mime_type("application/vnd.proofstorm.evidence.v1alpha1+json"),
             ResourceTemplate::new("proofstorm://candidate-build/{candidate_id}/record{?path,offset,digest}", "proofstorm-candidate-build-record")
                 .with_description("Read frozen source, recipe and build evidence by JSON pointer; follow next_uri for complete text")
                 .with_mime_type("application/json"),
@@ -2305,7 +2269,10 @@ impl ServerHandler for ProofstormMcp {
             ])
             .into());
         }
-        self.read_evidence_resource(request)
+        Err(ErrorData::resource_not_found(
+            "unknown Proofstorm resource URI",
+            None,
+        ))
     }
 }
 
@@ -3305,7 +3272,15 @@ mod tests {
     }
 
     pub(super) fn seeded_store() -> Store {
-        let store = Store::memory().expect("store");
+        seed(Store::memory().expect("store"))
+    }
+
+    /// The same seeded store in a database file, for history files.
+    pub(super) fn seeded_store_at(path: &std::path::Path) -> Store {
+        seed(Store::open(path).expect("store"))
+    }
+
+    fn seed(store: Store) -> Store {
         store
             .put_workspace(&Workspace {
                 id: "alpha".into(),
@@ -4389,7 +4364,7 @@ mod tests {
             service.tool_names().into_iter().collect::<BTreeSet<_>>(),
             expected
         );
-        assert_eq!(expected.len(), 47);
+        assert_eq!(expected.len(), 45);
         assert_optional_tracking(&service);
         let wire=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"tools":service.tool_router.list_all()}})).unwrap();
         eprintln!(

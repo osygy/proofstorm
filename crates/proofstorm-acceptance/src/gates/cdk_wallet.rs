@@ -575,7 +575,7 @@ pub fn run_with_fee(context: &GateContext, input_fee_ppk: u64) -> Result<()> {
         "run_finish",
         json!({"request_id":"22076","run_id":EXPERIMENT}),
     );
-    let evidence = crate::cell::evidence(&mut client, json!({"run_id":EXPERIMENT,}));
+    let evidence = crate::cell::export(context, INSTANCE);
     if let Ok(export) = &evidence {
         save(&directory, "evidence", export)?;
     }

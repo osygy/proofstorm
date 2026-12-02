@@ -1,11 +1,15 @@
 //! Cell lifecycle helpers shared by every gate.
 
-use std::{thread::sleep, time::Duration};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    thread::sleep,
+    time::Duration,
+};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-use crate::{McpClient, json as expect};
+use crate::{GateContext, McpClient, json as expect};
 
 /// Poll `cell_inspect` until the cell reports `phase`.
 ///
@@ -336,20 +340,29 @@ pub fn assert_retired_wallet_routes(client: &mut McpClient) -> Result<()> {
     Ok(())
 }
 
-/// Assemble immutable bulk evidence locally for scientific assertions.
-pub fn evidence(client: &mut McpClient, request: Value) -> Result<Value> {
-    let mut manifest = client.call("evidence_export", request)?;
-    let resource = client.request(
-        "resources/read",
-        json!({"uri":expect::string(&manifest,"/resource_uri")?}),
-    )?;
-    let content: Value = serde_json::from_str(expect::string(&resource, "/contents/0/text")?)?;
-    anyhow::ensure!(
-        manifest["digest"] == content["digest"],
-        "export resource digest differs"
+/// Export a cell's recorded activity with the product CLI (`storm export`)
+/// and read the written file back. Gates export after their actions finished,
+/// so an export that stopped before unfinished work is a failure.
+pub fn export(context: &GateContext, cell: &str) -> Result<Value> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let directory = context.work().join("exports");
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join(format!(
+        "{cell}-{}.json",
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = path.to_str().context("export path is not UTF-8")?;
+    let summary = context.cli(&["export", cell, "--out", file])?;
+    let bundle: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    ensure!(
+        summary["digest"] == bundle["digest"] && summary["byte_length"] == bundle["byte_length"],
+        "export summary differs from its file: {summary}"
     );
-    manifest["content"] = content["content"].clone();
-    Ok(manifest)
+    ensure!(
+        summary["still_running"].as_array().is_some_and(Vec::is_empty),
+        "export stopped before unfinished actions: {summary}"
+    );
+    Ok(bundle)
 }
 
 pub fn assert_tool_absent(client: &mut McpClient, name: &str) -> Result<()> {

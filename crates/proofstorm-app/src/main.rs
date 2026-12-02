@@ -8,7 +8,7 @@ use proofstorm_core::{
     native::{NativeCommand, NativeOutput, OutputMode},
 };
 use proofstorm_store::Store;
-use std::{fmt::Write, time::Duration};
+use std::{fmt::Write, path::PathBuf, time::Duration};
 mod cli_output;
 
 mod cli;
@@ -65,6 +65,7 @@ async fn run() -> Result<()> {
         Command::Exec { .. } => ("exec", Some("Running cell command")),
         Command::Result { .. } => ("result", Some("Reading operation result")),
         Command::Sync { .. } => ("sync", Some("Syncing cell activity")),
+        Command::Export { .. } => ("export", Some("Exporting cell activity")),
         Command::Connect { .. } => ("connect", Some("Opening cell connection")),
         Command::Version { .. } | Command::CheckoutRegister { .. } | Command::GuiServe { .. } => {
             ("internal", None)
@@ -682,6 +683,28 @@ async fn run() -> Result<()> {
             }
             tokio::select! {_=tokio::signal::ctrl_c()=>break,()=tokio::time::sleep(Duration::from_secs(2))=>{}}
         },
+        Command::Export { name, out } => {
+            let export = cells.export(&name).await?;
+            let content = &export.bundle.content;
+            let path = out.unwrap_or_else(|| {
+                PathBuf::from(format!(
+                    "{}-{}.json",
+                    content.cell.name, content.cell.instance_id
+                ))
+            });
+            proofstorm_app::cell::write_export(&path, &export.bundle)?;
+            output.show(&serde_json::json!({
+                "cell": content.cell.name,
+                "instance_id": content.cell.instance_id,
+                "file": path,
+                "digest": export.bundle.digest,
+                "byte_length": export.bundle.byte_length,
+                "through_sequence": content.through_sequence,
+                "action_count": content.activity.len(),
+                "artifact_count": content.artifacts.len(),
+                "still_running": export.still_running,
+            }))?;
+        }
         Command::Exec {
             name,
             component,

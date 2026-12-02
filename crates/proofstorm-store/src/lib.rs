@@ -5,11 +5,14 @@
 
 mod environment;
 pub use environment::{EnvironmentEntry, PendingObservationPage};
+mod export;
+pub use export::{CellExport, STILL_RUNNING_LIMIT};
 mod onboarding;
 mod previews;
 mod runs;
 mod workspace_evidence;
 pub use previews::CellPreview;
+pub use workspace_evidence::RecordedCapture;
 #[cfg(test)]
 #[path = "candidate_tests.rs"]
 mod candidate_tests;
@@ -47,6 +50,43 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 const MAX_ARTIFACT_BYTES: usize = 32 * 1024;
+
+/// An action Proofstorm records itself; see [`Store::record_local_action`].
+#[derive(Debug, Clone, Copy)]
+pub struct LocalAction<'a> {
+    pub instance_id: &'a str,
+    /// The action's ID, also its retry key.
+    pub id: &'a str,
+    pub kind: OperationKind,
+    pub capability: Capability,
+    pub request: &'a serde_json::Value,
+    pub result: &'a serde_json::Value,
+}
+
+/// The result of an action recorded already finished, and anything to write
+/// in the same transaction as its admission (a capture's bulk content).
+struct Finished<'a> {
+    artifact: OperationArtifact,
+    attach: &'a dyn Fn(&Connection) -> Result<(), StoreError>,
+}
+
+/// A recorded result, refused whole when it is over the artifact limit.
+fn operation_artifact(content: serde_json::Value) -> Result<OperationArtifact, StoreError> {
+    let encoded = serde_json::to_vec(&content)?;
+    let too_large = || StoreError::ArtifactTooLarge {
+        actual: encoded.len(),
+        maximum: MAX_ARTIFACT_BYTES,
+    };
+    if encoded.len() > MAX_ARTIFACT_BYTES {
+        return Err(too_large());
+    }
+    Ok(OperationArtifact {
+        media_type: "application/json".into(),
+        digest: proofstorm_core::digest_json(&content),
+        byte_length: u32::try_from(encoded.len()).map_err(|_| too_large())?,
+        content,
+    })
+}
 // Admission holds the write lock while it reads this; `actions_by_instance_sequence`
 // keeps it an index lookup instead of a scan of the cell's whole history.
 const LAST_SEQUENCE: &str = "SELECT COALESCE(MAX(sequence), 0) FROM actions
@@ -1364,6 +1404,7 @@ impl Store {
             idempotency_key,
             capability,
             None,
+            None,
         )
     }
 
@@ -1394,6 +1435,39 @@ impl Store {
             idempotency_key,
             capability,
             Some(expected_revision),
+            None,
+        )
+    }
+
+    /// Record an action Proofstorm carried out itself, with nothing sent to the
+    /// runtime (a workspace capture, a board post or read). It is admitted
+    /// exactly like any action, with the same permission, closing-cell and
+    /// retry checks and the next sequence, but is stored already succeeded with
+    /// `result` as its artifact, so it is never in flight. A retry with the same
+    /// ID and request returns the first record, never the new result.
+    pub fn record_local_action(
+        &self,
+        workspace: &str,
+        principal: &str,
+        action: &LocalAction<'_>,
+    ) -> Result<CellOperation, StoreError> {
+        let artifact = operation_artifact(action.result.clone())?;
+        self.create_operation_inner(
+            workspace,
+            principal,
+            action.instance_id,
+            "",
+            "",
+            action.id,
+            action.kind,
+            action.request,
+            action.id,
+            action.capability,
+            None,
+            Some(Finished {
+                artifact,
+                attach: &|_| Ok(()),
+            }),
         )
     }
 
@@ -1415,6 +1489,7 @@ impl Store {
         idempotency_key: &str,
         capability: Capability,
         expected_revision: Option<&str>,
+        finished: Option<Finished<'_>>,
     ) -> Result<CellOperation, StoreError> {
         self.authorize(workspace, principal, capability)?;
         if !is_slug(operation_id) {
@@ -1569,6 +1644,9 @@ impl Store {
         if expected_revision.is_some_and(|expected| expected != revision_digest) {
             return Err(StoreError::CellUpdate {code:"cell_update_conflict", message:"Configuration changed during operation admission; retry against current configuration".into()});
         }
+        let (finished, attach) = finished.map_or((None, None), |finished| {
+            (Some(finished.artifact), Some(finished.attach))
+        });
         let operation = CellOperation {
             revision_digest,
             id: operation_id.to_owned(),
@@ -1583,17 +1661,21 @@ impl Store {
             resource_name: format!("op-{}", &digest[7..26]),
             request_digest: proofstorm_core::digest_json(request),
             request: request.clone(),
-            phase: OperationPhase::Pending,
+            phase: if finished.is_some() {
+                OperationPhase::Succeeded
+            } else {
+                OperationPhase::Pending
+            },
             accepted_at_unix: accepted_at,
-            started_at_unix: None,
-            completed_at_unix: None,
-            artifact: None,
+            started_at_unix: finished.as_ref().map(|_| accepted_at),
+            completed_at_unix: finished.as_ref().map(|_| accepted_at),
+            artifact: finished,
         };
         transaction.execute(
             "INSERT INTO actions(workspace_id, id, instance_id, experiment_id, session_id,
              principal_id, sequence, kind_json, capability_json, resource_name, request_digest,
-             request_json, phase_json, accepted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             request_json, phase_json, accepted_at, artifact_json, started_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 workspace,
                 operation_id,
@@ -1608,9 +1690,19 @@ impl Store {
                 operation.request_digest,
                 serde_json::to_string(request)?,
                 serde_json::to_string(&operation.phase)?,
-                accepted_at
+                accepted_at,
+                operation
+                    .artifact
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                operation.started_at_unix,
+                operation.completed_at_unix
             ],
         )?;
+        if let Some(attach) = attach {
+            attach(&transaction)?;
+        }
         Self::record_idempotency_in(
             &transaction,
             workspace,
@@ -1770,24 +1862,7 @@ impl Store {
         ) {
             return Ok(existing);
         }
-        let encoded = serde_json::to_vec(&content)?;
-        if encoded.len() > MAX_ARTIFACT_BYTES {
-            return Err(StoreError::ArtifactTooLarge {
-                actual: encoded.len(),
-                maximum: MAX_ARTIFACT_BYTES,
-            });
-        }
-        let artifact = OperationArtifact {
-            media_type: "application/json".into(),
-            digest: proofstorm_core::digest_json(&content),
-            byte_length: u32::try_from(encoded.len()).map_err(|_| {
-                StoreError::ArtifactTooLarge {
-                    actual: encoded.len(),
-                    maximum: MAX_ARTIFACT_BYTES,
-                }
-            })?,
-            content,
-        };
+        let artifact = operation_artifact(content)?;
         let completed_at = now_unix();
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -120,12 +120,6 @@ pub const TOOLS: &[PublicTool] = &[
     tool!("operation_status", true, [ArtifactRead]),
     tool!("operation_wait", true, [ArtifactRead]),
     tool!("operation_cancel", true, [ActionCancel]),
-    tool!("evidence_export", false, [ExperimentRead, ArtifactRead]),
-    tool!(
-        "evidence_section_read",
-        false,
-        [ExperimentRead, ArtifactRead]
-    ),
 ];
 
 #[must_use]

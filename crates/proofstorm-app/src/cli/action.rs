@@ -100,6 +100,10 @@ pub enum Action {
         name: String,
         watch: bool,
     },
+    Export {
+        name: String,
+        out: Option<PathBuf>,
+    },
     Exec {
         name: String,
         component: String,

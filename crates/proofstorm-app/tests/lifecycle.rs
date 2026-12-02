@@ -231,11 +231,8 @@ fn seed(store: &Store) {
         Capability::CellStatus,
         Capability::CellClose,
         Capability::CellConnect,
-        Capability::ExperimentCreate,
-        Capability::ExperimentRead,
-        Capability::ExperimentClose,
+        Capability::ActivityRead,
         Capability::CellOperate,
-        Capability::ExperimentRead,
         Capability::ComponentExecLive,
         Capability::ArtifactRead,
         Capability::ActionCancel,
@@ -416,7 +413,10 @@ async fn resume_observe_collect_close_and_reuse_name() {
     let first = cells.up("demo", &spec()).await.unwrap();
     let replay = cells.up("demo", &spec()).await.unwrap();
     assert_eq!(first.cell, replay.cell);
-    assert_eq!(first.sessions.sessions, replay.sessions.sessions);
+    assert!(
+        replay.agents.items.is_empty() && replay.activity.is_empty(),
+        "repeating up records no action"
+    );
     // Pending aggregate readiness must not prevent dispatch to component admission.
     let op = cells
         .exec("demo", "chain", command(), "command-one")
@@ -478,7 +478,7 @@ async fn resume_observe_collect_close_and_reuse_name() {
         *progress.lock().unwrap(),
         [
             "Checking cell identity before cleanup",
-            "Closing sessions and stopping cell actions",
+            "Stopping cell actions",
             "Requesting workload and storage cleanup",
             "Waiting for workloads and storage to disappear",
             "Cell cleanup verified",
@@ -506,7 +506,7 @@ async fn resume_observe_collect_close_and_reuse_name() {
 }
 
 #[tokio::test]
-async fn interrupted_up_resumes_and_finished_session_does_not_block_work() {
+async fn interrupted_up_resumes_and_does_not_block_work() {
     let store = Store::memory().unwrap();
     seed(&store);
     let cluster = Arc::new(Mutex::new(Cluster {
@@ -523,28 +523,11 @@ async fn interrupted_up_resumes_and_finished_session_does_not_block_work() {
     let edited = cells.up("demo", &changed).await.unwrap();
     assert_eq!(edited.runtime.as_ref().unwrap().instance.generation, 2);
     assert_eq!(edited.cell.instance_id, ready.cell.instance_id);
-    cells
-        .store
-        .finish_session(
-            "local",
-            "developer",
-            &ready.sessions.sessions[0].id,
-            "manual-release",
-        )
-        .unwrap();
     let operation = cells
         .exec("demo", "chain", command(), "command-one")
         .await
         .unwrap();
-    assert_ne!(operation.session_id, ready.sessions.sessions[0].id);
-    assert_eq!(
-        cells
-            .store
-            .session("local", "developer", &ready.sessions.sessions[0].id)
-            .unwrap()
-            .phase,
-        proofstorm_core::SessionPhase::Finished
-    );
+    assert_eq!(operation.instance_id, ready.cell.instance_id);
 }
 
 #[tokio::test]
@@ -561,8 +544,6 @@ async fn shutdown_latch_prevents_an_action_from_racing_finalization() {
         "local",
         "developer",
         &view.cell.instance_id,
-        &view.run.as_ref().unwrap().id,
-        "",
         "race",
         proofstorm_core::OperationKind::ComponentExecLive,
         &json!({"component":"chain"}),
@@ -750,7 +731,7 @@ async fn missing_runtime_with_a_remaining_namespace_does_not_claim_cleanup() {
 }
 
 #[tokio::test]
-async fn ordinary_sessions_require_no_runtime_authority_annotation() {
+async fn ordinary_actions_require_no_runtime_authority_annotation() {
     let store = Store::memory().unwrap();
     seed(&store);
     let cluster = Arc::new(Mutex::new(Cluster {
@@ -760,7 +741,6 @@ async fn ordinary_sessions_require_no_runtime_authority_annotation() {
     let cells = service(store, cluster.clone());
     let cell = cells.up("demo", &spec()).await.unwrap();
     assert_eq!(cell.cell.generation, 1);
-    assert_eq!(cell.sessions.sessions.len(), 1);
     cells
         .exec("demo", "chain", command(), "first")
         .await
@@ -771,12 +751,12 @@ async fn ordinary_sessions_require_no_runtime_authority_annotation() {
         .unwrap();
     assert!(
         cluster.lock().unwrap().conflict_lease,
-        "no session metadata patch was attempted"
+        "no runtime metadata patch was attempted"
     );
 }
 
 #[tokio::test]
-async fn two_principals_share_a_named_cell_with_independent_sessions() {
+async fn two_principals_share_a_named_cell_and_its_activity() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("shared.db");
     let store = Store::open(&path).unwrap();
@@ -804,18 +784,23 @@ async fn two_principals_share_a_named_cell_with_independent_sessions() {
         .exec("demo", "chain", command(), "bob-work")
         .await
         .unwrap();
-    assert_ne!(op_a.session_id, op_b.session_id);
     assert_eq!(op_a.principal_id, "developer");
     assert_eq!(op_b.principal_id, "teammate");
+    let view = second.inspect("demo", 0).await.unwrap();
     assert_eq!(
-        second
-            .inspect("demo", 0)
-            .await
-            .unwrap()
-            .sessions
-            .sessions
-            .len(),
-        2
+        view.agents
+            .items
+            .iter()
+            .map(|agent| (agent.principal_id.as_str(), agent.action_count))
+            .collect::<Vec<_>>(),
+        [("developer", 1), ("teammate", 1)]
+    );
+    assert_eq!(
+        view.activity
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        [op_a.id.as_str(), op_b.id.as_str()]
     );
 }
 
@@ -1148,6 +1133,10 @@ async fn external_deletion_reclaims_name_and_purges_agent_history() {
     let cells = service(store.clone(), cluster.clone());
     let first = cells.up("reusable", &spec()).await.unwrap();
     let old = first.runtime.unwrap().instance;
+    let work = cells
+        .exec("reusable", "chain", command(), "old-work")
+        .await
+        .unwrap();
     cluster
         .lock()
         .unwrap()
@@ -1159,10 +1148,13 @@ async fn external_deletion_reclaims_name_and_purges_agent_history() {
         second.runtime.unwrap().instance.instance_key
     );
     assert!(store.instance("local", "developer", &old.id).is_err());
+    assert!(store.operation("local", "developer", &work.id).is_err());
     assert!(
         store
-            .experiment("local", "developer", &first.run.as_ref().unwrap().id)
-            .is_err()
+            .agents("local", "developer", &old.id, "", 50)
+            .unwrap()
+            .0
+            .is_empty()
     );
 }
 
@@ -1324,20 +1316,7 @@ async fn one_pending_namespace_does_not_starve_cleanup_of_other_cells() {
 }
 
 #[tokio::test]
-async fn named_cell_commands_do_not_require_experiment_creation_authority() {
-    let store = Store::memory().unwrap();
-    seed(&store);
-    store
-        .revoke("local", "developer", Capability::ExperimentCreate)
-        .unwrap();
-    let cells = service(store, Arc::new(Mutex::new(Cluster::default())));
-    let view = cells.up("automatic", &spec()).await.unwrap();
-    assert!(view.run.is_some());
-    assert_eq!(view.run.unwrap().owner_principal_id, "developer");
-}
-
-#[tokio::test]
-async fn inspecting_unmaterialized_intent_does_not_require_or_create_a_run() {
+async fn inspecting_unmaterialized_intent_shows_no_agents_or_activity() {
     let store = Store::memory().unwrap();
     seed(&store);
     store
@@ -1346,9 +1325,9 @@ async fn inspecting_unmaterialized_intent_does_not_require_or_create_a_run() {
     let cells = service(store, Arc::new(Mutex::new(Cluster::default())));
     let view = cells.inspect("reserved", 0).await.unwrap();
     assert!(view.runtime.is_none());
-    assert!(view.run.is_none());
+    assert!(view.agents.items.is_empty());
     assert!(view.activity.is_empty());
-    assert!(cells.sync("reserved").await.unwrap().is_empty());
+    cells.sync("reserved").await.unwrap();
 }
 
 #[path = "shared_lifecycle/mod.rs"]

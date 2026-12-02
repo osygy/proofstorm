@@ -20,14 +20,13 @@ smaller read; never return an empty page with a non-advancing cursor.
 | Need | Tool and selection |
 | --- | --- |
 | Find cells in the environment | `environment_read`: compact scan, name/owner/phase/component filters, header search, section/field selection, cursor |
-| Find actors and tracking intervals | `session_list`: exact ID or overlaps, actor/run/phase/time filters, text search, scans, fields, cursor |
 | Admit creation or an edit | `cell_up`: acceptance, identity and generation receipt |
 | Find current version and readiness counts | `cell_inspect`: compact summary by default |
 | Read a status subsection | `cell_inspect.fields`: RFC 6901 pointers into the detailed view |
 | Find topology/configuration | `cell_search`: section, exact ID, literal/regex query, scan, fields, cursor |
 | Find failing components | `cell_component_status_list`: component, ready, literal/regex query, scan, fields, cursor |
 | Find Kubernetes resources | `cell_inventory_list`: kind, namespace, literal/regex query, fields, cursor (advanced toolset) |
-| Find recorded execution/payment results | `activity_search`: component, phase, exit code, kind, actor, run, session, time, text, fields, cursor |
+| Find recorded execution/payment results | `activity_search`: component, phase, exit code, kind, actor, time, text, fields, cursor |
 | Retrieve receipt details | `operation_read`: digest-bound JSON pointer or Unicode text slice |
 
 `cell_sync` refreshes recorded activity; `activity_search` searches the stored
@@ -37,33 +36,27 @@ selectors are shared with HTTP; requests without selectors preserve the existing
 full GUI and CLI view.
 
 Environment scans use the cluster listing and stored identity metadata. They
-skip session/history decoding, resource rendering, endpoint expansion, and
+skip history decoding, resource rendering, endpoint expansion, and
 per-cell runtime/prober requests. Typed component filters consult the desired
 configuration. Header search runs before field selection; it does not search
 configuration or receipts recursively. Runtime freshness remains explicit.
 Messages are omitted from compact headers; select `/runtime/message` when needed.
 
 Detailed environment sections require `instance_id`. Scan for a cell first,
-then request `components`, `links`, `resources`, `sessions` or `activity`, or
+then request `components`, `links`, `resources`, `agents` or `activity`, or
 fields inside those sections. Only dependencies of the selected fields load;
 for example, reading a component ID does not render endpoints. Each returned
 section cursor belongs to that cell and those selectors. Field reads preserve
 section continuations alongside their projected values. An unrequested section
 is absent; an unreadable requested section is null with an explicit error.
 
-Session directory filters run in storage before bounded text/regex matching.
-A sparse search can return an empty page with an advancing cursor after scanning
-200 candidates; continue until the cursor is null. `id` means exact lookup;
-`overlaps_with` means interval overlap, with legacy `session_id` accepted as its
-alias. The overlap cutoff is fixed throughout pagination. `active` means an
-unfinished tracking interval, not proof of a running agent. Reads never refresh
-last-activity timestamps.
+The `agents` section lists each agent that acted in the cell, by principal ID,
+with its action count and first and last action times.
 
 Directory cursors bind selectors, their boundary, scope and source identity.
-Session updates invalidate session cursors. Environment cursors bind matching
-cell membership and desired generations; readiness observations may change
-without invalidation when matching membership stays the same. Restart without
-the cursor after an invalidation. Old plain session cursors must also restart.
+Environment cursors bind matching cell membership and desired generations;
+readiness observations may change without invalidation when matching membership
+stays the same. Restart without the cursor after an invalidation.
 
 ## Examples
 
@@ -95,16 +88,10 @@ After selecting a returned cell ID, retrieve a component field:
 {"instance_id":"<returned-cell-id>","fields":["/components/items/0/id"]}
 ```
 
-Find unfinished sessions with `session_list`:
+List the agents that acted in that cell:
 
 ```json
-{"instance_id":"<returned-cell-id>","principal_id":"developer","phase":"active","scan":true}
-```
-
-Retrieve a session's run and last activity:
-
-```json
-{"id":"<returned-session-id>","fields":["/experiment_id","/last_activity_at_unix"]}
+{"instance_id":"<returned-cell-id>","sections":["agents"]}
 ```
 
 For HTTP, `sections` and `fields` accept comma-separated values or an encoded
@@ -160,7 +147,6 @@ an incarnation. Existing saved handles with the old field remain readable.
 Acceptance does not mean readiness. Inspect after admission; if
 `runtime_reconciliation_failed` is true, `reconciliation_error` gives its code,
 message and recovery; retry the same request to reconcile.
-If `activity_ready` is false, retry it to restore the default run/session.
 
 ## Regression checks
 

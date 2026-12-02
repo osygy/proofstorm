@@ -39,10 +39,6 @@ pub struct ActivitySearchRequest {
     pub kind: Option<OperationKind>,
     #[serde(default)]
     pub principal_id: Option<String>,
-    #[serde(default)]
-    pub run_id: Option<String>,
-    #[serde(default)]
-    pub session_id: Option<String>,
     /// Inclusive operation acceptance time, in Unix seconds.
     #[serde(default)]
     pub accepted_after_unix: Option<i64>,
@@ -166,14 +162,6 @@ fn matches_filters(
             .principal_id
             .as_ref()
             .is_none_or(|v| op.principal_id == *v)
-        && request
-            .run_id
-            .as_ref()
-            .is_none_or(|v| op.experiment_id == *v)
-        && request
-            .session_id
-            .as_ref()
-            .is_none_or(|v| op.session_id == *v)
         && request
             .accepted_after_unix
             .is_none_or(|v| op.accepted_at_unix >= v)

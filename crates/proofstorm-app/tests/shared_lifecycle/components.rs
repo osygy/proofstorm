@@ -5,8 +5,6 @@ use proofstorm_core::OperationKind;
 fn request(instance: &str, id: &str) -> ComponentControlRequest {
     ComponentControlRequest {
         instance_id: instance.into(),
-        experiment_id: String::new(),
-        session_id: String::new(),
         operation_id: id.into(),
         component: "chain".into(),
         idempotency_key: id.into(),
@@ -29,7 +27,6 @@ async fn component_controls_share_admission_replay_and_cross_actor_ordering() {
         .await
         .unwrap();
     assert_eq!(first.phase, OperationPhase::Running);
-    assert!(!first.experiment_id.is_empty());
     let requests_before = cluster.lock().unwrap().requests.len();
     let replay = cells
         .control_component(request(instance, "stop-one"), OperationKind::ComponentStop)
@@ -52,11 +49,7 @@ async fn component_controls_share_admission_replay_and_cross_actor_ordering() {
         "replay must not contact the workload or recreate the action"
     );
     store.put_principal("second").unwrap();
-    for capability in [
-        Capability::ComponentControl,
-        Capability::CellOperate,
-        Capability::ExperimentCreate,
-    ] {
+    for capability in [Capability::ComponentControl, Capability::CellOperate] {
         store.grant("local", "second", capability).unwrap();
     }
     let mut second = cells.clone();
@@ -68,7 +61,7 @@ async fn component_controls_share_admission_replay_and_cross_actor_ordering() {
         )
         .await
         .unwrap();
-    assert_ne!(newer.experiment_id, first.experiment_id);
+    assert_eq!(newer.principal_id, "second");
     assert!(
         newer.sequence > first.sequence,
         "different actors must have one comparable lifecycle order"

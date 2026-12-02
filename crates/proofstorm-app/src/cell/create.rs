@@ -4,12 +4,11 @@ use crate::{Error, ErrorKind};
 use proofstorm_core::{Capability, CellSpec};
 use proofstorm_store::{CellHandle, CellHandlePhase, StoreError};
 
-/// Durable admission, without fetching status, activity or sessions for presentation.
+/// Durable admission, without fetching status or activity for presentation.
 #[derive(Debug)]
 pub struct UpResult {
     pub cell: CellHandle,
     pub applied: AppliedCell,
-    pub activity_ready: bool,
 }
 
 impl Cells {
@@ -41,7 +40,7 @@ impl Cells {
             Capability::CellMaterialize,
             Capability::CellStatus,
             Capability::CatalogRead,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
             Capability::CellOperate,
         ])?;
         // Pulling images takes minutes on a fresh runtime. Do it before the
@@ -183,14 +182,7 @@ impl Cells {
                     "cell":name,"stage":"published","recovery":"repeat up with the same name and configuration"}));
                 error
             })?;
-        // Activity setup cannot turn already accepted configuration into a
-        // failed mutation. The receipt exposes whether it needs another try.
-        let activity_ready = self.ensure_run(&cell).is_ok();
-        Ok(UpResult {
-            cell,
-            applied,
-            activity_ready,
-        })
+        Ok(UpResult { cell, applied })
     }
 
     async fn up_edit(
@@ -209,11 +201,9 @@ impl Cells {
         let applied = self
             .apply_update("", &plan, &format!("edit:{}", plan.digest))
             .await?;
-        let activity_ready = self.ensure_run(cell).is_ok();
         Ok(UpResult {
             cell: cell.clone(),
             applied,
-            activity_ready,
         })
     }
 }

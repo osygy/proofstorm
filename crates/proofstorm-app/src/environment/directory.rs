@@ -35,7 +35,7 @@ impl Cells {
         for cap in [
             Capability::CellRead,
             Capability::CellStatus,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
         ] {
             self.store
                 .authorize(&self.workspace, &self.principal, cap)?;
@@ -300,14 +300,16 @@ impl Cells {
             });
             value["links"] = encoded_page(page, query, context, "links")?;
         }
-        if wants("sessions") {
-            let boundary = query.boundary("sessions", &query.session_cursor, context)?;
-            value["sessions"] = encoded_page(
-                self.environment_sessions(&instance.id, &boundary, query.limit)?,
-                query,
-                context,
-                "sessions",
+        if wants("agents") {
+            let boundary = query.boundary("agents", &query.agent_cursor, context)?;
+            let (items, next_cursor) = self.store.agents(
+                &self.workspace,
+                &self.principal,
+                &instance.id,
+                &boundary,
+                query.limit,
             )?;
+            value["agents"] = encoded_page(Page { items, next_cursor }, query, context, "agents")?;
         }
         if wants("activity") {
             let boundary = query.boundary("activity", &query.activity_cursor, context)?;
@@ -365,7 +367,7 @@ fn project_cell(mut value: Value, fields: &[String]) -> Value {
     }
     let selected = crate::query::project(&value, fields);
     let mut continuations = serde_json::Map::new();
-    for section in ["components", "links", "sessions", "activity"] {
+    for section in ["components", "links", "agents", "activity"] {
         if let Some(cursor) = value.get(section).and_then(|page| page.get("next_cursor")) {
             continuations.insert(section.into(), cursor.clone());
         }
@@ -411,7 +413,7 @@ fn bound_directory(
             ));
         };
         let mut shortened = false;
-        for section in ["components", "links", "sessions", "activity"] {
+        for section in ["components", "links", "agents", "activity"] {
             if let Some(entries) = cell
                 .get_mut(section)
                 .and_then(|page| page.get_mut("items"))
@@ -420,8 +422,8 @@ fn bound_directory(
             {
                 entries.pop();
                 let last = entries.last().unwrap();
-                let id = if section == "sessions" {
-                    &last["session"]["id"]
+                let id = if section == "agents" {
+                    &last["principal_id"]
                 } else {
                     &last["id"]
                 };

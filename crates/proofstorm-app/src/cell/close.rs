@@ -34,11 +34,9 @@ impl Cells {
             ));
         }
         crate::lifecycle::validate_runtime(&self.runtime, &self.store, &instance).await?;
-        progress("Closing sessions and stopping cell actions");
+        progress("Stopping cell actions");
         self.store
             .begin_instance_close(&self.workspace, &self.principal, &instance.id)?;
-        self.store
-            .finish_cell_sessions(&self.workspace, &self.principal, &instance.id)?;
         self.finalize_operations(&instance).await?;
         progress("Requesting workload and storage cleanup");
         let status = self.runtime.close(instance.clone()).await?;
@@ -209,9 +207,8 @@ impl Cells {
                 view.cell.phase = CellHandlePhase::Closed;
                 view.runtime = Some(status);
                 // Cell-owned history was purged only after exact absence was verified.
-                view.run = None;
-                view.sessions.sessions.clear();
-                view.sessions.next_cursor = None;
+                view.agents.items.clear();
+                view.agents.next_cursor = None;
                 view.activity.clear();
                 view.next_sequence = None;
                 view.observed_at_unix = now();

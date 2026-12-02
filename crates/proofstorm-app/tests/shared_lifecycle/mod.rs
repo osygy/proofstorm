@@ -43,12 +43,12 @@ async fn native_cell_supports_named_inspection_edit_connection_and_close_without
     );
     let inspected = cells.inspect("native-cell", 0).await.unwrap();
     assert_eq!(inspected.runtime.unwrap().instance, applied.instance);
-    assert!(inspected.run.is_none());
+    assert!(inspected.agents.items.is_empty() && inspected.activity.is_empty());
     assert!(
         store
             .cell_handle("local", "developer", "native-cell")
             .is_err(),
-        "reads never create an alias or run"
+        "reads never create an alias"
     );
     connection_target(&cluster, &applied.instance);
     let connection = cells
@@ -234,13 +234,6 @@ async fn shutdown_uses_workspace_authority_and_collects_other_actors_results() {
     assert_eq!(
         store.operation("local", "developer", &op.id).unwrap().phase,
         OperationPhase::Succeeded
-    );
-    assert_eq!(
-        store
-            .session("local", "developer", &op.session_id)
-            .unwrap()
-            .phase,
-        proofstorm_core::SessionPhase::Finished
     );
     assert!(
         cells

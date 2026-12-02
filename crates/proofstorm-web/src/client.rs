@@ -96,17 +96,17 @@ pub async fn cell(id: &str, history_pages: usize) -> Result<EnvironmentCell, Str
         .into_iter()
         .next()
         .ok_or("Cell is no longer available")?;
-    for section in ["component", "link", "session", "activity"] {
+    for section in ["component", "link", "agent", "activity"] {
         let mut seen = BTreeSet::new();
         let mut pages = 1;
         loop {
             let cursor = match section {
                 "component" => cell.components.next_cursor.take(),
                 "link" => cell.links.next_cursor.take(),
-                "session" => cell.sessions.next_cursor.clone(),
+                "agent" => cell.agents.next_cursor.clone(),
                 _ => cell.activity.next_cursor.clone(),
             };
-            if pages >= history_pages && matches!(section, "session" | "activity") {
+            if pages >= history_pages && matches!(section, "agent" | "activity") {
                 break;
             }
             let Some(cursor) = cursor else {
@@ -139,9 +139,9 @@ pub async fn cell(id: &str, history_pages: usize) -> Result<EnvironmentCell, Str
                     cell.links.items.extend(page.links.items);
                     cell.links.next_cursor = page.links.next_cursor;
                 }
-                "session" => {
-                    cell.sessions.items.extend(page.sessions.items);
-                    cell.sessions.next_cursor = page.sessions.next_cursor;
+                "agent" => {
+                    cell.agents.items.extend(page.agents.items);
+                    cell.agents.next_cursor = page.agents.next_cursor;
                 }
                 _ => {
                     cell.activity.items.extend(page.activity.items);

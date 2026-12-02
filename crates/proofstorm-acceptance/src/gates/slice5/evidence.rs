@@ -104,10 +104,7 @@ pub(super) fn verify(
     )?;
     let evidence = crate::cell::export(context, INSTANCE)?;
     let replay = crate::cell::export(context, INSTANCE)?;
-    ensure!(
-        evidence == replay,
-        "evidence export is not deterministic"
-    );
+    ensure!(evidence == replay, "evidence export is not deterministic");
     let bytes = expect::integer(&evidence, "/byte_length")?;
     let revisions = expect::array(&evidence, "/content/revisions")?;
     ensure!(

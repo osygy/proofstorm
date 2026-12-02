@@ -12,9 +12,9 @@ pub(crate) struct Scope {
     pub workspace: String,
     pub principal: String,
     pub instance: proofstorm_core::CellInstance,
-    pub run: String,
 }
 
+/// The fixture acts as the agent that owns the named cell.
 pub(crate) fn scope(
     context: &GateContext,
     client: &mut McpClient,
@@ -22,38 +22,22 @@ pub(crate) fn scope(
 ) -> Result<Scope> {
     let environment = client.call("environment_read", json!({"scan":true,"limit":1}))?;
     let workspace = expect::string(&environment, "/workspace/id")?.to_owned();
-    let run = if let Some(run) = request["run_id"].as_str() {
-        run.to_owned()
-    } else {
-        let inspected = client.call(
-            "cell_inspect",
-            json!({"name":expect::string(request,"/name")?}),
-        )?;
-        expect::string(&inspected, "/run_id")?.to_owned()
-    };
-    let record = client.call("run_read", json!({"run_id":run}))?;
-    let principal = expect::string(&record, "/owner_principal_id")?.to_owned();
+    let inspected = client.call(
+        "cell_inspect",
+        json!({"name":expect::string(request,"/name")?}),
+    )?;
+    let principal = expect::string(&inspected, "/cell/owner")?.to_owned();
     let store = Store::open(context.database())?;
     let instance = store.instance(
         &workspace,
         &principal,
-        expect::string(&record, "/instance_id")?,
+        expect::string(&inspected, "/cell/instance_id")?,
     )?;
-    if let Some(name) = request["name"].as_str() {
-        ensure!(
-            store
-                .resolve_cell(&workspace, &principal, name)?
-                .instance_id
-                == instance.id,
-            "fixture run belongs to a different cell"
-        );
-    }
     Ok(Scope {
         store,
         workspace,
         principal,
         instance,
-        run,
     })
 }
 
@@ -79,8 +63,6 @@ fn submit(
         &scope.workspace,
         &scope.principal,
         &scope.instance.id,
-        &scope.run,
-        "",
         id,
         kind,
         &request,
@@ -183,7 +165,6 @@ pub fn authentication_replay(
     )?;
     ensure!(
         source.instance_id == scope.instance.id
-            && source.experiment_id == scope.run
             && source.principal_id == scope.principal
             && source.kind == OperationKind::AuthenticationProtectedSpend
             && source.phase == OperationPhase::Succeeded

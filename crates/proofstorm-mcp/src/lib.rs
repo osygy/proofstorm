@@ -26,8 +26,6 @@ mod cell_sync;
 pub use cell_inspect::CellInspectRequest;
 mod cell_up;
 mod read_query;
-mod session_directory;
-pub use session_directory::SessionListRequest;
 mod status_search;
 pub use activity_search::ActivitySearchRequest;
 mod operation_read;
@@ -41,7 +39,7 @@ use proofstorm_app::runtime::missing_action_artifact;
 #[cfg(test)]
 use proofstorm_app::runtime::terminal_action_observation;
 #[cfg(test)]
-use proofstorm_core::{CellInstance, ComponentStatus, ExperimentPhase};
+use proofstorm_core::{CellInstance, ComponentStatus};
 #[cfg(test)]
 use proofstorm_kube::ActionPhase;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,9 +55,9 @@ use kube::{
 };
 use proofstorm_core::{
     CandidateBuild, Capability, CatalogResponse, CellInstanceStatus, CellOperation, CellSpec,
-    ComponentKind, Experiment, InstancePhase, InventoryEntry, LinkKind, NetworkFaultBackend,
-    OperationArtifact, OperationKind, OperationPhase, TeardownReceipt as CoreTeardownReceipt,
-    ValidationIssue, digest_json, network_policy_fault_backend, validate_cell,
+    ComponentKind, InstancePhase, InventoryEntry, LinkKind, NetworkFaultBackend, OperationArtifact,
+    OperationKind, OperationPhase, TeardownReceipt as CoreTeardownReceipt, ValidationIssue,
+    digest_json, network_policy_fault_backend, validate_cell,
 };
 use proofstorm_kube::{
     CANDIDATE_CANCEL_ANNOTATION, ProofstormCandidateBuild, ProofstormCandidateBuildSpec,
@@ -101,9 +99,6 @@ pub struct CellExecRequest {
     /// Shell script instead of argv. Its exit status describes the shell.
     #[serde(default)]
     pub script: String,
-    /// Optional run grouping; ordinary commands receive automatic attribution.
-    #[serde(default)]
-    pub run_id: String,
     /// Native command deadline in 1..=300 seconds; distinct from `operation_wait`'s polling limit.
     #[serde(default = "default_wait_timeout_seconds")]
     #[schemars(range(min = 1, max = 300))]
@@ -476,7 +471,6 @@ pub struct OperationResult {
     pub operation_id: String,
     /// Recorded snapshot digest for subsequent `operation_read` calls.
     pub operation_digest: String,
-    pub run_id: String,
     pub sequence: u64,
     pub kind: OperationKind,
     pub phase: OperationPhase,
@@ -537,13 +531,6 @@ pub struct OperationWaitResult {
 pub struct ComponentControlRequest {
     #[serde(rename = "name")]
     pub instance_id: String,
-    /// Optional; defaults to this actor's cell run.
-    #[serde(default)]
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(default)]
-    #[serde(skip)]
-    pub session_id: String,
     #[serde(rename = "request_id")]
     pub operation_id: String,
     pub component: String,
@@ -566,36 +553,6 @@ pub struct OperationRequest {
 #[serde(deny_unknown_fields)]
 pub struct CancelOperationRequest {
     pub operation_id: String,
-    #[serde(rename = "request_id")]
-    pub idempotency_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RunStartRequest {
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(rename = "name")]
-    pub instance_id: String,
-    #[serde(rename = "request_id")]
-    pub idempotency_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RunReadRequest {
-    /// Exact experiment/run ID from a receipt or the user; distinct from workspace, cell and session IDs.
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(default)]
-    pub fields: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RunFinishRequest {
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
     #[serde(rename = "request_id")]
     pub idempotency_key: String,
 }
@@ -803,7 +760,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "environment_read",
-        description = "Read the current workspace environment. Use scan=true for compact cell headers; filter name, owner, observed phase, component_kind or implementation, or search header JSON with query/regex. Select sections (components, links, resources, sessions, activity) or RFC 6901 fields; only needed sections are loaded. Keep selectors unchanged with cursor; detail sections and their cursors require instance_id. Runtime can be stale or unavailable; consult runtime.state. Omitted sections were not requested. No commands, sessions or synchronization occur. GET /v1/environment shares these selectors; no selectors preserves the full GUI/CLI view."
+        description = "Read the current workspace environment. Use scan=true for compact cell headers; filter name, owner, observed phase, component_kind or implementation, or search header JSON with query/regex. Select sections (components, links, resources, agents, activity) or RFC 6901 fields; only needed sections are loaded. Keep selectors unchanged with cursor; detail sections and their cursors require instance_id. Runtime can be stale or unavailable; consult runtime.state. Omitted sections were not requested. No commands or synchronization occur. GET /v1/environment shares these selectors; no selectors preserves the full GUI/CLI view."
     )]
     async fn proofstorm_environment_read(
         &self,
@@ -814,9 +771,6 @@ impl ProofstormMcp {
                 .expect("public tool")
                 .capabilities,
         )?;
-        if request.runs.is_some() {
-            return self.run_directory(&request);
-        }
         let mut value = self
             .cells()?
             .environment_read(&request.cells, MAX_AGENT_RESPONSE_BYTES / 4)
@@ -837,7 +791,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "cell_inspect",
-        description = "Read a compact named-cell summary. desired_generation fences live edits; cell.incarnation_generation is a name-handle counter that can reset after teardown; instance_key identifies the incarnation. Select detailed view fields with RFC 6901 pointers, e.g. /runtime/blockers. For larger datasets use cell_search, cell_component_status_list, activity_search or session_list; operation_read retrieves receipt fields and text slices. No commands or receipt synchronization; use cell_sync for fresh action results."
+        description = "Read a compact named-cell summary. desired_generation fences live edits; cell.incarnation_generation is a name-handle counter that can reset after teardown; instance_key identifies the incarnation. Select detailed view fields with RFC 6901 pointers, e.g. /runtime/blockers. For larger datasets use cell_search, cell_component_status_list or activity_search; operation_read retrieves receipt fields and text slices. No commands or receipt synchronization; use cell_sync for fresh action results."
     )]
     async fn proofstorm_cell_inspect(
         &self,
@@ -853,7 +807,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "cell_exec",
-        description = "Run one native argv command in a named cell without managing experiment or session IDs. Reuse request_id for an exact retry, and choose a new request_id for a new action. Returns operation_id: pass that exact value to operation_wait, operation_status or operation_cancel. Output defaults to private. Check native exit_code, cleanup_verified and projection_succeeded; phase alone does not describe command success or payment settlement. To carry a long value (cashu token, invoice, address, key) to another command, whisper it: `whisper` keeps it under a name, then `{{name}}` in a later command's argv, script or stdin puts it in. Never copy one by hand. Write `\\{{` for literal `{{` text that names no whisper, such as a template."
+        description = "Run one native argv command in a named cell. Reuse request_id for an exact retry, and choose a new request_id for a new action. Returns operation_id: pass that exact value to operation_wait, operation_status or operation_cancel. Output defaults to private. Check native exit_code, cleanup_verified and projection_succeeded; phase alone does not describe command success or payment settlement. To carry a long value (cashu token, invoice, address, key) to another command, whisper it: `whisper` keeps it under a name, then `{{name}}` in a later command's argv, script or stdin puts it in. Never copy one by hand. Write `\\{{` for literal `{{` text that names no whisper, such as a template."
     )]
     async fn proofstorm_cell_exec(
         &self,
@@ -876,8 +830,6 @@ impl ProofstormMcp {
             .cells()?
             .execute_native(NativeExecutionRequest {
                 instance_id,
-                experiment_id: request.run_id,
-                session_id: String::new(),
                 operation_id: request.request_id.clone(),
                 idempotency_key: request.request_id,
                 component: request.component,
@@ -924,7 +876,7 @@ impl ProofstormMcp {
         self.authorize_all(&[
             Capability::ComponentExecLive,
             Capability::ArtifactRead,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
         ])?;
         let id = request.capture_id(&self.workspace, &self.principal);
         if let Some(previous) = self
@@ -1394,142 +1346,6 @@ impl ProofstormMcp {
     }
 
     #[tool(
-        name = "run_start",
-        description = "Start an optional evidence run bound to one cell. Only commands that pass its run_id are recorded in it; commands without run_id go to the automatic run. Finishing this run seals its evidence while the cell continues running."
-    )]
-    fn proofstorm_run_start(
-        &self,
-        Parameters(mut request): Parameters<RunStartRequest>,
-    ) -> Result<Json<Experiment>, ErrorData> {
-        self.authorize(Capability::ExperimentCreate)?;
-        request.instance_id =
-            self.resolve_reference(&request.instance_id, Capability::ExperimentCreate)?;
-        self.authorize(Capability::ExperimentCreate)?;
-        self.store
-            .create_experiment(
-                &self.workspace,
-                &self.principal,
-                &request.experiment_id,
-                &request.instance_id,
-                &request.idempotency_key,
-            )
-            .map(Json)
-            .map_err(store_error)
-    }
-
-    #[tool(
-        name = "run_read",
-        description = "Read a run summary with optional JSON-pointer fields"
-    )]
-    fn proofstorm_run_read(
-        &self,
-        Parameters(request): Parameters<RunReadRequest>,
-    ) -> Result<CallToolResult, ErrorData> {
-        read_query::validate_fields(&request.fields)?;
-        let run = self
-            .store
-            .experiment(&self.workspace, &self.principal, &request.experiment_id)
-            .map_err(store_error)?;
-        developer_result(read_query::project(
-            &serde_json::json!(run),
-            &request.fields,
-        ))
-    }
-
-    #[tool(
-        name = "run_finish",
-        description = "Finish a run after its actions are terminal. Proofstorm first reconciles completed runtime actions into the journal; if any are still active, wait for the returned operation IDs. Finalization order: operation waits, then run_finish; sessions do not block finalization"
-    )]
-    async fn proofstorm_run_finish(
-        &self,
-        Parameters(request): Parameters<RunFinishRequest>,
-    ) -> Result<Json<Experiment>, ErrorData> {
-        self.authorize(Capability::ExperimentClose)?;
-        let active = self
-            .reconcile_experiment_operations(&request.experiment_id)
-            .await?;
-        if !active.is_empty() {
-            return Err(coded_invalid_request(
-                "run_actions_active",
-                format!(
-                    "Wait for active operations before finishing the run; use activity_search for the complete list. First operation IDs: {}",
-                    active
-                        .iter()
-                        .take(16)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            ));
-        }
-        self.store
-            .close_experiment(
-                &self.workspace,
-                &self.principal,
-                &request.experiment_id,
-                &request.idempotency_key,
-            )
-            .map(Json)
-            .map_err(store_error)
-    }
-
-    /// Fold any runtime actions that have already finished into the durable
-    /// journal before experiment finalization. An agent should not need to
-    /// rediscover a completed action merely because it omitted a status read.
-    async fn reconcile_experiment_operations(
-        &self,
-        experiment_id: &str,
-    ) -> Result<Vec<String>, ErrorData> {
-        let mut after_sequence = 0;
-        let mut active = Vec::new();
-        loop {
-            let actions = self
-                .store
-                .actions(
-                    &self.workspace,
-                    &self.principal,
-                    experiment_id,
-                    after_sequence,
-                    100,
-                )
-                .map_err(store_error)?;
-            if actions.is_empty() {
-                break;
-            }
-            after_sequence = actions
-                .last()
-                .map_or(after_sequence, |action| action.sequence);
-            for operation in actions.iter().filter(|operation| {
-                matches!(
-                    operation.phase,
-                    OperationPhase::Pending | OperationPhase::Running
-                )
-            }) {
-                let terminal = self.runtime()?.action_status(operation).await?;
-                if let Some((phase, artifact)) = terminal {
-                    self.record_runtime_terminal_result(operation, phase, artifact)?;
-                } else {
-                    active.push(operation.id.clone());
-                }
-            }
-            if actions.len() < 100 {
-                break;
-            }
-        }
-        Ok(active)
-    }
-
-    #[tool(
-        name = "session_list",
-        description = "Search session records by cell, exact id, actor, run, phase or time. overlaps_with selects overlapping intervals. Use scan, literal/regex query, fields and cursor for bounded targeted reads. Follow next_cursor even on an empty search page. Active means unfinished tracking, not proof of agent liveness. Reads never refresh activity or block work."
-    )]
-    fn proofstorm_session_list(
-        &self,
-        Parameters(request): Parameters<SessionListRequest>,
-    ) -> Result<CallToolResult, ErrorData> {
-        session_directory::read(&self.store, &self.workspace, &self.principal, &request)
-    }
-    #[tool(
         name = "component_restart",
         description = "Restart any running cell component, whether its workload is a Deployment or StatefulSet, and wait for the exact accepted rollout to become ready. Use this for mints and wallets as well as Bitcoin and Lightning nodes"
     )]
@@ -1742,7 +1558,7 @@ impl ProofstormMcp {
     ) -> Result<CallToolResult, ErrorData> {
         self.authorize_all(&[
             Capability::CellStatus,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
             Capability::ArtifactRead,
         ])?;
         activity_search::search(&self.store, &self.workspace, &self.principal, &request)
@@ -2176,7 +1992,7 @@ impl ServerHandler for ProofstormMcp {
             env!("CARGO_PKG_NAME"),
             env!("CARGO_PKG_VERSION"),
         ))
-        .with_instructions("One Proofstorm toolset covers discovery, cells, native execution, lifecycle, faults and evidence. Read catalog entries for exact versions, configuration and native CLI guidance. Preview optionally with cell_plan; submit full specifications, stable-ID patches or bound plans through cell_up. Copy desired_generation and instance_key from cell_inspect to fence edits. Reuse the entire request and request_id for exact retries. Acceptance is separate from readiness: use cell_wait and component status. Use cell_exec for native commands; verify native exit, process cleanup and application effects separately. Stop/start/restart through component controls; use network_partition, network_probe and network_heal for faults. Sessions and runs are automatic; optional run_start/run_finish group sealed evidence without stopping the cell. Use environment_read and session_list to discover records; scan/filter/search first, then read exact configuration or operation pointers and slices. Follow continuations even on empty pages and retain digests. Move long strings such as tokens, invoices and addresses between commands with whispers: save output with the cell_exec whisper field, then write {{name}} in argv, script or stdin (\\{{ for a literal {{); whispers stay private unless shared. Every action is recorded in the cell's activity; the operator exports it with storm export, and removal saves it to a history file before deleting cell-owned state. Permissions and runtime availability filter this same contract; no profile switching is required.")
+        .with_instructions("One Proofstorm toolset covers discovery, cells, native execution, lifecycle, faults and evidence. Read catalog entries for exact versions, configuration and native CLI guidance. Preview optionally with cell_plan; submit full specifications, stable-ID patches or bound plans through cell_up. Copy desired_generation and instance_key from cell_inspect to fence edits. Reuse the entire request and request_id for exact retries. Acceptance is separate from readiness: use cell_wait and component status. Use cell_exec for native commands; verify native exit, process cleanup and application effects separately. Stop/start/restart through component controls; use network_partition, network_probe and network_heal for faults. Use environment_read to discover cells, the agents in them and their activity; scan/filter/search first, then read exact configuration or operation pointers and slices. Follow continuations even on empty pages and retain digests. Move long strings such as tokens, invoices and addresses between commands with whispers: save output with the cell_exec whisper field, then write {{name}} in argv, script or stdin (\\{{ for a literal {{); whispers stay private unless shared. Every action is recorded in the cell's activity; the operator exports it with storm export, and removal saves it to a history file before deleting cell-owned state. Permissions and runtime availability filter this same contract; no profile switching is required.")
     }
 
     async fn list_resource_templates(
@@ -2318,8 +2134,6 @@ impl ProofstormMcp {
         );
         let mut request = proofstorm_app::cell::WhisperRequest {
             instance_id: cell,
-            experiment_id: String::new(),
-            session_id: String::new(),
             operation_id: request_id,
             action,
             idempotency_key: String::new(),
@@ -2402,8 +2216,6 @@ impl ProofstormMcp {
             .control_component(
                 proofstorm_app::cell::ComponentControlRequest {
                     instance_id: request.instance_id,
-                    experiment_id: request.experiment_id,
-                    session_id: String::new(),
                     operation_id: request.operation_id,
                     component: request.component,
                     idempotency_key: request.idempotency_key,
@@ -2573,8 +2385,7 @@ pub struct DeveloperCellView {
     pub reconciliation_error: Option<CellReconciliationError>,
     pub cell: proofstorm_store::CellHandle,
     pub runtime: Option<CellStatusSummary>,
-    pub run: Option<Experiment>,
-    pub sessions: proofstorm_store::SessionPage,
+    pub agents: proofstorm_view::Page<proofstorm_view::AgentView>,
     pub activity: Vec<proofstorm_app::cell::Activity>,
     pub next_sequence: Option<u64>,
     pub observed_at_unix: i64,
@@ -2609,8 +2420,7 @@ fn compact_developer_view(view: proofstorm_app::cell::CellView) -> DeveloperCell
             summary.runtime_guidance = Some("Readiness describes infrastructure availability, not funding or payment settlement. Inspect individual components for recovery; execute native commands in the selected cell.".into());
             summary
         }),
-        run: view.run,
-        sessions: view.sessions,
+        agents: view.agents,
         activity: view.activity,
         next_sequence: view.next_sequence,
         observed_at_unix: view.observed_at_unix,
@@ -2731,7 +2541,7 @@ fn compact_cell_wait(
 const fn runtime_guidance(phase: InstancePhase) -> Option<&'static str> {
     match phase {
         InstancePhase::Ready => Some(
-            "Ready means infrastructure/protocol availability, not mature regtest blocks, Lightning liquidity, or payment settlement. Use catalog guidance and available native commands to provision and verify component state. Native commands and logs supply run/session attribution automatically; run_id is optional and session attribution is automatic. Wait for operation results and independently verify effects.",
+            "Ready means infrastructure/protocol availability, not mature regtest blocks, Lightning liquidity, or payment settlement. Use catalog guidance and available native commands to provision and verify component state. Wait for operation results and independently verify effects.",
         ),
         _ => None,
     }
@@ -2778,7 +2588,6 @@ fn compact_operation_wait(operation: CellOperation, timed_out: bool) -> Operatio
     });
     OperationResult {
         operation_digest,
-        run_id: operation.experiment_id.clone(),
         operation_id: operation.id,
         sequence: operation.sequence,
         kind: operation.kind,
@@ -3257,19 +3066,8 @@ mod tests {
     }
     use super::*;
     use proofstorm_core::{
-        API_VERSION, CatalogFeature, CellPolicy, ControlClass, NetworkFaultFeature,
-        SupportLifecycle,
+        API_VERSION, CatalogFeature, ControlClass, NetworkFaultFeature, SupportLifecycle,
     };
-
-    pub(super) fn cell(name: &str) -> CellSpec {
-        CellSpec {
-            api_version: API_VERSION.into(),
-            name: name.into(),
-            components: vec![],
-            links: vec![],
-            policy: CellPolicy::default(),
-        }
-    }
 
     pub(super) fn seeded_store() -> Store {
         seed(Store::memory().expect("store"))
@@ -3316,7 +3114,7 @@ mod tests {
     async fn environment_tool_uses_shared_read_model_and_rechecks_permissions() {
         let store = seeded_store();
         store
-            .grant("alpha", "designer", Capability::ExperimentRead)
+            .grant("alpha", "designer", Capability::ActivityRead)
             .unwrap();
         let _cell = store
             .reserve_cell("alpha", "designer", "pending", "digest")
@@ -3383,7 +3181,7 @@ mod tests {
                 "components":{"items":[{"id":"chain","kind":"bitcoin","implementation":"bitcoin-core",
                     "version":"31.2","ready":true,"conditions":[],"endpoints":[]}],"next_cursor":null},
                 "links":{"items":[],"next_cursor":null},"resources":null,"resource_error":null,
-                "sessions":{"items":[],"next_cursor":null},"activity":{"items":[],"next_cursor":null}
+                "agents":{"items":[],"next_cursor":null},"activity":{"items":[],"next_cursor":null}
             }]}
         })).unwrap()
     }
@@ -3807,27 +3605,11 @@ mod tests {
         for schema in schemas {
             let value = serde_json::to_value(schema).unwrap();
             let required = value["required"].as_array().unwrap();
-            assert!(
-                !required.contains(&serde_json::json!("experiment_id")),
-                "{value}"
-            );
-            assert!(
-                !required.contains(&serde_json::json!("session_id")),
-                "{value}"
-            );
             assert!(required.contains(&serde_json::json!("request_id")));
-            assert!(
-                !value["properties"]
-                    .as_object()
-                    .unwrap()
-                    .contains_key("idempotency_key")
-            );
-            assert!(
-                !value["properties"]
-                    .as_object()
-                    .unwrap()
-                    .contains_key("session_id")
-            );
+            let properties = value["properties"].as_object().unwrap();
+            for retired in ["idempotency_key", "run_id", "session_id"] {
+                assert!(!properties.contains_key(retired), "{retired}: {value}");
+            }
         }
     }
 
@@ -3841,7 +3623,6 @@ mod tests {
         let error = service
             .proofstorm_cell_exec(Parameters(CellExecRequest {
                 script: String::new(),
-                run_id: String::new(),
                 name: "no-cell-was-created".into(),
                 component: "node".into(),
                 request_id: "read-address".into(),
@@ -3890,7 +3671,7 @@ mod tests {
         for capability in [
             Capability::ComponentExecLive,
             Capability::CellOperate,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
             Capability::ActionCancel,
             Capability::ArtifactRead,
         ] {
@@ -3938,8 +3719,6 @@ mod tests {
                     "alpha",
                     "designer",
                     "cancel",
-                    "",
-                    "",
                     id,
                     OperationKind::ComponentExecLive,
                     &serde_json::json!({"component":"chain","argv":["true"]}),
@@ -3965,7 +3744,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "raw requests and a mock cluster verify automatic admission, unready logs and replay end to end"
     )]
-    async fn raw_native_requests_admit_without_experiment_setup_even_when_cell_is_unready() {
+    async fn raw_native_requests_admit_without_setup_even_when_cell_is_unready() {
         let store = seeded_store();
         let spec = serde_json::from_value(serde_json::json!({
             "api_version":"proofstorm/v1alpha1", "name":"automatic", "links":[],
@@ -3984,16 +3763,10 @@ mod tests {
             Capability::ComponentLogs,
             Capability::ComponentExecLive,
             Capability::CellOperate,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
         ] {
             store.grant("alpha", "designer", capability).unwrap();
         }
-        assert!(
-            !store
-                .capabilities("alpha", "designer")
-                .unwrap()
-                .contains(&Capability::ExperimentCreate)
-        );
         let resource = proofstorm_kube::LoadedCell::from_spec(
             proofstorm_kube::ProofstormCell::new(
                 &instance.resource_name,
@@ -4045,7 +3818,7 @@ mod tests {
             .await
             .unwrap()
             .0;
-        assert!(!first.experiment_id.is_empty());
+        assert_eq!(first.principal_id, "designer");
         let exec = serde_json::json!({"name":"automatic","component":"chain","argv":["bitcoin-cli","-version"],"timeout_seconds":10,"request_id":"exec"});
         service
             .proofstorm_cell_exec(Parameters(serde_json::from_value(exec).unwrap()))
@@ -4055,10 +3828,7 @@ mod tests {
             .grant("alpha", "designer", Capability::ArtifactRead)
             .unwrap();
         let second = store.operation("alpha", "designer", "exec").unwrap();
-        assert_eq!(first.experiment_id, second.experiment_id);
-        store
-            .finish_session("alpha", "designer", &first.session_id, "finish")
-            .unwrap();
+        assert_eq!(second.sequence, first.sequence + 1);
         let reconnect = ProofstormMcp::new(store, "alpha", "designer")
             .unwrap()
             .with_kubernetes(client, "system");
@@ -4078,8 +3848,6 @@ mod tests {
             .expect("session without component.logs");
         let request = |tail_lines: u32| ComponentLogsRequest {
             instance_id: "instance-one".into(),
-            experiment_id: "experiment-one".into(),
-            session_id: "session-one".into(),
             operation_id: "operation-logs".into(),
             component: "chain".into(),
             tail_lines,
@@ -4208,12 +3976,10 @@ mod tests {
                 tool.name
             );
             let schema = serde_json::to_value(&tool.input_schema).unwrap();
-            if schema["properties"].get("session_id").is_some() {
+            for retired in ["run_id", "session_id"] {
                 assert!(
-                    !schema["required"]
-                        .as_array()
-                        .is_some_and(|keys| keys.contains(&serde_json::json!("session_id"))),
-                    "session attribution must be optional for {}",
+                    schema["properties"].get(retired).is_none(),
+                    "{} still takes {retired}",
                     tool.name
                 );
             }
@@ -4364,7 +4130,7 @@ mod tests {
             service.tool_names().into_iter().collect::<BTreeSet<_>>(),
             expected
         );
-        assert_eq!(expected.len(), 45);
+        assert_eq!(expected.len(), 41);
         assert_optional_tracking(&service);
         let wire=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"tools":service.tool_router.list_all()}})).unwrap();
         eprintln!(
@@ -4643,8 +4409,6 @@ mod tests {
                 id: format!("diag-{index}"),
                 workspace_id: "alpha".into(),
                 instance_id: "instance".into(),
-                experiment_id: "experiment".into(),
-                session_id: "session".into(),
                 principal_id: "designer".into(),
                 sequence: index,
                 kind: OperationKind::ComponentExecLive,
@@ -4865,9 +4629,12 @@ mod tests {
         assert_eq!(receipt.total_components, 0);
         assert_eq!(receipt.inventory_count, 1);
         assert!(receipt.inventory_digest.starts_with("sha256:"));
-        assert!(receipt.runtime_guidance.as_deref().is_some_and(|guidance| {
-            guidance.contains("run_id is optional and session attribution is automatic")
-        }));
+        assert!(
+            receipt
+                .runtime_guidance
+                .as_deref()
+                .is_some_and(|guidance| { guidance.contains("independently verify effects") })
+        );
         let encoded = serde_json::to_string(&receipt).expect("status receipt");
         assert!(!encoded.contains("\"components\":["));
         assert!(!encoded.contains("inventory\":"));
@@ -5062,152 +4829,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the lifecycle regression covers empty, active, and terminal journal finalization"
-    )]
-    async fn experiment_close_reconciles_before_finalization_and_fails_closed() {
-        let store = seeded_store();
-        for capability in [
-            Capability::ExperimentCreate,
-            Capability::ExperimentRead,
-            Capability::ExperimentClose,
-            Capability::CellOperate,
-            Capability::ComponentExecLive,
-        ] {
-            store
-                .grant("alpha", "designer", capability)
-                .expect("experiment finalization grant");
-        }
-        store
-            .create_draft(
-                "alpha",
-                "designer",
-                "finalization-cell",
-                &cell("finalization-cell"),
-                "create-finalization-cell",
-            )
-            .expect("draft");
-        let revision = store
-            .publish(
-                "alpha",
-                "designer",
-                "finalization-cell",
-                1,
-                "publish-finalization-cell",
-            )
-            .expect("revision");
-        store
-            .materialize(
-                "alpha",
-                "designer",
-                "finalization-instance",
-                &revision.digest,
-                "materialize-finalization-cell",
-            )
-            .expect("instance");
-        store
-            .create_experiment(
-                "alpha",
-                "designer",
-                "empty-finalization",
-                "finalization-instance",
-                "create-empty-finalization",
-            )
-            .expect("empty experiment");
-        let service =
-            ProofstormMcp::new(store.clone(), "alpha", "designer").expect("finalization session");
-        let closed = service
-            .proofstorm_run_finish(Parameters(RunFinishRequest {
-                experiment_id: "empty-finalization".into(),
-                idempotency_key: "close-empty-finalization".into(),
-            }))
-            .await
-            .expect("an experiment without active actions closes")
-            .0;
-        assert_eq!(closed.phase, ExperimentPhase::Closed);
-
-        store
-            .create_experiment(
-                "alpha",
-                "designer",
-                "active-finalization",
-                "finalization-instance",
-                "create-active-finalization",
-            )
-            .expect("active experiment");
-        store
-            .start_session(
-                "alpha",
-                "designer",
-                "active-finalization",
-                "active-finalization-session",
-                "acquire-active-finalization-session",
-            )
-            .expect("session");
-        let operation = store
-            .create_operation(
-                "alpha",
-                "designer",
-                "finalization-instance",
-                "active-finalization",
-                "active-finalization-session",
-                "active-finalization-exec",
-                OperationKind::ComponentExecLive,
-                &serde_json::json!({"component": "wallet", "script": "true"}),
-                "create-active-finalization-exec",
-                Capability::ComponentExecLive,
-            )
-            .expect("active operation");
-        store
-            .finish_session(
-                "alpha",
-                "designer",
-                "active-finalization-session",
-                "release-active-finalization-session",
-            )
-            .expect("release session");
-        let Err(error) = service
-            .proofstorm_run_finish(Parameters(RunFinishRequest {
-                experiment_id: "active-finalization".into(),
-                idempotency_key: "close-active-finalization".into(),
-            }))
-            .await
-        else {
-            panic!("an unreconciled action must prevent experiment close");
-        };
-        assert_eq!(
-            error.data.expect("runtime error data")["code"],
-            "runtime_unavailable"
-        );
-        assert_eq!(
-            store
-                .experiment("alpha", "designer", "active-finalization")
-                .expect("active experiment remains readable")
-                .phase,
-            ExperimentPhase::Active
-        );
-
-        store
-            .record_operation_result(
-                "alpha",
-                &operation.id,
-                OperationPhase::Succeeded,
-                serde_json::json!({"exit_code": 0}),
-            )
-            .expect("terminal result");
-        let closed = service
-            .proofstorm_run_finish(Parameters(RunFinishRequest {
-                experiment_id: "active-finalization".into(),
-                idempotency_key: "close-active-finalization".into(),
-            }))
-            .await
-            .expect("terminal journal closes without a runtime")
-            .0;
-        assert_eq!(closed.phase, ExperimentPhase::Closed);
-    }
-
     #[test]
     fn reachability_oracle_is_capability_filtered_and_bounded() {
         let store = seeded_store();
@@ -5222,8 +4843,6 @@ mod tests {
         assert!(
             NetworkProbeRequest {
                 instance_id: String::new(),
-                experiment_id: String::new(),
-                session_id: String::new(),
                 operation_id: String::new(),
                 from_component: "wallet".into(),
                 to_component: "mint".into(),
@@ -5238,8 +4857,6 @@ mod tests {
         assert!(
             NetworkProbeRequest {
                 instance_id: String::new(),
-                experiment_id: String::new(),
-                session_id: String::new(),
                 operation_id: String::new(),
                 from_component: "wallet".into(),
                 to_component: "wallet".into(),

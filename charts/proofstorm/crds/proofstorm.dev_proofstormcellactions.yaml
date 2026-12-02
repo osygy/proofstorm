@@ -207,9 +207,7 @@ spec:
                 - cell.status
                 - cell.close
                 - cell.connect
-                - experiment.create
-                - experiment.read
-                - experiment.close
+                - activity.read
                 - cell.operate
                 - action.cancel
                 - topology.inspect
@@ -251,8 +249,6 @@ spec:
                 type: string
               cellName:
                 type: string
-              experimentId:
-                type: string
               instanceId:
                 type: string
               instanceKey:
@@ -267,8 +263,6 @@ spec:
                 format: uint64
                 minimum: 0.0
                 type: integer
-              sessionId:
-                type: string
               workspaceId:
                 type: string
             required:
@@ -276,14 +270,12 @@ spec:
             - action
             - capability
             - cellName
-            - experimentId
             - instanceId
             - instanceKey
             - operationId
             - principalId
             - requestDigest
             - sequence
-            - sessionId
             - workspaceId
             type: object
           status:

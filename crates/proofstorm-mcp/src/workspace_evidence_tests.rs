@@ -13,9 +13,7 @@ fn fixture() -> (
 ) {
     let store = tests::seeded_store();
     for cap in [
-        Capability::ExperimentCreate,
-        Capability::ExperimentRead,
-        Capability::ExperimentClose,
+        Capability::ActivityRead,
         Capability::ComponentExecLive,
         Capability::ArtifactRead,
         Capability::CellStatus,

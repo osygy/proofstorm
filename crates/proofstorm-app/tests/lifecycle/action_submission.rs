@@ -5,7 +5,7 @@ use proofstorm_app::cell::{
 };
 use proofstorm_core::{CellOperation, OperationKind};
 
-fn fixture() -> (Cells, String, Arc<Mutex<Cluster>>) {
+fn fixture() -> (Cells, Arc<Mutex<Cluster>>) {
     let store = Store::memory().unwrap();
     seed(&store);
     for capability in [
@@ -19,10 +19,10 @@ fn fixture() -> (Cells, String, Arc<Mutex<Cluster>>) {
     }
     let cluster = Arc::new(Mutex::new(Cluster::default()));
     let cells = service(store, cluster.clone());
-    (cells, "legacy-run".into(), cluster)
+    (cells, cluster)
 }
 
-async fn start(cells: &Cells, run: &str) -> String {
+async fn start(cells: &Cells) -> String {
     let mut spec: CellSpec =
         serde_json::from_str(include_str!("../../../../examples/developer-cell.json")).unwrap();
     let entry = proofstorm_core::default_catalog()
@@ -42,12 +42,7 @@ async fn start(cells: &Cells, run: &str) -> String {
             config: BTreeMap::new(),
         });
     }
-    let instance = cells.up("demo", &spec).await.unwrap().cell.instance_id;
-    cells
-        .store
-        .create_experiment("local", "developer", run, &instance, run)
-        .unwrap();
-    instance
+    cells.up("demo", &spec).await.unwrap().cell.instance_id
 }
 
 fn cases() -> [(OperationKind, Capability, &'static str, Value); 5] {
@@ -85,9 +80,9 @@ fn cases() -> [(OperationKind, Capability, &'static str, Value); 5] {
     ]
 }
 
-fn scoped(instance: &str, run: &str, id: &str, mut payload: Value) -> Value {
+fn scoped(instance: &str, id: &str, mut payload: Value) -> Value {
     payload.as_object_mut().unwrap().extend(
-        json!({"name":instance,"run_id":run,"request_id":id})
+        json!({"name":instance,"request_id":id})
             .as_object()
             .unwrap()
             .clone(),
@@ -130,19 +125,17 @@ async fn submit(
 
 #[tokio::test]
 async fn legacy_actions_resume_with_identical_requests_and_do_not_reapply_on_replay() {
-    let (cells, run, cluster) = fixture();
-    let instance = start(&cells, &run).await;
+    let (cells, cluster) = fixture();
+    let instance = start(&cells).await;
     for (kind, capability, id, parameters) in cases() {
         // Explicit pre-extraction payloads, independent of the moved DTO serializer.
-        let payload = scoped(&instance, &run, id, parameters);
+        let payload = scoped(&instance, id, parameters);
         let previous = cells
             .store
             .create_operation(
                 "local",
                 "developer",
                 &instance,
-                &run,
-                "",
                 id,
                 kind,
                 &payload,
@@ -154,7 +147,6 @@ async fn legacy_actions_resume_with_identical_requests_and_do_not_reapply_on_rep
         assert_eq!(submitted.request, previous.request);
         assert_eq!(submitted.request_digest, previous.request_digest);
         assert_eq!(submitted.resource_name, previous.resource_name);
-        assert_eq!(submitted.session_id, previous.session_id);
         assert_eq!(submitted.revision_digest, previous.revision_digest);
         assert_eq!(submitted.phase, OperationPhase::Running);
         let before = cluster.lock().unwrap().requests.len();
@@ -198,15 +190,15 @@ async fn legacy_actions_resume_with_identical_requests_and_do_not_reapply_on_rep
 
 #[tokio::test]
 async fn permissions_and_invalid_inputs_fail_before_admission_or_runtime_access() {
-    let (cells, run, cluster) = fixture();
-    let instance = start(&cells, &run).await;
+    let (cells, cluster) = fixture();
+    let instance = start(&cells).await;
     let before = cluster.lock().unwrap().requests.len();
     for (kind, capability, id, parameters) in cases() {
         cells
             .store
             .revoke("local", "developer", capability)
             .unwrap();
-        let error = submit(&cells, kind, scoped(&instance, &run, id, parameters))
+        let error = submit(&cells, kind, scoped(&instance, id, parameters))
             .await
             .unwrap_err();
         assert_eq!(error.details.unwrap()["code"], "access_denied");
@@ -236,7 +228,7 @@ async fn permissions_and_invalid_inputs_fail_before_admission_or_runtime_access(
         ),
     ] {
         assert!(
-            submit(&cells, kind, scoped(&instance, &run, id, parameters))
+            submit(&cells, kind, scoped(&instance, id, parameters))
                 .await
                 .is_err()
         );
@@ -246,13 +238,9 @@ async fn permissions_and_invalid_inputs_fail_before_admission_or_runtime_access(
 }
 
 #[tokio::test]
-async fn healing_requires_a_readable_succeeded_partition_in_the_same_cell_and_run() {
-    let (cells, run, cluster) = fixture();
-    let instance = start(&cells, &run).await;
-    cells
-        .store
-        .create_experiment("local", "developer", "other-run", &instance, "other-run")
-        .unwrap();
+async fn healing_requires_a_readable_succeeded_partition_in_the_same_cell() {
+    let (cells, cluster) = fixture();
+    let instance = start(&cells).await;
     let foreign = cells
         .up("other-cell", &spec())
         .await
@@ -260,17 +248,11 @@ async fn healing_requires_a_readable_succeeded_partition_in_the_same_cell_and_ru
         .cell
         .instance_id;
     let before = cluster.lock().unwrap().requests.len();
-    for id in [
-        "pending",
-        "other-run",
-        "other-cell",
-        "wrong-kind",
-        "unreadable",
-    ] {
-        let (source, source_run) = match id {
-            "other-run" => (&instance, "other-run"),
-            "other-cell" => (&foreign, ""),
-            _ => (&instance, run.as_str()),
+    for id in ["pending", "other-cell", "wrong-kind", "unreadable"] {
+        let source = if id == "other-cell" {
+            &foreign
+        } else {
+            &instance
         };
         let (kind, capability) = if id == "wrong-kind" {
             (OperationKind::ComponentLogs, Capability::ComponentLogs)
@@ -286,8 +268,6 @@ async fn healing_requires_a_readable_succeeded_partition_in_the_same_cell_and_ru
                 "local",
                 "developer",
                 source,
-                source_run,
-                "",
                 id,
                 kind,
                 &json!({}),
@@ -311,12 +291,7 @@ async fn healing_requires_a_readable_succeeded_partition_in_the_same_cell_and_ru
         let error = submit(
             &cells,
             OperationKind::NetworkHeal,
-            scoped(
-                &instance,
-                &run,
-                &heal_id,
-                json!({"partition_operation_id":id}),
-            ),
+            scoped(&instance, &heal_id, json!({"partition_operation_id":id})),
         )
         .await
         .unwrap_err();
@@ -340,4 +315,57 @@ async fn healing_requires_a_readable_succeeded_partition_in_the_same_cell_and_ru
         );
     }
     assert_eq!(cluster.lock().unwrap().requests.len(), before);
+}
+
+#[tokio::test]
+async fn another_agent_heals_a_partition() {
+    let (alice, cluster) = fixture();
+    let instance = start(&alice).await;
+    alice
+        .store
+        .create_operation(
+            "local",
+            "developer",
+            &instance,
+            "alice-partition",
+            OperationKind::NetworkPartition,
+            &json!({}),
+            "alice-partition",
+            Capability::NetworkPartition,
+        )
+        .unwrap();
+    alice
+        .store
+        .record_operation_result(
+            "local",
+            "alice-partition",
+            OperationPhase::Succeeded,
+            json!({}),
+        )
+        .unwrap();
+    alice.store.put_principal("bob").unwrap();
+    for capability in alice.store.capabilities("local", "developer").unwrap() {
+        alice.store.grant("local", "bob", capability).unwrap();
+    }
+    let bob = Cells::new(
+        alice.store.clone(),
+        Runtime::new(client(cluster), "system".into()),
+        "local".into(),
+        "bob".into(),
+    );
+    let healed = submit(
+        &bob,
+        OperationKind::NetworkHeal,
+        scoped(
+            &instance,
+            "bob-heal",
+            json!({"partition_operation_id":"alice-partition"}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (healed.principal_id.as_str(), healed.kind),
+        ("bob", OperationKind::NetworkHeal)
+    );
 }

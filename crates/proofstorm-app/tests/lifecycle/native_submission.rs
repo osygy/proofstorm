@@ -10,8 +10,6 @@ pub(super) fn request(
 ) -> NativeExecutionRequest {
     NativeExecutionRequest {
         instance_id: instance.into(),
-        experiment_id: String::new(),
-        session_id: String::new(),
         operation_id: id.into(),
         idempotency_key: id.into(),
         component: component.into(),
@@ -31,34 +29,19 @@ async fn both_legacy_request_shapes_resume_without_changing_identity() {
     let cluster = Arc::new(Mutex::new(Cluster::default()));
     let cells = service(store.clone(), cluster.clone());
     let cell = cells.up("demo", &spec()).await.unwrap().cell;
-    store
-        .create_experiment(
-            "local",
-            "developer",
-            "explicit-run",
-            &cell.instance_id,
-            "run",
-        )
-        .unwrap();
-    for (id, run) in [
-        ("application", ""),
-        ("mcp-implicit", ""),
-        ("mcp-explicit", "explicit-run"),
-    ] {
+    for id in ["application", "mcp"] {
         // These are the two persisted shapes from before the shared submitter.
         // Do not derive the expected payload from the new request serialization.
         let payload = if id == "application" {
             json!({"component":"chain","script":"","argv":["bitcoin-cli","-help"],"timeout_seconds":10,"output":{"mode":"private","fields":[]}})
         } else {
-            json!({"name":cell.instance_id,"run_id":run,"request_id":id,"component":"chain","script":"","argv":["bitcoin-cli","-help"],"timeout_seconds":10,"output":{"mode":"private","fields":[]}})
+            json!({"name":cell.instance_id,"request_id":id,"component":"chain","script":"","argv":["bitcoin-cli","-help"],"timeout_seconds":10,"output":{"mode":"private","fields":[]}})
         };
         let previous = store
             .create_operation(
                 "local",
                 "developer",
                 &cell.instance_id,
-                run,
-                "",
                 id,
                 OperationKind::ComponentExecLive,
                 &payload,
@@ -67,7 +50,6 @@ async fn both_legacy_request_shapes_resume_without_changing_identity() {
             )
             .unwrap();
         let mut explicit = request(&cell.instance_id, "chain", command(), id);
-        explicit.experiment_id = run.into();
         let submitted = if id == "application" {
             cells.exec("demo", "chain", command(), id).await.unwrap()
         } else {
@@ -85,8 +67,6 @@ async fn both_legacy_request_shapes_resume_without_changing_identity() {
         assert_eq!(submitted.request, previous.request);
         assert_eq!(submitted.request_digest, previous.request_digest);
         assert_eq!(submitted.resource_name, previous.resource_name);
-        assert_eq!(submitted.session_id, previous.session_id);
-        assert_eq!(submitted.experiment_id, previous.experiment_id);
         let terminal = store
             .record_operation_result(
                 "local",

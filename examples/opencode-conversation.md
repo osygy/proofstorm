@@ -24,9 +24,7 @@ Paste this request:
 > losing and recovering its mint connection. Verify effects with independent
 > observations; distinguish successful command exit from confirmed settlement.
 >
-> Omit experiment_id and session_id for ordinary native commands and diagnostics;
-> Proofstorm supplies attribution. Retain operation IDs and idempotency keys for
-> retries. Wait for terminal results and report exit codes, errors and unresolved
+> Retain operation IDs and idempotency keys for retries. Wait for terminal results and report exit codes, errors and unresolved
 > outcomes. Keep the website open so the cell and recorded activity update live.
 >
 > Add a second mint through a live edit: read the full cell, plan the updated

@@ -412,7 +412,7 @@ mod tests {
         serde_json::from_value(json!({"id":"cell", "journal_read_at_unix":10,
             "runtime":{"state":"available","fetched_at_unix":10},
             "components":{"items":[component("db","database"), mint, component("cache","database"), component("other","mint")]},
-            "links":{"items":links}, "sessions":{"items":[]}, "activity":{"items":[]}})).unwrap()
+            "links":{"items":links}, "agents":{"items":[]}, "activity":{"items":[]}})).unwrap()
     }
     #[test]
     fn dedicated_databases_share_the_wrapper_but_keep_their_own_identity() {

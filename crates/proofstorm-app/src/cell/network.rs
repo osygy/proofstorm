@@ -17,13 +17,6 @@ use serde::{Deserialize, Serialize};
 pub struct NetworkPartitionRequest {
     #[serde(rename = "name")]
     pub instance_id: String,
-    /// Optional; defaults to this actor's cell run.
-    #[serde(default)]
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(default)]
-    #[serde(skip)]
-    pub session_id: String,
     #[serde(rename = "request_id")]
     pub operation_id: String,
     pub from_component: String,
@@ -37,13 +30,6 @@ pub struct NetworkPartitionRequest {
 pub struct NetworkHealRequest {
     #[serde(rename = "name")]
     pub instance_id: String,
-    /// Optional; defaults to this actor's cell run.
-    #[serde(default)]
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(default)]
-    #[serde(skip)]
-    pub session_id: String,
     #[serde(rename = "request_id")]
     pub operation_id: String,
     pub partition_operation_id: String,
@@ -56,13 +42,6 @@ pub struct NetworkHealRequest {
 pub struct NetworkProbeRequest {
     #[serde(rename = "name")]
     pub instance_id: String,
-    /// Optional; defaults to this actor's cell run.
-    #[serde(default)]
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(default)]
-    #[serde(skip)]
-    pub session_id: String,
     #[serde(rename = "request_id")]
     pub operation_id: String,
     pub from_component: String,
@@ -134,8 +113,6 @@ impl Cells {
             .admit_action(
                 &instance,
                 OperationAdmission {
-                    experiment_id: &request.experiment_id,
-                    session_id: &request.session_id,
                     operation_id: &request.operation_id,
                     idempotency_key: &request.idempotency_key,
                     kind: OperationKind::NetworkPartition,
@@ -156,14 +133,6 @@ impl Cells {
     }
     pub async fn network_heal(&self, request: NetworkHealRequest) -> Result<CellOperation, Error> {
         self.authorize(&[Capability::NetworkHeal])?;
-        let mut request = request;
-        request.experiment_id = self.store.operation_run_id(
-            &self.workspace,
-            &self.principal,
-            &request.instance_id,
-            &request.experiment_id,
-            Capability::NetworkHeal,
-        )?;
         let (instance, _) = self.store.operation_context_for(
             &self.workspace,
             &self.principal,
@@ -178,19 +147,16 @@ impl Cells {
         )?;
         if partition.kind != OperationKind::NetworkPartition
             || partition.instance_id != request.instance_id
-            || partition.experiment_id != request.experiment_id
             || partition.phase != OperationPhase::Succeeded
         {
             return Err(invalid_operation(
-                "partition operation must be succeeded and belong to the same instance and experiment",
+                "partition operation must be succeeded and belong to the same cell",
             ));
         }
         let operation = self
             .admit_action(
                 &instance,
                 OperationAdmission {
-                    experiment_id: &request.experiment_id,
-                    session_id: &request.session_id,
                     operation_id: &request.operation_id,
                     idempotency_key: &request.idempotency_key,
                     kind: OperationKind::NetworkHeal,
@@ -253,8 +219,6 @@ impl Cells {
             .admit_action(
                 &instance,
                 OperationAdmission {
-                    experiment_id: &request.experiment_id,
-                    session_id: &request.session_id,
                     operation_id: &request.operation_id,
                     idempotency_key: &request.idempotency_key,
                     kind: OperationKind::ReachabilityOracle,

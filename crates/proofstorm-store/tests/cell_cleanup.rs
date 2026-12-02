@@ -20,16 +20,11 @@ fn purge_releases_name_history_and_retries_but_preserves_shared_data() {
         .materialize("w", "agent", "other", &revision.digest, "other-start")
         .unwrap();
     store
-        .create_experiment("w", "agent", "run", "demo", "run")
-        .unwrap();
-    store
         .create_operation_at_revision(
             &revision.digest,
             "w",
             "agent",
             "demo",
-            "run",
-            "",
             "op",
             OperationKind::ComponentExecLive,
             &json!({"component":"chain"}),
@@ -47,7 +42,6 @@ fn purge_releases_name_history_and_retries_but_preserves_shared_data() {
     let guard = store.try_lifecycle_guard().unwrap().unwrap();
     store.purge_cell(&old).unwrap();
     assert!(store.instance("w", "agent", "demo").is_err());
-    assert!(store.experiment("w", "agent", "run").is_err());
     assert!(store.operation("w", "agent", "op").is_err());
     assert!(store.read_draft("w", "agent", "first").is_err());
     assert!(store.read_draft("w", "agent", "template").is_ok());

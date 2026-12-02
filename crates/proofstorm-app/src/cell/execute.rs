@@ -15,13 +15,6 @@ use serde_json::Value;
 pub struct NativeExecutionRequest {
     #[serde(rename = "name")]
     pub instance_id: String,
-    /// Optional; defaults to this actor's cell run.
-    #[serde(default)]
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(default)]
-    #[serde(skip)]
-    pub session_id: String,
     #[serde(rename = "request_id")]
     pub operation_id: String,
     pub component: String,
@@ -194,7 +187,7 @@ impl Cells {
             ));
         }
         // Preserve the application's existing request digest independently of the
-        // explicit run/name/request_id envelope used by MCP.
+        // name/request_id envelope used by MCP.
         let mut payload = serde_json::json!({"component":component,"script":command.script,"argv":command.argv,"timeout_seconds":command.timeout_seconds,"output":command.output});
         if !command.whisper.is_empty() {
             payload["whisper"] = serde_json::json!(command.whisper);
@@ -205,8 +198,6 @@ impl Cells {
         self.submit_native(
             NativeExecutionRequest {
                 instance_id: cell.instance_id,
-                experiment_id: String::new(),
-                session_id: String::new(),
                 operation_id: request_id.into(),
                 idempotency_key: request_id.into(),
                 component: component.into(),
@@ -294,8 +285,6 @@ impl Cells {
             .admit_action(
                 &instance,
                 OperationAdmission {
-                    experiment_id: &request.experiment_id,
-                    session_id: &request.session_id,
                     operation_id: &request.operation_id,
                     idempotency_key: &request.idempotency_key,
                     kind: OperationKind::ComponentExecLive,

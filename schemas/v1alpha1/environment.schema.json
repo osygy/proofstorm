@@ -98,16 +98,10 @@
           "type": "string",
           "default": ""
         },
-        "run_id": {
-          "type": "string"
-        },
         "sequence": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
-        },
-        "session_id": {
-          "type": "string"
         }
       },
       "required": [
@@ -116,10 +110,36 @@
         "kind",
         "phase",
         "accepted_at_unix",
-        "session_id",
-        "run_id",
         "principal_id",
         "components"
+      ]
+    },
+    "AgentView": {
+      "description": "One agent's part in a cell's activity.",
+      "type": "object",
+      "properties": {
+        "action_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "first_action_at_unix": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "last_action_at_unix": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "principal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "principal_id",
+        "action_count",
+        "first_action_at_unix",
+        "last_action_at_unix"
       ]
     },
     "Authentication": {
@@ -525,6 +545,10 @@
         "activity": {
           "$ref": "#/$defs/Page5"
         },
+        "agents": {
+          "description": "Every agent that has acted in the cell, from its activity.",
+          "$ref": "#/$defs/Page4"
+        },
         "components": {
           "$ref": "#/$defs/Page2"
         },
@@ -610,9 +634,6 @@
         },
         "runtime": {
           "$ref": "#/$defs/RuntimeObservation"
-        },
-        "sessions": {
-          "$ref": "#/$defs/Page4"
         }
       },
       "required": [
@@ -621,7 +642,7 @@
         "runtime",
         "components",
         "links",
-        "sessions",
+        "agents",
         "activity"
       ]
     },
@@ -800,7 +821,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/SessionView"
+            "$ref": "#/$defs/AgentView"
           }
         },
         "next_cursor": {
@@ -968,78 +989,6 @@
       "required": [
         "state",
         "fetched_at_unix"
-      ]
-    },
-    "Session": {
-      "type": "object",
-      "properties": {
-        "experiment_id": {
-          "type": "string"
-        },
-        "finished_at_unix": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int64"
-        },
-        "id": {
-          "type": "string"
-        },
-        "instance_id": {
-          "type": "string"
-        },
-        "last_activity_at_unix": {
-          "type": "integer",
-          "format": "int64"
-        },
-        "phase": {
-          "$ref": "#/$defs/SessionPhase"
-        },
-        "principal_id": {
-          "type": "string"
-        },
-        "started_at_unix": {
-          "type": "integer",
-          "format": "int64"
-        },
-        "workspace_id": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "workspace_id",
-        "experiment_id",
-        "instance_id",
-        "principal_id",
-        "phase",
-        "started_at_unix",
-        "last_activity_at_unix"
-      ]
-    },
-    "SessionPhase": {
-      "type": "string",
-      "enum": [
-        "active",
-        "finished"
-      ]
-    },
-    "SessionView": {
-      "type": "object",
-      "properties": {
-        "overlapping_session_count": {
-          "type": "integer",
-          "format": "int64"
-        },
-        "session": {
-          "$ref": "#/$defs/Session"
-        }
-      },
-      "required": [
-        "session",
-        "overlapping_session_count"
       ]
     },
     "StorageDemand": {

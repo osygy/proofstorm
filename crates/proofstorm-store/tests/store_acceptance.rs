@@ -269,9 +269,8 @@ fn revisions_and_grants_survive_reopen() {
         let store = Store::open(&path).expect("store");
         seed(&store);
         for capability in [
-            Capability::ExperimentCreate,
             Capability::CellOperate,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
             Capability::WalletFund,
             Capability::ArtifactRead,
         ] {
@@ -300,24 +299,6 @@ fn revisions_and_grants_survive_reopen() {
                 "materialize-durable",
             )
             .expect("materialize");
-        store
-            .create_experiment(
-                "alpha",
-                "designer",
-                "durable-experiment",
-                "durable-instance",
-                "create-durable-experiment",
-            )
-            .expect("experiment");
-        store
-            .start_session(
-                "alpha",
-                "designer",
-                "durable-experiment",
-                "durable-session",
-                "acquire-durable-session",
-            )
-            .expect("session");
         (revision.digest, instance)
     };
     let reopened = Store::open(&path).expect("reopen");
@@ -345,7 +326,7 @@ fn revisions_and_grants_survive_reopen() {
 #[test]
 #[allow(
     clippy::too_many_lines,
-    reason = "one acceptance scenario keeps session admission, sequencing, quota, and artifact bounds visible"
+    reason = "one acceptance scenario keeps admission, sequencing, quota, and artifact bounds visible"
 )]
 fn operations_admit_large_batches_and_preserve_idempotency_and_terminal_results() {
     let store = Store::memory().expect("store");
@@ -354,8 +335,7 @@ fn operations_admit_large_batches_and_preserve_idempotency_and_terminal_results(
         Capability::WalletFund,
         Capability::WalletControl,
         Capability::ArtifactRead,
-        Capability::ExperimentCreate,
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
         Capability::CellOperate,
         Capability::ActionCancel,
     ] {
@@ -390,32 +370,12 @@ fn operations_admit_large_batches_and_preserve_idempotency_and_terminal_results(
             "materialize-operations",
         )
         .expect("materialize");
-    store
-        .create_experiment(
-            "alpha",
-            "designer",
-            "operations-experiment",
-            "operations-instance",
-            "create-operations-experiment",
-        )
-        .expect("experiment");
-    store
-        .start_session(
-            "alpha",
-            "designer",
-            "operations-experiment",
-            "operations-session",
-            "acquire-operations-session",
-        )
-        .expect("session");
     for index in 0..12 {
         let operation = store
             .create_operation(
                 "alpha",
                 "designer",
                 "operations-instance",
-                "operations-experiment",
-                "operations-session",
                 &format!("operation-{index}"),
                 OperationKind::BootstrapLiquidity,
                 &serde_json::json!({"index": index}),
@@ -427,7 +387,7 @@ fn operations_admit_large_batches_and_preserve_idempotency_and_terminal_results(
         assert_eq!(operation.sequence, index + 1);
     }
     let journal = store
-        .actions("alpha", "designer", "operations-experiment", 0, 100)
+        .activity("alpha", "designer", "operations-instance", 0, 100)
         .expect("journal");
     assert_eq!(
         journal
@@ -441,8 +401,6 @@ fn operations_admit_large_batches_and_preserve_idempotency_and_terminal_results(
             "alpha",
             "designer",
             "operations-instance",
-            "operations-experiment",
-            "operations-session",
             "operation-9",
             OperationKind::BootstrapLiquidity,
             &serde_json::json!({"index": 9}),
@@ -538,8 +496,7 @@ fn quote_observation_store() -> Store {
         Capability::WalletFund,
         Capability::WalletControl,
         Capability::ArtifactRead,
-        Capability::ExperimentCreate,
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
         Capability::CellOperate,
     ] {
         store
@@ -574,24 +531,6 @@ fn quote_observation_store() -> Store {
         )
         .expect("materialize");
     store
-        .create_experiment(
-            "alpha",
-            "designer",
-            "quote-observation-experiment",
-            "quote-observation-instance",
-            "create-quote-observation-experiment",
-        )
-        .expect("experiment");
-    store
-        .start_session(
-            "alpha",
-            "designer",
-            "quote-observation-experiment",
-            "quote-observation-session",
-            "acquire-quote-observation-session",
-        )
-        .expect("session");
-    store
 }
 
 fn quote_operation(store: &Store, id: &str, kind: OperationKind, key: &str) {
@@ -605,8 +544,6 @@ fn quote_operation(store: &Store, id: &str, kind: OperationKind, key: &str) {
             "alpha",
             "designer",
             "quote-observation-instance",
-            "quote-observation-experiment",
-            "quote-observation-session",
             id,
             kind,
             &serde_json::json!({"fixture": id}),
@@ -676,112 +613,6 @@ fn opening_store_does_not_create_or_rewrite_retired_wallet_indexes() {
 }
 
 #[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one lifecycle acceptance test keeps the conflicting session and close sequence visible"
-)]
-fn overlapping_sessions_do_not_block_control_or_close() {
-    let store = Store::memory().expect("store");
-    seed(&store);
-    for principal in ["designer", "reader"] {
-        for capability in [
-            Capability::ExperimentCreate,
-            Capability::ExperimentRead,
-            Capability::ExperimentClose,
-            Capability::CellOperate,
-            Capability::ExperimentRead,
-        ] {
-            store
-                .grant("alpha", principal, capability)
-                .expect("experiment grant");
-        }
-    }
-    store
-        .create_draft(
-            "alpha",
-            "designer",
-            "leased",
-            &empty_cell("leased"),
-            "create-leased",
-        )
-        .expect("create");
-    let revision = store
-        .publish("alpha", "designer", "leased", 1, "publish-leased")
-        .expect("publish");
-    store
-        .materialize(
-            "alpha",
-            "designer",
-            "leased-instance",
-            &revision.digest,
-            "materialize-leased",
-        )
-        .expect("materialize");
-    let experiment = store
-        .create_experiment(
-            "alpha",
-            "designer",
-            "experiment-a",
-            "leased-instance",
-            "create-experiment-a",
-        )
-        .expect("experiment");
-    assert_eq!(
-        store
-            .create_experiment(
-                "alpha",
-                "designer",
-                "experiment-a",
-                "leased-instance",
-                "create-experiment-a",
-            )
-            .expect("idempotent experiment"),
-        experiment
-    );
-    let session = store
-        .start_session(
-            "alpha",
-            "designer",
-            "experiment-a",
-            "session-a",
-            "acquire-session-a",
-        )
-        .expect("session");
-    assert_eq!(session.phase, proofstorm_core::SessionPhase::Active);
-    store
-        .instance_for_close("alpha", "designer", "leased-instance")
-        .unwrap();
-    store
-        .create_experiment(
-            "alpha",
-            "reader",
-            "experiment-b",
-            "leased-instance",
-            "create-experiment-b",
-        )
-        .expect("second experiment");
-    store
-        .start_session("alpha", "reader", "experiment-b", "session-b", "start-b")
-        .unwrap();
-    let overlap = store
-        .overlapping_sessions("alpha", "reader", "session-a", "", 20)
-        .unwrap();
-    assert_eq!(overlap.sessions.len(), 1);
-    assert_eq!(overlap.sessions[0].id, "session-b");
-    let released = store
-        .finish_session("alpha", "designer", "session-a", "release-session-a")
-        .expect("release");
-    assert_eq!(released.phase, proofstorm_core::SessionPhase::Finished);
-    let closed = store
-        .close_experiment("alpha", "designer", "experiment-a", "close-experiment-a")
-        .expect("close experiment");
-    assert_eq!(closed.phase, proofstorm_core::ExperimentPhase::Closed);
-    store
-        .instance_for_close("alpha", "designer", "leased-instance")
-        .expect("unleased instance closes");
-}
-
-#[test]
 fn simultaneous_identical_admission_across_connections_keeps_one_operation() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite3");
@@ -791,7 +622,7 @@ fn simultaneous_identical_admission_across_connections_keeps_one_operation() {
         Capability::CellOperate,
         Capability::ComponentExecLive,
         Capability::ArtifactRead,
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
     ] {
         store.grant("alpha", "designer", capability).unwrap();
     }
@@ -824,8 +655,6 @@ fn simultaneous_identical_admission_across_connections_keeps_one_operation() {
                             "alpha",
                             "designer",
                             "race",
-                            "",
-                            "",
                             &id,
                             OperationKind::ComponentExecLive,
                             &request,
@@ -853,8 +682,6 @@ fn simultaneous_identical_admission_across_connections_keeps_one_operation() {
             "alpha",
             "designer",
             "race",
-            "",
-            "",
             "race-0",
             OperationKind::ComponentExecLive,
             &changed,

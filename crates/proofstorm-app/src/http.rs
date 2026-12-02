@@ -163,7 +163,7 @@ async fn handle(
                 .authorize(
                     &cells.workspace,
                     &cells.principal,
-                    proofstorm_core::Capability::ExperimentRead,
+                    proofstorm_core::Capability::ActivityRead,
                 )
                 .is_err()
             {
@@ -301,7 +301,7 @@ fn can_observe(cells: &Cells) -> bool {
     [
         proofstorm_core::Capability::CellRead,
         proofstorm_core::Capability::CellStatus,
-        proofstorm_core::Capability::ExperimentRead,
+        proofstorm_core::Capability::ActivityRead,
     ]
     .into_iter()
     .all(|cap| {

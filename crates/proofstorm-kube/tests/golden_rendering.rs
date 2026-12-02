@@ -1909,8 +1909,6 @@ fn full_baseline_cell_matches_its_golden_contract() {
             workspace_id: "workspace-golden".into(),
             instance_id: "instance-golden".into(),
             instance_key: INSTANCE_KEY.into(),
-            experiment_id: "experiment-golden".into(),
-            session_id: "session-golden".into(),
             principal_id: "principal-golden".into(),
             sequence: 1,
             operation_id: "operation-golden".into(),

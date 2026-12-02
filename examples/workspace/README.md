@@ -302,7 +302,7 @@ The file includes the captured bodies and digests and can be checked
 offline. Exporting again with nothing newly finished in between writes
 the same bytes.
 
-Capture requires `component.exec_live`, `artifact.read` and `experiment.read`.
+Capture requires `component.exec_live`, `artifact.read` and `activity.read`.
 Limits are 64 selected output paths, 8192 bytes of selection JSON, 4096 files,
 24 MiB total file content and 40 MiB encoded evidence per capture. Oversized,
 missing or linked files fail the capture instead of being silently omitted.

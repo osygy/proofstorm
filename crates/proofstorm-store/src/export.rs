@@ -36,7 +36,7 @@ impl Store {
         principal: &str,
         reference: &str,
     ) -> Result<CellExport, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
         self.authorize(workspace, principal, Capability::ArtifactRead)?;
         let cell = self.resolve_cell(workspace, principal, reference)?;
         self.export_instance(workspace, cell.name, cell.instance_id)

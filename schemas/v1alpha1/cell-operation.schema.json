@@ -104,9 +104,6 @@
         "null"
       ]
     },
-    "experiment_id": {
-      "type": "string"
-    },
     "id": {
       "type": "string"
     },
@@ -135,13 +132,10 @@
       "type": "string"
     },
     "sequence": {
-      "description": "Monotonic across this cell, including operations from other actors and runs.",
+      "description": "Monotonic across this cell, including every agent's operations.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
-    },
-    "session_id": {
-      "type": "string"
     },
     "started_at_unix": {
       "format": "int64",
@@ -158,8 +152,6 @@
     "id",
     "workspace_id",
     "instance_id",
-    "experiment_id",
-    "session_id",
     "principal_id",
     "sequence",
     "kind",

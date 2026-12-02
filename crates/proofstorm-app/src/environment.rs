@@ -14,8 +14,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use proofstorm_view::*;
 
+/// A cell's agents and activity pages, and when it last recorded an action.
+type CellHistory = (Page<AgentView>, Page<Activity>, Option<i64>);
+
 impl Cells {
-    /// Only reads local history and existing runtime status. Never creates a session or job.
+    /// Only reads local history and existing runtime status. Never creates a job.
     /// Pages by `limit` alone; byte-limited transports apply `bound_page_bytes` themselves.
     pub async fn environment(&self, query: &EnvironmentQuery) -> Result<EnvironmentView, Error> {
         query
@@ -24,7 +27,7 @@ impl Cells {
         for cap in [
             Capability::CellRead,
             Capability::CellStatus,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
         ] {
             self.store
                 .authorize(&self.workspace, &self.principal, cap)?;
@@ -154,29 +157,8 @@ impl Cells {
         let components = section_page(components, &query.component_cursor, page_limit, |c| &c.id);
         let links = section_page(links, &query.link_cursor, page_limit, |l| &l.id);
         filter_resources(&mut resources, &components);
-        let sessions = self.environment_sessions(&entry.id, &query.session_cursor, page_limit)?;
-        let (ops, next_cursor) = self.store.instance_activity(
-            &self.workspace,
-            &self.principal,
-            &entry.id,
-            &query.activity_cursor,
-            page_limit,
-        )?;
-        let last_activity =
-            self.store
-                .last_instance_activity(&self.workspace, &self.principal, &entry.id)?;
-        let activity = ops
-            .into_iter()
-            .map(|op| {
-                let mut activity = Activity::from(op);
-                activity.components.retain(|id| {
-                    revision
-                        .as_ref()
-                        .is_some_and(|r| r.cell.components.iter().any(|c| &c.id == id))
-                });
-                activity
-            })
-            .collect();
+        let (agents, activity, last_activity) =
+            self.environment_history(&entry.id, query, page_limit, revision.as_ref())?;
         Ok(EnvironmentCell {
             layout_id: instance.as_ref().map(layout_identity),
             desired_generation: instance.as_ref().map(|i| i.generation),
@@ -195,42 +177,57 @@ impl Cells {
             links,
             resources,
             resource_error,
-            sessions,
-            activity: Page {
-                items: activity,
-                next_cursor,
-            },
+            agents,
+            activity,
         })
     }
 
-    fn environment_sessions(
+    /// One cell's agents and activity pages, and when it last recorded an action.
+    fn environment_history(
         &self,
-        instance: &str,
-        cursor: &str,
+        id: &str,
+        query: &EnvironmentQuery,
         limit: u32,
-    ) -> Result<Page<SessionView>, Error> {
-        let sessions =
-            self.store
-                .sessions(&self.workspace, &self.principal, instance, cursor, limit)?;
-        let session_items = sessions
-            .sessions
+        revision: Option<&proofstorm_core::PublishedRevision>,
+    ) -> Result<CellHistory, Error> {
+        let (agents, next_agent) = self.store.agents(
+            &self.workspace,
+            &self.principal,
+            id,
+            &query.agent_cursor,
+            limit,
+        )?;
+        let (operations, next_cursor) = self.store.instance_activity(
+            &self.workspace,
+            &self.principal,
+            id,
+            &query.activity_cursor,
+            limit,
+        )?;
+        let last = self
+            .store
+            .last_instance_activity(&self.workspace, &self.principal, id)?;
+        let activity = operations
             .into_iter()
-            .map(|session| {
-                Ok(SessionView {
-                    overlapping_session_count: self.store.session_overlap_count(
-                        &self.workspace,
-                        &self.principal,
-                        &session.id,
-                        sessions.observed_at_unix,
-                    )?,
-                    session,
-                })
+            .map(|operation| {
+                let mut activity = Activity::from(operation);
+                activity.components.retain(|component| {
+                    revision.is_some_and(|r| r.cell.components.iter().any(|c| &c.id == component))
+                });
+                activity
             })
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        Ok(Page {
-            items: session_items,
-            next_cursor: sessions.next_cursor,
-        })
+            .collect();
+        Ok((
+            Page {
+                items: agents,
+                next_cursor: next_agent,
+            },
+            Page {
+                items: activity,
+                next_cursor,
+            },
+            last,
+        ))
     }
 
     async fn observe_environment_runtime(
@@ -384,7 +381,7 @@ fn unreadable_cell(id: String, handle: Option<proofstorm_store::CellHandle>) -> 
         },
         resources: None,
         resource_error: None,
-        sessions: Page {
+        agents: Page {
             items: vec![],
             next_cursor: None,
         },
@@ -450,7 +447,7 @@ pub fn bound_page_bytes(view: &mut EnvironmentView, maximum_bytes: usize) -> Res
             break;
         };
         let changed = shorten(&mut cell.activity, |op| &op.id)
-            | shorten(&mut cell.sessions, |s| &s.session.id)
+            | shorten(&mut cell.agents, |a| &a.principal_id)
             | shorten(&mut cell.links, |l| &l.id)
             | shorten(&mut cell.components, |c| &c.id);
         filter_resources(&mut cell.resources, &cell.components);

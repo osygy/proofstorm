@@ -168,15 +168,11 @@ impl Store {
         let ws = &instance.workspace_id;
         let id = &instance.id;
         let mut ids = BTreeSet::from([id.clone()]);
-        for table in ["experiments", "sessions", "actions"] {
-            ids.extend(
-                tx.prepare(&format!(
-                    "SELECT id FROM {table} WHERE workspace_id=?1 AND instance_id=?2"
-                ))?
+        ids.extend(
+            tx.prepare("SELECT id FROM actions WHERE workspace_id=?1 AND instance_id=?2")?
                 .query_map(params![ws, id], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?,
-            );
-        }
+        );
         let revisions=tx.prepare("SELECT revision_digest FROM instances WHERE workspace_id=?1 AND id=?2 UNION SELECT revision_digest FROM operation_revisions WHERE workspace_id=?1 AND operation_id IN (SELECT id FROM actions WHERE workspace_id=?1 AND instance_id=?2) UNION SELECT json_extract(plan_json,'$.base_revision') FROM cell_updates WHERE workspace_id=?1 AND instance_id=?2 UNION SELECT json_extract(plan_json,'$.target_revision') FROM cell_updates WHERE workspace_id=?1 AND instance_id=?2")?.query_map(params![ws,id],|r|r.get::<_,String>(0))?.collect::<Result<BTreeSet<_>,_>>()?;
         let mut drafts = tx
             .prepare(
@@ -234,10 +230,6 @@ impl Store {
         }
         // Preview content is cell-owned; retain only compact retry/admission tombstones.
         tx.execute("DELETE FROM cell_previews WHERE workspace_id=?1 AND (id IN (SELECT plan_id FROM preview_admissions WHERE workspace_id=?1 AND instance_id=?2) OR json_extract(preview_json,'$.update.target.instance_id')=?2)",params![ws,id])?;
-        tx.execute(
-            "DELETE FROM automatic_runs WHERE workspace_id=?1 AND instance_key=?2",
-            params![ws, instance.instance_key],
-        )?;
         tx.execute("DELETE FROM operation_revisions WHERE workspace_id=?1 AND operation_id IN (SELECT id FROM actions WHERE workspace_id=?1 AND instance_id=?2)",params![ws,id])?;
         // Retired wallet indexes can exist in older installations. Preserve them
         // on open; remove only this cell's rows during its explicit teardown.
@@ -256,8 +248,6 @@ impl Store {
         for table in [
             "workspace_evidence",
             "actions",
-            "sessions",
-            "experiments",
             "cell_updates",
             "cell_update_state",
             "retained_components",
@@ -297,8 +287,6 @@ fn references_identity(value: &serde_json::Value, ids: &BTreeSet<String>) -> boo
                 "id" | "digest"
                     | "instance_id"
                     | "instanceId"
-                    | "experiment_id"
-                    | "session_id"
                     | "operation_id"
                     | "draft_id"
                     | "plan_id"

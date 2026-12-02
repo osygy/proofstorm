@@ -42,7 +42,9 @@ pub fn omit_caller_material(export: &mut Value) -> Result<()> {
         .iter()
         .filter(|action| {
             matches!(
-                action.pointer("/request/output/mode").and_then(Value::as_str),
+                action
+                    .pointer("/request/output/mode")
+                    .and_then(Value::as_str),
                 Some("bolt11" | "lnd_invoice")
             )
         })

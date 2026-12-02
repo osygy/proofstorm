@@ -87,10 +87,8 @@ pub struct CellOperation {
     pub id: String,
     pub workspace_id: String,
     pub instance_id: String,
-    pub experiment_id: String,
-    pub session_id: String,
     pub principal_id: String,
-    /// Monotonic across this cell, including operations from other actors and runs.
+    /// Monotonic across this cell, including every agent's operations.
     pub sequence: u64,
     pub kind: OperationKind,
     /// Permission that authorized the operation, e.g. `component.logs`.

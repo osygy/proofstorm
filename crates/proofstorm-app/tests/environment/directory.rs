@@ -5,6 +5,21 @@ fn query(value: Value) -> EnvironmentReadQuery {
     serde_json::from_value(value).unwrap()
 }
 
+fn record_action(store: &Store, instance_id: &str) {
+    store
+        .create_operation(
+            "local",
+            "developer",
+            instance_id,
+            "recorded",
+            proofstorm_core::OperationKind::ComponentExecLive,
+            &json!({"component":"chain"}),
+            "recorded",
+            Capability::ComponentExecLive,
+        )
+        .unwrap();
+}
+
 #[tokio::test]
 async fn scans_and_header_fields_skip_history_resources_and_per_cell_runtime_reads() {
     let dir = tempfile::tempdir().unwrap();
@@ -14,11 +29,12 @@ async fn scans_and_header_fields_skip_history_resources_and_per_cell_runtime_rea
     let cluster = Arc::new(Mutex::new(Cluster::default()));
     let cells = service(store.clone(), cluster.clone());
     let created = cells.up("scan-only", &spec()).await.unwrap();
+    record_action(&store, &created.cell.instance_id);
     let db = rusqlite::Connection::open(path).unwrap();
     // These records would fail if the scan decoded requested-only sections.
     db.execute("UPDATE revisions SET revision_json='broken'", [])
         .unwrap();
-    db.execute("UPDATE sessions SET phase_json='broken'", [])
+    db.execute("UPDATE actions SET phase_json='broken'", [])
         .unwrap();
     let before = store.observation_token("local", "developer").unwrap();
     cluster.lock().unwrap().requests.clear();
@@ -29,7 +45,7 @@ async fn scans_and_header_fields_skip_history_resources_and_per_cell_runtime_rea
     assert_eq!(scan["matched_count"], 1);
     let header = &scan["cells"]["items"][0];
     assert_eq!(header["name"], "scan-only");
-    for section in ["activity", "sessions", "resources", "components", "links"] {
+    for section in ["activity", "agents", "resources", "components", "links"] {
         assert!(header.get(section).is_none());
     }
     // One list of cells and one of every cell's component objects; no per-cell reads.
@@ -179,7 +195,7 @@ async fn default_and_http_queries_preserve_the_gui_view_and_share_selection_sema
         .environment_read(&EnvironmentReadQuery::default(), 24576)
         .await
         .unwrap();
-    for section in ["components", "links", "resources", "sessions", "activity"] {
+    for section in ["components", "links", "resources", "agents", "activity"] {
         assert!(full["cells"]["items"][0].get(section).is_some());
     }
     let request: EnvironmentReadQuery =
@@ -240,12 +256,13 @@ async fn compact_scans_can_search_large_messages_and_report_unavailable_selected
             .get("message")
             .is_none()
     );
+    record_action(&cells.store, &created.cell.instance_id);
     let db = rusqlite::Connection::open(path).unwrap();
-    db.execute("UPDATE sessions SET phase_json='broken'", [])
+    db.execute("UPDATE actions SET phase_json='broken'", [])
         .unwrap();
     let result = cells
         .environment_read(
-            &query(json!({"instance_id":created.cell.instance_id,"sections":["sessions"]})),
+            &query(json!({"instance_id":created.cell.instance_id,"sections":["activity"]})),
             8192,
         )
         .await
@@ -254,5 +271,5 @@ async fn compact_scans_can_search_large_messages_and_report_unavailable_selected
         result["cells"]["items"][0]["read_error"],
         "stored_record_incompatible"
     );
-    assert!(result["cells"]["items"][0]["sessions"].is_null());
+    assert!(result["cells"]["items"][0]["activity"].is_null());
 }

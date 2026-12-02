@@ -57,8 +57,6 @@ fn record(
             "test",
             actor,
             instance,
-            "",
-            "",
             id,
             OperationKind::ComponentExecLive,
             &json!({"component":actor, "argv":["cashu", "balance"], "output":{"mode":"public"}}),
@@ -542,7 +540,7 @@ fn finds_other_actors_with_filters_paths_and_selected_receipt_fields_without_mut
     let request = query(
         json!({"name":"payments", "query":"DATABASE (busy|locked)", "regex":true,
         "case_insensitive":true, "component":"bob", "phase":"failed", "kind":"component_exec_live",
-        "principal_id":"bob", "run_id":bob.experiment_id, "session_id":bob.session_id,
+        "principal_id":"bob",
         "accepted_after_unix":bob.accepted_at_unix, "accepted_before_unix":bob.accepted_at_unix+1,
         "fields":["/artifact/content/exit_code", "/missing"]}),
     );
@@ -582,8 +580,6 @@ fn another_agents_whisper_records_show_only_that_they_happened() {
             "test",
             "bob",
             &instance,
-            "",
-            "",
             "bob-peek",
             OperationKind::Whisper,
             &json!({"action":{"method":"peek","name":"secret-name","raw":true}}),

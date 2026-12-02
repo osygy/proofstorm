@@ -119,8 +119,6 @@ fn fixture(
             workspace_id: "local".into(),
             instance_id: "cell".into(),
             instance_key: key.into(),
-            experiment_id: "run".into(),
-            session_id: "session".into(),
             principal_id: "actor".into(),
             sequence: 10,
             operation_id: "control".into(),

@@ -119,7 +119,7 @@ fn assert_removed(view: proofstorm_app::cell::CellView, instance: &proofstorm_co
     assert_eq!(status.instance, *instance);
     assert_eq!(status.phase, InstancePhase::Closed);
     assert!(status.teardown_receipt.unwrap().verified_absent);
-    assert!(view.run.is_none() && view.sessions.sessions.is_empty() && view.activity.is_empty());
+    assert!(view.agents.items.is_empty() && view.activity.is_empty());
 }
 
 fn namespace_path(instance: &proofstorm_core::CellInstance) -> String {

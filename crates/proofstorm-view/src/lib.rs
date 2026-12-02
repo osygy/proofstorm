@@ -5,7 +5,7 @@
 )]
 use proofstorm_core::{
     CellOperation, ComponentConditionReason, ComponentConditionState, ComponentConditionType,
-    ComponentKind, InstancePhase, LinkKind, OperationKind, OperationPhase, Session,
+    ComponentKind, InstancePhase, LinkKind, OperationKind, OperationPhase,
 };
 mod display;
 pub use display::*;
@@ -24,7 +24,7 @@ pub struct EnvironmentQuery {
     pub cursor: String,
     #[schemars(range(min = 1, max = 50))]
     pub limit: u32,
-    pub session_cursor: String,
+    pub agent_cursor: String,
     pub activity_cursor: String,
     pub component_cursor: String,
     pub link_cursor: String,
@@ -35,7 +35,7 @@ impl Default for EnvironmentQuery {
             instance_id: None,
             cursor: String::new(),
             limit: 20,
-            session_cursor: String::new(),
+            agent_cursor: String::new(),
             activity_cursor: String::new(),
             component_cursor: String::new(),
             link_cursor: String::new(),
@@ -47,7 +47,7 @@ impl EnvironmentQuery {
         if !(1..=50).contains(&self.limit)
             || [
                 &self.cursor,
-                &self.session_cursor,
+                &self.agent_cursor,
                 &self.activity_cursor,
                 &self.component_cursor,
                 &self.link_cursor,
@@ -62,7 +62,7 @@ impl EnvironmentQuery {
             return Err("limit must be 1..=50; IDs and cursors must be at most 128 bytes");
         }
         if (self.instance_id.is_none()
-            && (!self.session_cursor.is_empty()
+            && (!self.agent_cursor.is_empty()
                 || !self.activity_cursor.is_empty()
                 || !self.component_cursor.is_empty()
                 || !self.link_cursor.is_empty()))
@@ -121,7 +121,8 @@ pub struct EnvironmentCell {
     pub links: Page<LinkView>,
     pub resources: Option<ResourceDemand>,
     pub resource_error: Option<String>,
-    pub sessions: Page<SessionView>,
+    /// Every agent that has acted in the cell, from its activity.
+    pub agents: Page<AgentView>,
     pub activity: Page<Activity>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -201,9 +202,12 @@ pub struct LinkView {
     pub to: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct SessionView {
-    pub session: Session,
-    pub overlapping_session_count: i64,
+/// One agent's part in a cell's activity.
+pub struct AgentView {
+    pub principal_id: String,
+    pub action_count: u64,
+    pub first_action_at_unix: i64,
+    pub last_action_at_unix: i64,
 }
 
 pub type Quantities = BTreeMap<String, String>;
@@ -318,8 +322,6 @@ pub struct Activity {
     pub accepted_at_unix: i64,
     pub completed_at_unix: Option<i64>,
     pub artifact_digest: Option<String>,
-    pub session_id: String,
-    pub run_id: String,
     pub native_exit_code: Option<i64>,
     pub native_timed_out: Option<bool>,
     pub cleanup_verified: Option<bool>,
@@ -330,7 +332,6 @@ impl From<CellOperation> for Activity {
     fn from(op: CellOperation) -> Self {
         Self {
             revision_digest: op.revision_digest,
-            run_id: op.experiment_id,
             native_exit_code: op
                 .artifact
                 .as_ref()
@@ -343,7 +344,6 @@ impl From<CellOperation> for Activity {
                 .artifact
                 .as_ref()
                 .and_then(|a| a.content["cleanup_verified"].as_bool()),
-            session_id: op.session_id,
             principal_id: op.principal_id,
             components: [
                 "/component",

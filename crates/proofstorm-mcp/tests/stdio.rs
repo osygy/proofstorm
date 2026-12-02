@@ -258,8 +258,6 @@ fn recorded_search_and_selected_reads_work_over_offline_stdio() {
             "test",
             "agent",
             "search-demo",
-            "",
-            "",
             "recorded-command",
             OperationKind::ComponentExecLive,
             &json!({"component":"chain","argv":["example"]}),
@@ -310,20 +308,6 @@ fn recorded_search_and_selected_reads_work_over_offline_stdio() {
         .unwrap();
     assert_eq!(receipt["value"], "busy");
     assert!(receipt["next_offset"].is_null());
-    let sessions = client
-        .call(
-            "session_list",
-            json!({"instance_id":"search-demo","principal_id":"agent","scan":true}),
-        )
-        .unwrap();
-    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
-    let session = client
-        .call(
-            "session_list",
-            json!({"id":sessions["sessions"][0]["id"],"fields":["/id","/principal_id"]}),
-        )
-        .unwrap();
-    assert_eq!(session["sessions"][0]["/principal_id"], "agent");
     assert_eq!(
         before,
         store
@@ -463,7 +447,6 @@ fn default_surface_exposes_the_complete_registry_without_manual_coordination() {
     );
     assert_selectors_advertised(&listed);
     for name in [
-        "session_list",
         "cell_up",
         "cell_inspect",
         "cell_read",
@@ -478,8 +461,9 @@ fn default_surface_exposes_the_complete_registry_without_manual_coordination() {
         assert!(names.contains(&name));
     }
     for name in [
-        "experiment_create",
-        "session_start",
+        "run_start",
+        "run_finish",
+        "session_list",
         "cell_recipe_bootstrap",
         "wallet_balance",
         "wallet_pay",
@@ -518,22 +502,6 @@ fn assert_selectors_advertised(listed: &serde_json::Value) {
                 "implementation",
                 "query",
                 "sections",
-                "fields",
-                "cursor",
-            ],
-        ),
-        (
-            "session_list",
-            vec![
-                "id",
-                "overlaps_with",
-                "principal_id",
-                "run_id",
-                "phase",
-                "started_after_unix",
-                "last_activity_before_unix",
-                "query",
-                "scan",
                 "fields",
                 "cursor",
             ],
@@ -657,7 +625,7 @@ fn public_calls_recheck_the_entire_registry_after_live_revocation() {
             ("PROOFSTORM_PRINCIPAL", "agent".as_ref()),
             (
                 "PROOFSTORM_CAPABILITIES",
-                "experiment.close,experiment.read,artifact.read".as_ref(),
+                "activity.read,artifact.read".as_ref(),
             ),
         ],
     )
@@ -668,17 +636,14 @@ fn public_calls_recheck_the_entire_registry_after_live_revocation() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["name"] == "run_finish")
+            .any(|tool| tool["name"] == "operation_read")
     );
     proofstorm_store::Store::open(&database)
         .unwrap()
         .revoke("alpha", "agent", proofstorm_core::Capability::ArtifactRead)
         .unwrap();
     let error = client
-        .call_error(
-            "run_finish",
-            json!({"run_id":"absent-run","request_id":"denied"}),
-        )
+        .call_error("operation_read", json!({"operation_id":"absent-operation"}))
         .unwrap();
     assert_eq!(error["data"]["code"], "access_denied");
 }

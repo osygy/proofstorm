@@ -14,34 +14,18 @@ pub fn record(
         .record_operation_result(workspace, &operation.id, phase, artifact)
         .map_err(Error::from)
 }
-/// Synchronize a run without requiring callers to poll every action handle.
+/// Record every finished runtime receipt for one cell's unfinished actions,
+/// whichever agent started them. Callers must authorize the read.
 pub async fn reconcile(
     runtime: &Runtime,
     store: &Store,
     workspace: &str,
-    principal: &str,
-    run: &str,
-) -> Result<Vec<CellOperation>, Error> {
-    let mut after = 0;
-    let mut pending = Vec::new();
-    loop {
-        let page = store.actions(workspace, principal, run, after, 100)?;
-        for operation in &page {
-            after = operation.sequence;
-            if matches!(
-                operation.phase,
-                OperationPhase::Pending | OperationPhase::Running
-            ) {
-                if let Some((phase, artifact)) = runtime.action_status(operation).await? {
-                    record(store, workspace, operation, phase, artifact)?;
-                } else {
-                    pending.push(operation.clone());
-                }
-            }
-        }
-        if page.len() < 100 {
-            break;
+    instance_id: &str,
+) -> Result<(), Error> {
+    for operation in store.active_operations(workspace, instance_id)? {
+        if let Some((phase, artifact)) = runtime.action_status(&operation).await? {
+            record(store, workspace, &operation, phase, artifact)?;
         }
     }
-    Ok(pending)
+    Ok(())
 }

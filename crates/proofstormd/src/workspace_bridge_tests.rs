@@ -134,8 +134,6 @@ fn fixture() -> (ProofstormCellAction, Arc<Mutex<Cluster>>, Context, Mailbox) {
             workspace_id: cell.spec.workspace_id.clone(),
             instance_id: cell.spec.instance_id.clone(),
             instance_key: cell.spec.instance_key.clone(),
-            experiment_id: "finite-run".into(),
-            session_id: "session".into(),
             principal_id: "initiator".into(),
             sequence: 1,
             operation_id: "start-operation".into(),
@@ -210,7 +208,6 @@ async fn calls_preserve_authority_and_receipts_without_replaying_after_controlle
             child.annotations()["proofstorm.dev/action-revision"],
             "revision"
         );
-        assert!(child.spec.experiment_id.is_empty());
         assert!(!is_controlled_start(child));
         child.status = Some(ProofstormCellActionStatus {
             phase: ActionPhase::Succeeded,

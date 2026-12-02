@@ -91,7 +91,7 @@ pub enum Action {
         instance_id: Option<String>,
         cursor: String,
         limit: u32,
-        session_cursor: String,
+        agent_cursor: String,
         activity_cursor: String,
         component_cursor: String,
         link_cursor: String,

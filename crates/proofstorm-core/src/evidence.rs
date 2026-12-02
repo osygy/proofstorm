@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Capability, CellOperation, OperationArtifact, OperationKind, OperationPhase,
-    PublishedRevision, digest_json,
+    Capability, CellOperation, OperationArtifact, OperationKind, OperationPhase, PublishedRevision,
+    digest_json,
 };
 
 pub const EVIDENCE_API_VERSION: &str = "proofstorm/evidence/v1alpha2";

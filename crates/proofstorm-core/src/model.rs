@@ -43,12 +43,9 @@ pub enum Capability {
     // disposable cell credentials through a private configuration file.
     #[serde(rename = "cell.connect")]
     CellConnect,
-    #[serde(rename = "experiment.create")]
-    ExperimentCreate,
-    #[serde(rename = "experiment.read")]
-    ExperimentRead,
-    #[serde(rename = "experiment.close")]
-    ExperimentClose,
+    // Read a cell's activity: every agent's recorded actions, in sequence.
+    #[serde(rename = "activity.read")]
+    ActivityRead,
     #[serde(rename = "cell.operate")]
     CellOperate,
     #[serde(rename = "action.cancel")]

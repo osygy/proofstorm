@@ -356,9 +356,9 @@ struct ListArgs {
     /// Maximum cells per page (1–50).
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=50))]
     limit: u32,
-    /// Continue the sessions page in detailed JSON output.
+    /// Continue the agents page in detailed JSON output.
     #[arg(long, default_value = "", hide = true)]
-    session_cursor: String,
+    agent_cursor: String,
     /// Continue the activity page in detailed JSON output.
     #[arg(long, default_value = "", hide = true)]
     activity_cursor: String,
@@ -619,7 +619,7 @@ impl Command {
                 instance_id,
                 cursor,
                 limit,
-                session_cursor,
+                agent_cursor,
                 activity_cursor,
                 component_cursor,
                 link_cursor,
@@ -627,7 +627,7 @@ impl Command {
                 instance_id,
                 cursor,
                 limit,
-                session_cursor,
+                agent_cursor,
                 activity_cursor,
                 component_cursor,
                 link_cursor,

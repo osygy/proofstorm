@@ -359,7 +359,9 @@ pub fn export(context: &GateContext, cell: &str) -> Result<Value> {
         "export summary differs from its file: {summary}"
     );
     ensure!(
-        summary["still_running"].as_array().is_some_and(Vec::is_empty),
+        summary["still_running"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
         "export stopped before unfinished actions: {summary}"
     );
     Ok(bundle)

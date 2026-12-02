@@ -164,8 +164,6 @@ fn fixture() -> (Arc<Mutex<Cluster>>, Context) {
                 workspace_id: cell.spec.workspace_id.clone(),
                 instance_id: cell.spec.instance_id.clone(),
                 instance_key: cell.spec.instance_key.clone(),
-                experiment_id: String::new(),
-                session_id: String::new(),
                 principal_id: "owner".into(),
                 sequence: 1,
                 operation_id: name.into(),

@@ -111,18 +111,21 @@ fn conflicting_cluster_client(cells: usize, maps: usize) -> Client {
     )
 }
 
+/// Twenty agents, each with one finished action: enough history that the
+/// cell's full view outgrows one MCP response.
 fn populate_history(store: &Store, instance: &str) {
-    let run = store.default_run_id("alpha", "designer", instance).unwrap();
     for index in 0..20 {
-        let session = format!("session-{index:02}-{}", "s".repeat(52));
         let operation = format!("payment-{index:02}-{}", "p".repeat(52));
+        let agent = format!("agent-{index:02}-{}", "a".repeat(1000));
+        store.put_principal(&agent).unwrap();
+        for cap in [Capability::CellOperate, Capability::ComponentExecLive] {
+            store.grant("alpha", &agent, cap).unwrap();
+        }
         store
             .create_operation(
                 "alpha",
-                "designer",
+                &agent,
                 instance,
-                &run,
-                &session,
                 &operation,
                 OperationKind::ComponentExecLive,
                 &serde_json::json!({"component":"chain","argv":["bitcoin-cli","getblockcount"]}),
@@ -145,7 +148,7 @@ fn populate_history(store: &Store, instance: &str) {
 async fn environment_directory_handler_has_bounded_matching_text_and_structured_pages() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
-    for cap in [Capability::ExperimentRead, Capability::CellOperate] {
+    for cap in [Capability::ActivityRead, Capability::CellOperate] {
         store.grant("alpha", "designer", cap).unwrap();
     }
     let service = ProofstormMcp::new(store, "alpha", "designer")
@@ -183,7 +186,7 @@ async fn named_up_receipt_stays_small_after_history_grows_and_fences_edits() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
     for cap in [
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
         Capability::CellOperate,
         Capability::ComponentExecLive,
     ] {
@@ -271,7 +274,7 @@ async fn named_up_receipt_stays_small_after_history_grows_and_fences_edits() {
 async fn mcp_creation_and_cli_lifecycle_share_identity_and_teardown() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
-    for cap in [Capability::ExperimentRead, Capability::CellOperate] {
+    for cap in [Capability::ActivityRead, Capability::CellOperate] {
         store.grant("alpha", "designer", cap).unwrap();
     }
     let mcp = ProofstormMcp::new(store.clone(), "alpha", "designer")
@@ -389,7 +392,7 @@ async fn mcp_creation_and_cli_lifecycle_share_identity_and_teardown() {
 async fn cell_remove_retries_deletes_that_lose_to_controller_writes() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
-    for cap in [Capability::ExperimentRead, Capability::CellOperate] {
+    for cap in [Capability::ActivityRead, Capability::CellOperate] {
         store.grant("alpha", "designer", cap).unwrap();
     }
     let mcp = ProofstormMcp::new(store.clone(), "alpha", "designer")
@@ -435,7 +438,7 @@ async fn removal_saves_the_whole_activity_first_and_a_failed_save_removes_nothin
     let store = tests::seeded_store_at(&directory.path().join("proofstorm.db"));
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
     for cap in [
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
         Capability::CellOperate,
         Capability::ComponentExecLive,
         Capability::ArtifactRead,
@@ -456,8 +459,6 @@ async fn removal_saves_the_whole_activity_first_and_a_failed_save_removes_nothin
             "alpha",
             "designer",
             &instance,
-            "",
-            "",
             "never-answered",
             OperationKind::ComponentExecLive,
             &serde_json::json!({"component":"chain","argv":["true"]}),
@@ -517,8 +518,6 @@ async fn removal_saves_the_whole_activity_first_and_a_failed_save_removes_nothin
             "alpha",
             "designer",
             &swept,
-            "",
-            "",
             "lost-with-runtime",
             OperationKind::ComponentExecLive,
             &serde_json::json!({"component":"chain","argv":["true"]}),

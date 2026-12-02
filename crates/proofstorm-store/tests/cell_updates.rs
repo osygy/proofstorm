@@ -120,9 +120,6 @@ fn operation_snapshots_and_removal_conflicts_are_component_scoped() {
     store
         .materialize("w", "agent", "demo", &first.digest, "start")
         .unwrap();
-    store
-        .create_experiment("w", "agent", "run", "demo", "run")
-        .unwrap();
     let request = json!({"component":"chain","argv":["bitcoin-cli","getblockcount"]});
     let operation = store
         .create_operation_at_revision(
@@ -130,8 +127,6 @@ fn operation_snapshots_and_removal_conflicts_are_component_scoped() {
             "w",
             "agent",
             "demo",
-            "run",
-            "",
             "op",
             OperationKind::ComponentExecLive,
             &request,
@@ -168,8 +163,6 @@ fn operation_snapshots_and_removal_conflicts_are_component_scoped() {
                 "w",
                 "agent",
                 "demo",
-                "run",
-                "",
                 "stale-op",
                 OperationKind::ComponentExecLive,
                 &request,
@@ -234,9 +227,6 @@ fn cpu_and_memory_edits_count_as_restarts_and_hold_operations_back() {
     store
         .materialize("w", "agent", "demo", &first.digest, "start")
         .unwrap();
-    store
-        .create_experiment("w", "agent", "run", "demo", "run")
-        .unwrap();
     let target = |generation| CellUpdateTarget {
         delete_retained: vec![],
         instance_id: "demo".into(),
@@ -261,8 +251,6 @@ fn cpu_and_memory_edits_count_as_restarts_and_hold_operations_back() {
             "w",
             "agent",
             "demo",
-            "run",
-            "",
             id,
             OperationKind::ComponentExecLive,
             &json!({"component":component,"argv":["bitcoin-cli","getblockcount"]}),

@@ -58,7 +58,7 @@ impl Cells {
         for capability in [
             Capability::CellRead,
             Capability::CellStatus,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
         ] {
             self.store
                 .authorize(&self.workspace, &self.principal, capability)?;

@@ -178,9 +178,6 @@ pub struct ProofstormCellActionSpec {
     pub workspace_id: String,
     pub instance_id: String,
     pub instance_key: String,
-    pub experiment_id: String,
-    #[serde(alias = "leaseId")]
-    pub session_id: String,
     pub principal_id: String,
     pub sequence: u64,
     pub operation_id: String,

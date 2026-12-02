@@ -1,8 +1,8 @@
 //! Shared cell application service. CLI and MCP adapt inputs and responses here;
 //! runtime resources and durable storage remain behind their respective modules.
 use crate::{Error, Runtime};
-use proofstorm_core::{Capability, CellInstance, CellInstanceStatus, Experiment};
-use proofstorm_store::{CellHandle, Store, StoreError};
+use proofstorm_core::{Capability, CellInstance, CellInstanceStatus};
+use proofstorm_store::{CellHandle, Store};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -64,8 +64,8 @@ pub struct CellView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reconciliation_error: Option<ReconciliationError>,
     pub runtime: Option<CellInstanceStatus>,
-    pub run: Option<Experiment>,
-    pub sessions: proofstorm_store::SessionPage,
+    /// The agents that acted in this cell, by principal ID.
+    pub agents: proofstorm_view::Page<proofstorm_view::AgentView>,
     pub activity: Vec<Activity>,
     pub next_sequence: Option<u64>,
     pub observed_at_unix: i64,
@@ -157,14 +157,6 @@ impl Cells {
         Ok(self
             .store
             .instance(&self.workspace, &self.principal, &cell.instance_id)?)
-    }
-}
-
-fn optional<T>(result: Result<T, StoreError>) -> Result<Option<T>, Error> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(StoreError::NotFound { .. }) => Ok(None),
-        Err(e) => Err(e.into()),
     }
 }
 

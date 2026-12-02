@@ -49,12 +49,12 @@ pub const TOOLS: &[PublicTool] = &[
             CellMaterialize,
             CellStatus,
             CatalogRead,
-            ExperimentRead,
+            ActivityRead,
             CellOperate,
             CellEdit
         ]
     ),
-    tool!("cell_inspect", true, [CellStatus, ExperimentRead]),
+    tool!("cell_inspect", true, [CellStatus, ActivityRead]),
     tool!("cell_read", false, [CellRead]),
     tool!("cell_search", false, [CellRead]),
     tool!("cell_component_status_list", true, [CellStatus]),
@@ -63,27 +63,12 @@ pub const TOOLS: &[PublicTool] = &[
     tool!(
         "cell_remove",
         true,
-        [
-            CellStatus,
-            CellClose,
-            ExperimentRead,
-            ExperimentClose,
-            ArtifactRead,
-            ActionCancel
-        ]
+        [CellStatus, CellClose, ArtifactRead, ActionCancel]
     ),
     tool!(
         "environment_read",
         true,
-        [CellRead, CellStatus, ExperimentRead]
-    ),
-    tool!("session_list", false, [ExperimentRead]),
-    tool!("run_start", false, [ExperimentCreate]),
-    tool!("run_read", false, [ExperimentRead]),
-    tool!(
-        "run_finish",
-        true,
-        [ExperimentClose, ExperimentRead, ArtifactRead]
+        [CellRead, CellStatus, ActivityRead]
     ),
     tool!("cell_exec", true, [ComponentExecLive]),
     tool!("workspace_task", true, [ComponentExecLive, ArtifactRead]),
@@ -92,7 +77,7 @@ pub const TOOLS: &[PublicTool] = &[
     tool!(
         "workspace_capture",
         false,
-        [ComponentExecLive, ArtifactRead, ExperimentRead]
+        [ComponentExecLive, ArtifactRead, ActivityRead]
     ),
     tool!("component_forensics", true, [ComponentForensics]),
     tool!("component_logs", true, [ComponentLogs]),
@@ -106,15 +91,11 @@ pub const TOOLS: &[PublicTool] = &[
     tool!("whisper_list", true, [ComponentExecLive, ArtifactRead]),
     tool!("whisper_peek", true, [ComponentExecLive, ArtifactRead]),
     tool!("whisper_delete", true, [ComponentExecLive, ArtifactRead]),
-    tool!(
-        "cell_sync",
-        true,
-        [CellStatus, ArtifactRead, ExperimentRead]
-    ),
+    tool!("cell_sync", true, [CellStatus, ArtifactRead, ActivityRead]),
     tool!(
         "activity_search",
         false,
-        [CellStatus, ExperimentRead, ArtifactRead]
+        [CellStatus, ActivityRead, ArtifactRead]
     ),
     tool!("operation_read", false, [ArtifactRead]),
     tool!("operation_status", true, [ArtifactRead]),

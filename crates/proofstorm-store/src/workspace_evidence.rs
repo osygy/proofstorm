@@ -24,7 +24,7 @@ impl Store {
         capture_id: &str,
         request_digest: &str,
     ) -> Result<Option<RecordedCapture>, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
         self.authorize(workspace, principal, Capability::ArtifactRead)?;
         let found = stored(&*self.lock()?, workspace, capture_id)?;
         found
@@ -52,7 +52,7 @@ impl Store {
         receipt: &serde_json::Value,
         evidence: &WorkspaceEvidence,
     ) -> Result<RecordedCapture, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
         self.authorize(workspace, principal, Capability::ArtifactRead)?;
         evidence
             .validate()
@@ -95,8 +95,6 @@ impl Store {
             workspace,
             principal,
             &content.instance_id,
-            "",
-            "",
             &content.capture_id,
             OperationKind::WorkspaceCapture,
             request,

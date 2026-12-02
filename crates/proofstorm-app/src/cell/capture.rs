@@ -129,7 +129,7 @@ impl Cells {
         self.authorize(&[
             Capability::ComponentExecLive,
             Capability::ArtifactRead,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
         ])?;
         request.selection.validate().map_err(invalid)?;
         if request.request_id.is_empty() || request.request_id.len() > 256 {

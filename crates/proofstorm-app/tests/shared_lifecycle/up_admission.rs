@@ -91,7 +91,6 @@ async fn accepted_up_survives_runtime_outage_and_preconditions_fence_replacement
         .unwrap();
     assert_eq!(accepted.applied.generation, 2);
     assert!(accepted.applied.reconciliation_error.is_some());
-    assert!(accepted.activity_ready);
     cluster.lock().unwrap().fail_reads = false;
     let retry = cells
         .up_accepted("outage", &changed, Some(1), Some(&key))

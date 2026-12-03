@@ -279,3 +279,83 @@ fn an_agent_without_board_grants_cannot_post_or_read() {
     assert!(post(&outsider, &finding()).is_err());
     assert!(read(&outsider, &json!({"post": 1})).is_err());
 }
+
+fn copy_request(post: &Value, part: Option<&str>, path: &str) -> BoardCopyRequest {
+    let mut request = json!({"name": "board-instance", "post": post, "component": "scripts",
+        "path": path, "request_id": "copy"});
+    if let Some(part) = part {
+        request["part"] = json!(part);
+    }
+    serde_json::from_value(request).unwrap()
+}
+
+fn copies(store: &Store, reader: &str) -> Vec<CellOperation> {
+    store
+        .activity("alpha", reader, "board-instance", 0, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|action| action.kind == OperationKind::BoardRead && action.principal_id == reader)
+        .collect()
+}
+
+#[test]
+fn a_copy_takes_the_part_whole_and_is_recorded_as_a_read() {
+    let (store, designer, reviewer) = agents();
+    let number = content(post(&designer, &finding()))["post"].clone();
+    let board = reviewer.board();
+    let script = board
+        .copy_source(&copy_request(&number, Some("repro"), "src/repro.sh"))
+        .unwrap();
+    assert_eq!(script, b"storm restart mint\ncdk-cli swap");
+    let receipt = board
+        .copy_source(&copy_request(&number, Some("receipt"), "data/receipt.json"))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(receipt).unwrap(),
+        content(read(&reviewer, &json!({"post": number, "part": "receipt"})))["text"]
+    );
+    let recorded = copies(&store, "reviewer");
+    assert_eq!(recorded[0].request["tool"], "board_copy");
+    assert_eq!(recorded[0].request["arguments"]["path"], "src/repro.sh");
+    assert_eq!(
+        recorded[0].artifact.as_ref().unwrap().content["posts"][0]["post"],
+        number
+    );
+
+    // Nothing is read for a copy that cannot happen.
+    let before = copies(&store, "reviewer").len();
+    for (request, expected) in [
+        (
+            copy_request(&number, None, "../escape"),
+            "board_copy_invalid",
+        ),
+        (
+            copy_request(&number, Some("missing"), "src/x"),
+            "board_part_unknown",
+        ),
+        (copy_request(&json!(9999), None, "src/x"), "not_found"),
+    ] {
+        assert_eq!(
+            code(
+                board
+                    .copy_source(&request)
+                    .map(|_| CallToolResult::success(vec![]))
+            ),
+            expected
+        );
+    }
+    assert_eq!(copies(&store, "reviewer").len(), before);
+}
+
+#[tokio::test]
+async fn without_a_runtime_a_copy_neither_reads_nor_writes() {
+    let (store, designer, reviewer) = agents();
+    let number = content(post(&designer, &finding()))["post"].clone();
+    assert!(
+        reviewer
+            .proofstorm_board_copy(Parameters(copy_request(&number, None, "src/note.txt")))
+            .await
+            .is_err()
+    );
+    assert!(copies(&store, "reviewer").is_empty());
+}

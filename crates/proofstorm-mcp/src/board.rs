@@ -141,6 +141,28 @@ pub struct BoardReadRequest {
     pub limit: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardCopyRequest {
+    /// The cell.
+    pub name: String,
+    /// The post's number.
+    pub post: u64,
+    /// The part to copy; the first part when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// The workspace component to write into.
+    pub component: String,
+    /// Destination relative to /workspace, usually src/script.sh.
+    pub path: String,
+    /// Make the file executable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub executable: bool,
+    /// Retry key, as for `workspace_upload`: reuse it only for the same part,
+    /// path and executable flag.
+    pub request_id: String,
+}
+
 const fn default_list_limit() -> u32 {
     20
 }
@@ -375,24 +397,7 @@ impl Caller<'_> {
             .store
             .board_post_read(self.workspace, self.principal, &instance, request.post)
             .map_err(store_error)?;
-        let part = match &request.part {
-            None => post.parts.first(),
-            Some(name) => post.parts.iter().find(|part| &part.name == name),
-        }
-        .ok_or_else(|| {
-            coded_invalid_request(
-                "board_part_unknown",
-                format!(
-                    "post {} has parts {}",
-                    header.post,
-                    post.parts
-                        .iter()
-                        .map(|part| part.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            )
-        })?;
+        let part = part(&post, header.post, request.part.as_ref())?;
         let text = match &request.pointer {
             None => part.text(),
             Some(pointer) => {
@@ -455,6 +460,28 @@ impl Caller<'_> {
         developer_result(read)
     }
 
+    /// The bytes `board_copy` writes: the part as `board_read` shows it whole.
+    /// The read is recorded before anything is written.
+    pub(super) fn copy_source(&self, request: &BoardCopyRequest) -> Result<Vec<u8>, ErrorData> {
+        proofstorm_core::workspace::validate_path(&request.path)
+            .map_err(|message| coded_invalid_request("board_copy_invalid", message))?;
+        let instance = self.cell(&request.name, Capability::BoardRead)?;
+        let (header, post) = self
+            .store
+            .board_post_read(self.workspace, self.principal, &instance, request.post)
+            .map_err(store_error)?;
+        let bytes = part(&post, header.post, request.part.as_ref())?
+            .text()
+            .into_bytes();
+        self.record(
+            &instance,
+            "board_copy",
+            request,
+            std::slice::from_ref(&header),
+        )?;
+        Ok(bytes)
+    }
+
     /// Record one read: the tool, its arguments, and each post it returned.
     fn record(
         &self,
@@ -496,6 +523,31 @@ impl Caller<'_> {
             .map(|_| ())
             .map_err(store_error)
     }
+}
+
+/// The named part of a post, or its first.
+fn part<'a>(
+    post: &'a BoardPost,
+    number: u64,
+    name: Option<&String>,
+) -> Result<&'a BoardPart, ErrorData> {
+    match name {
+        None => post.parts.first(),
+        Some(name) => post.parts.iter().find(|part| &part.name == name),
+    }
+    .ok_or_else(|| {
+        coded_invalid_request(
+            "board_part_unknown",
+            format!(
+                "post {number} has parts {}",
+                post.parts
+                    .iter()
+                    .map(|part| part.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+    })
 }
 
 fn filter(

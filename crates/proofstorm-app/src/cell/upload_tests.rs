@@ -127,6 +127,55 @@ async fn upload_stages_binary_bytes_once_records_metadata_and_rejects_changed_re
 }
 
 #[tokio::test]
+async fn bytes_proofstorm_holds_take_the_same_staged_path_as_a_local_file() {
+    let (service, _request, _directory, cluster) = fixture();
+    let target = UploadTarget {
+        name: "instance",
+        component: "scripts",
+        path: "src/repro.sh",
+        request_id: "copy",
+    };
+    let operation = service
+        .stage_with(
+            &target,
+            b"echo hi".to_vec(),
+            true,
+            |_, manifest, bytes| async move {
+                assert_eq!(bytes, b"echo hi");
+                assert_eq!(
+                    (manifest.path.as_str(), manifest.bytes, manifest.executable),
+                    ("src/repro.sh", 7, true)
+                );
+                assert_eq!(manifest.sha256, format!("{:x}", Sha256::digest(&bytes)));
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(operation.id, "copy");
+    assert_eq!(operation.phase, OperationPhase::Running);
+    assert!(
+        !serde_json::to_string(&operation)
+            .unwrap()
+            .contains("echo hi")
+    );
+    let oversized = UploadTarget {
+        request_id: "oversized",
+        ..target
+    };
+    let too_large = vec![0; usize::try_from(MAX_UPLOAD_BYTES).unwrap() + 1];
+    assert!(
+        service
+            .stage_with(&oversized, too_large, false, |_, _, _| async {
+                panic!("oversized bytes are never staged")
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(cluster.lock().unwrap().actions.len(), 1);
+}
+
+#[tokio::test]
 async fn interrupted_staging_and_replaced_pods_never_submit_a_commit() {
     let (service, request, _directory, cluster) = fixture();
     assert!(

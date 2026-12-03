@@ -24,7 +24,9 @@ mod cell_search;
 pub use cell_search::{CellSearchRequest, CellSearchResult, CellSearchSection};
 mod activity_search;
 mod board;
-pub use board::{BoardListRequest, BoardPostRequest, BoardReadRequest, BoardSearchRequest};
+pub use board::{
+    BoardCopyRequest, BoardListRequest, BoardPostRequest, BoardReadRequest, BoardSearchRequest,
+};
 mod cell_inspect;
 mod cell_sync;
 pub use cell_inspect::CellInspectRequest;
@@ -1539,6 +1541,33 @@ impl ProofstormMcp {
         Parameters(request): Parameters<BoardReadRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         self.board().read(&request)
+    }
+
+    #[tool(
+        name = "board_copy",
+        description = "Copy one part of a board post you can read into a workspace file, without retyping it: the first part unless `part` names another, byte for byte as board_read shows it whole (a json part as pretty JSON). path is relative to /workspace, usually src/script.sh; executable: true marks it executable. Written like workspace_upload: replaced atomically after size and SHA-256 checks. Returns a recorded operation: operation_wait, then stdout JSON has path, bytes and sha256. Reuse request_id only for the same part, path and executable flag. The copy is recorded as a board read; the file is readable by anyone who can read the workspace."
+    )]
+    async fn proofstorm_board_copy(
+        &self,
+        Parameters(request): Parameters<BoardCopyRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        // Without a runtime nothing can be written, so nothing is read either.
+        let cells = self.cells()?;
+        let bytes = self.board().copy_source(&request)?;
+        cells
+            .workspace_write_bytes(
+                &proofstorm_app::cell::UploadTarget {
+                    name: &request.name,
+                    component: &request.component,
+                    path: &request.path,
+                    request_id: &request.request_id,
+                },
+                bytes,
+                request.executable,
+            )
+            .await
+            .map_err(app_error)
+            .and_then(operation_result)
     }
 
     #[tool(
@@ -4186,7 +4215,7 @@ mod tests {
             service.tool_names().into_iter().collect::<BTreeSet<_>>(),
             expected
         );
-        assert_eq!(expected.len(), 45);
+        assert_eq!(expected.len(), 46);
         assert_optional_tracking(&service);
         let wire=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"tools":service.tool_router.list_all()}})).unwrap();
         eprintln!(

@@ -38,6 +38,17 @@ pub struct WorkspaceUploadRequest {
     pub request_id: String,
 }
 
+/// Where staged bytes go: a file in a cell's workspace component. The request
+/// ID is the action's ID and its retry key.
+#[derive(Debug, Clone, Copy)]
+pub struct UploadTarget<'a> {
+    pub name: &'a str,
+    pub component: &'a str,
+    /// Destination relative to /workspace.
+    pub path: &'a str,
+    pub request_id: &'a str,
+}
+
 fn invalid(message: impl Into<String>) -> Error {
     Error::problem("workspace_upload_refused", message)
 }
@@ -77,6 +88,21 @@ impl Cells {
     ) -> Result<CellOperation, Error> {
         let client = self.runtime.client.clone();
         self.upload_with(request, move |pod, manifest, bytes| {
+            transfer(client, pod, manifest, Some(bytes))
+        })
+        .await
+    }
+
+    /// Write `bytes` into a workspace file exactly as `workspace_upload` does,
+    /// for content Proofstorm already holds, such as a board post's part.
+    pub async fn workspace_write_bytes(
+        &self,
+        target: &UploadTarget<'_>,
+        bytes: Vec<u8>,
+        executable: bool,
+    ) -> Result<CellOperation, Error> {
+        let client = self.runtime.client.clone();
+        self.stage_with(target, bytes, executable, move |pod, manifest, bytes| {
             transfer(client, pod, manifest, Some(bytes))
         })
         .await
@@ -159,23 +185,54 @@ impl Cells {
         }
         let (bytes, executable) =
             read_local_file(Path::new(&request.source_path), MAX_UPLOAD_BYTES).map_err(invalid)?;
+        let target = UploadTarget {
+            name: &request.name,
+            component: &request.component,
+            path: &request.path,
+            request_id: &request.request_id,
+        };
+        self.stage_with(&target, bytes, executable, transfer).await
+    }
+
+    /// Stage `bytes` in the workspace pod, then admit the action that moves
+    /// them into place after checking their size and SHA-256.
+    async fn stage_with<F, Fut>(
+        &self,
+        target: &UploadTarget<'_>,
+        bytes: Vec<u8>,
+        executable: bool,
+        transfer: F,
+    ) -> Result<CellOperation, Error>
+    where
+        F: FnOnce(Pod, UploadRequest, Vec<u8>) -> Fut,
+        Fut: std::future::Future<Output = Result<(), Error>>,
+    {
+        self.authorize(&[Capability::ComponentExecLive, Capability::ArtifactRead])?;
+        proofstorm_core::workspace::validate_path(target.path).map_err(invalid)?;
+        if bytes.len() as u64 > MAX_UPLOAD_BYTES {
+            return Err(invalid(format!(
+                "upload exceeds {} KiB",
+                MAX_UPLOAD_BYTES / 1024
+            )));
+        }
+        let component = target.component;
         let manifest = UploadRequest {
             upload_id: proofstorm_core::digest_json(&(
                 &self.workspace,
                 &self.principal,
-                &request.request_id,
+                target.request_id,
             ))[7..]
                 .into(),
-            path: request.path.clone(),
+            path: target.path.to_owned(),
             bytes: bytes.len() as u64,
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             executable,
         };
         self.workspace_request_prepared(
-            &request.name,
-            &request.component,
+            target.name,
+            component,
             &WorkspaceRequest::Upload(manifest.clone()),
-            &request.request_id,
+            target.request_id,
             move |instance| async move {
                 self.runtime_available()?;
                 let _access = self
@@ -193,8 +250,8 @@ impl Cells {
                 );
                 let candidates = pods
                     .list(&ListParams::default().labels(&format!(
-                        "proofstorm.dev/instance={},proofstorm.dev/component={}",
-                        instance.instance_key, request.component
+                        "proofstorm.dev/instance={},proofstorm.dev/component={component}",
+                        instance.instance_key,
                     )))
                     .await?
                     .items

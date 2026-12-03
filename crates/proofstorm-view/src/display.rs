@@ -102,6 +102,7 @@ pub fn tool_title(name: &str) -> Option<&'static str> {
         "board_list" => "List board posts",
         "board_search" => "Search the board",
         "board_read" => "Read a board post",
+        "board_copy" => "Copy a board post into the workspace",
         "cell_sync" => "Collect results",
         "activity_search" => "Search recorded activity",
         "operation_read" => "Read recorded result",

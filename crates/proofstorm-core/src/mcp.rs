@@ -95,6 +95,11 @@ pub const TOOLS: &[PublicTool] = &[
     tool!("board_list", false, [BoardRead]),
     tool!("board_search", false, [BoardRead]),
     tool!("board_read", false, [BoardRead]),
+    tool!(
+        "board_copy",
+        true,
+        [BoardRead, ComponentExecLive, ArtifactRead]
+    ),
     tool!("cell_sync", true, [CellStatus, ArtifactRead, ActivityRead]),
     tool!(
         "activity_search",

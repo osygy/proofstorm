@@ -10,7 +10,7 @@ usage() {
 }
 
 install_prefix="${HOME:?HOME is required}/.local"
-install_version="0.1.0-alpha.18"
+install_version="0.1.0-alpha.19"
 artifact_dir=""
 archive_name=""
 allow_development=false

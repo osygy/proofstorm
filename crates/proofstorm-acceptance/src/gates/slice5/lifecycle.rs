@@ -12,7 +12,7 @@ pub(super) fn run(context: &GateContext, client: &mut McpClient, namespace: &str
 
     let accepted = client.call("component_stop", node_scoped("payer-stop"))?;
     let retried = client.call("component_stop", node_scoped("payer-stop"))?;
-    for field in ["id", "experiment_id", "kind", "sequence", "request_digest"] {
+    for field in ["id", "kind", "sequence", "request_digest"] {
         ensure!(
             accepted.get(field).is_some() && accepted[field] == retried[field],
             "component stop retry changed {field}"

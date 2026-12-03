@@ -669,7 +669,7 @@ impl Store {
     }
 
     /// Delete a terminal candidate's record, archived diagnostics and request
-    /// replays. Sealed runs keep their own revisions; live cells must go first.
+    /// replays. Cells that use it must go first.
     pub fn remove_candidate_build(
         &self,
         workspace: &str,

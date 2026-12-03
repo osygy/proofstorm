@@ -1,6 +1,6 @@
 use super::{
-    CLN, GateContext, INSTANCE, McpClient, PEER, RUN, Result, STACK, Value, balance, ensure,
-    expect, http, json, native, quote_state, stack,
+    CLN, GateContext, INSTANCE, McpClient, PEER, Result, STACK, Value, balance, ensure, expect,
+    http, json, native, quote_state, stack,
 };
 
 /// Bark's payment stack in restart order. Each component runs one pod.
@@ -55,7 +55,6 @@ fn identities(
     let node = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "cln",
         &format!("bark-{phase}-cln-id"),
         &format!("{CLN} getinfo"),
@@ -82,7 +81,6 @@ pub(super) fn unpaid(context: &GateContext, client: &mut McpClient, namespace: &
     let decoded = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "peer",
         "bark-unpaid-decode",
         &format!(
@@ -121,7 +119,6 @@ fn unpaid_hold(client: &mut McpClient, hash: &str, phase: &str) -> Result<Value>
     let result = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "cln",
         &format!("bark-unpaid-hold-{phase}"),
         &format!("{CLN} listholdinvoices {}", native::quote(hash)),

@@ -148,8 +148,6 @@ pub(super) fn conformance(
             "workspaceId": workspace,
             "instanceId": instance_id,
             "instanceKey": instance_key,
-            "experimentId": "controller-conformance",
-            "sessionId": "controller-conformance",
             "principalId": "cluster-operator",
             "sequence": 1,
             "operationId": "invalid-native-command",

@@ -340,10 +340,11 @@ pub fn assert_retired_wallet_routes(client: &mut McpClient) -> Result<()> {
     Ok(())
 }
 
-/// Export a cell's recorded activity with the product CLI (`storm export`)
-/// and read the written file back. Gates export after their actions finished,
-/// so an export that stopped before unfinished work is a failure.
-pub fn export(context: &GateContext, cell: &str) -> Result<Value> {
+/// Export a cell's recorded activity with the product CLI (`storm export`),
+/// acting as the client's own workspace and principal, and read the written
+/// file back. Gates export after their actions finished, so an export that
+/// stopped before unfinished work is a failure.
+pub fn export(context: &GateContext, client: &McpClient, cell: &str) -> Result<Value> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let directory = context.work().join("exports");
     std::fs::create_dir_all(&directory)?;
@@ -352,7 +353,12 @@ pub fn export(context: &GateContext, cell: &str) -> Result<Value> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let file = path.to_str().context("export path is not UTF-8")?;
-    let summary = context.cli(&["export", cell, "--out", file])?;
+    let mut args = Vec::new();
+    if let Some((workspace, principal)) = &client.identity {
+        args.extend(["--workspace", workspace, "--principal", principal]);
+    }
+    args.extend(["export", cell, "--out", file]);
+    let summary = context.cli(&args)?;
     let bundle: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
     ensure!(
         summary["digest"] == bundle["digest"] && summary["byte_length"] == bundle["byte_length"],
@@ -378,11 +384,11 @@ pub fn assert_tool_absent(client: &mut McpClient, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Collect selected recorded journal fields through search; no runtime polling or hidden list endpoint.
-pub fn journal(client: &mut McpClient, run: &str) -> Result<Vec<Value>> {
-    let scope = client.call("run_read", json!({"run_id":run}))?;
-    let mut request = json!({"name":expect::string(&scope,"/instance_id")?,"run_id":run,"limit":50,
-        "fields":["/id","/sequence","/kind","/phase","/principal_id","/session_id","/capability","/request","/resource_name","/revision_digest"]});
+/// Collect selected fields of a cell's recorded activity through search; no
+/// runtime polling or hidden list endpoint.
+pub fn activity(client: &mut McpClient, name: &str) -> Result<Vec<Value>> {
+    let mut request = json!({"name":name,"limit":50,
+        "fields":["/id","/sequence","/kind","/phase","/principal_id","/capability","/request","/resource_name","/revision_digest"]});
     let mut actions = Vec::new();
     loop {
         let page = client.call("activity_search", request.clone())?;
@@ -391,7 +397,7 @@ pub fn journal(client: &mut McpClient, run: &str) -> Result<Vec<Value>> {
             for field in expect::array(item, "/fields")? {
                 anyhow::ensure!(
                     field["exists"] == true && field.get("value").is_some(),
-                    "journal projection omitted a required assertion field: {field}"
+                    "activity projection omitted a required assertion field: {field}"
                 );
                 action.insert(
                     expect::string(field, "/pointer")?

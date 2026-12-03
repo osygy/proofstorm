@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, cell, json as expect};
 
 const INSTANCE: &str = "nutshell-cln-instance";
-const EXPERIMENT: &str = "nutshell-cln-experiment";
 
 fn cell_document() -> Value {
     json!({
@@ -190,15 +189,9 @@ pub fn run(context: &GateContext) -> Result<()> {
         );
     }
 
-    client.call(
-        "run_start",
-        json!({"request_id":"8067","run_id": EXPERIMENT, "name": INSTANCE}),
-    )?;
-
     crate::native::bootstrap(
         &mut client,
         INSTANCE,
-        EXPERIMENT,
         "nutshell-cln-bootstrap",
         "chain",
         "seed-lnd",
@@ -207,7 +200,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         10_000_000,
         1_000_000,
     )?;
-    let mut native = crate::native::Session::new(&mut client, INSTANCE, EXPERIMENT);
+    let mut native = crate::native::Session::new(&mut client, INSTANCE);
     let identity = native.json(
         "mint-cln",
         "nutshell-cln-identity",
@@ -240,7 +233,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         |channels| crate::native::active_channel_point(&opened, channels),
     )?;
 
-    let mut native = crate::native::Session::new(&mut client, INSTANCE, EXPERIMENT);
+    let mut native = crate::native::Session::new(&mut client, INSTANCE);
     native.nutshell_initialize("wallet", "mint", "nutshell-cln-initialize")?;
     anyhow::ensure!(
         native.nutshell_balance("wallet", "mint", "nutshell-cln-balance")? == 0,
@@ -264,12 +257,6 @@ pub fn run(context: &GateContext) -> Result<()> {
         (before - 100..=before).contains(&after),
         "Nutshell CLN round-trip balance accounting failed"
     );
-
-    let closed_experiment = client.call(
-        "run_finish",
-        json!({"request_id":"13781","run_id": EXPERIMENT}),
-    )?;
-    expect::equals(&closed_experiment, "/phase", &Value::from("closed"))?;
 
     client.call("cell_remove", json!({"name": INSTANCE}))?;
     cell::wait_phase(

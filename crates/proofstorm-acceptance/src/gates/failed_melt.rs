@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, cell, json as expect};
 
 const INSTANCE: &str = "failed-melt-instance";
-const EXPERIMENT: &str = "failed-melt-experiment";
 const FUNDED_SAT: u64 = 2_000;
 const INVOICE_SAT: u64 = 1_000;
 
@@ -64,17 +63,11 @@ pub fn run(context: &GateContext) -> Result<()> {
     crate::cell::apply(&mut client, &preview)?;
     cell::wait_phase(&mut client, INSTANCE, "ready", 200, Duration::from_secs(3))?;
 
-    client.call(
-        "run_start",
-        json!({"request_id":"5114","run_id": EXPERIMENT, "name": INSTANCE}),
-    )?;
-
     // Liquidity is opened between the funder and the payer only. The island
     // node is funded by nobody and peers with nobody.
     crate::native::bootstrap(
         &mut client,
         INSTANCE,
-        EXPERIMENT,
         "failed-melt-bootstrap",
         "chain",
         "mint-lnd",
@@ -84,7 +77,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         5_000_000,
     )?;
 
-    let mut native = crate::native::Session::new(&mut client, INSTANCE, EXPERIMENT);
+    let mut native = crate::native::Session::new(&mut client, INSTANCE);
     native.nutshell_initialize("payer-wallet", "payer-mint", "failed-melt-init-payer")?;
     native.nutshell_initialize(
         "recipient-wallet",
@@ -161,13 +154,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         "unpaid recipient holds value"
     );
 
-    let closed_experiment = client.call(
-        "run_finish",
-        json!({"request_id":"11170","run_id": EXPERIMENT}),
-    )?;
-    expect::equals(&closed_experiment, "/phase", &Value::from("closed"))?;
-
-    let evidence = crate::cell::export(context, INSTANCE)?;
+    let evidence = crate::cell::export(context, &client, INSTANCE)?;
     if !expect::string(&evidence, "/digest")?.starts_with("sha256:") {
         bail!("failed melt evidence was not exported: {evidence}");
     }

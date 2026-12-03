@@ -1,8 +1,8 @@
 //! Lightning and Spark liquidity through the exact recipe agents are given in
 //! `docker/payment/SPARK.md` and the catalog guidance.
 use super::{
-    Context, GateContext, INSTANCE, LDK, McpClient, RUN, Result, Value, available_sats,
-    claim_deposit, deposit_address, ensure, expect, json, native, ssp_status,
+    Context, GateContext, INSTANCE, LDK, McpClient, Result, Value, available_sats, claim_deposit,
+    deposit_address, ensure, expect, json, native, ssp_status,
 };
 
 /// The SSP node's channel to the peer, pushing half so both directions have liquidity.
@@ -18,7 +18,7 @@ pub(super) struct Nodes {
 }
 
 pub(super) fn run(context: &GateContext, client: &mut McpClient) -> Result<Nodes> {
-    let mut session = native::Session::new(client, INSTANCE, RUN);
+    let mut session = native::Session::new(client, INSTANCE);
     session.execute(
         "chain",
         "spark-chain-wallet",
@@ -177,7 +177,7 @@ pub(super) fn lightning(
     nodes: &Nodes,
     phase: &str,
 ) -> Result<()> {
-    let mut session = native::Session::new(client, INSTANCE, RUN);
+    let mut session = native::Session::new(client, INSTANCE);
     for (node, counterparty) in [("ssp-node", &nodes.peer), ("peer", &nodes.ssp)] {
         let channels = session.poll(
             node,

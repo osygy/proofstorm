@@ -6,7 +6,6 @@ use std::{collections::BTreeMap, fs};
 mod external_client;
 mod failure;
 const INSTANCE: &str = "dynamic-edit-test";
-const RUN: &str = "dynamic-edit-run";
 fn topology() -> (Vec<Value>, Vec<Value>) {
     (
         vec![
@@ -93,7 +92,7 @@ fn ready(client: &mut McpClient, generation: u64) -> Result<Value> {
     Ok(value)
 }
 fn operation(client: &mut McpClient, tool: &str, id: &str, mut fields: Value) -> Result<Value> {
-    let scope = json!({"name":INSTANCE,"run_id":RUN,"request_id":id});
+    let scope = json!({"name":INSTANCE,"request_id":id});
     fields
         .as_object_mut()
         .unwrap()
@@ -178,14 +177,9 @@ fn exercise(
     let status = crate::cell::status(client, INSTANCE)?;
     let namespace = status["instance_namespace"].as_str().unwrap();
     context.kubectl.apply_stdin(&serde_json::to_string(&json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"external-app-state","namespace":namespace,"labels":{"proofstorm.dev/instance":namespace.trim_start_matches("proofstorm-"),"app.kubernetes.io/managed-by":"proofstormd","proofstorm.dev/component":"extra-lnd"}},"data":{"sentinel":"keep-me"}}))?)?;
-    client.call(
-        "run_start",
-        json!({"request_id":"5358","name":INSTANCE,"run_id":RUN}),
-    )?;
     crate::native::bootstrap(
         client,
         INSTANCE,
-        RUN,
         "bootstrap",
         "chain",
         "mint-lnd",
@@ -194,7 +188,7 @@ fn exercise(
         10_000_000,
         5_000_000,
     )?;
-    let mut native = crate::native::Session::new(client, INSTANCE, RUN);
+    let mut native = crate::native::Session::new(client, INSTANCE);
     native.nutshell_initialize("wallet", "mint", "wallet-init")?;
     native.nutshell_fund("wallet", "mint", "payer-lnd", "wallet-fund", 1000)?;
     ensure!(

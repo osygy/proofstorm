@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 const INSTANCE: &str = "cocod-wallet-instance";
-const EXPERIMENT: &str = "cocod-wallet-experiment";
 
 pub(super) fn relay_invoice(receipt: &Value, amount_sat: u64) -> Result<&str> {
     let now = std::time::SystemTime::now()
@@ -54,11 +53,10 @@ fn scoped(operation: &str, parameters: Value) -> Value {
         panic!("parameters must be an object")
     };
     request.extend(
-        json!({"name":INSTANCE,"run_id":EXPERIMENT,
-        "request_id":operation})
-        .as_object()
-        .expect("scope")
-        .clone(),
+        json!({"name":INSTANCE,"request_id":operation})
+            .as_object()
+            .expect("scope")
+            .clone(),
     );
     Value::Object(request)
 }
@@ -306,7 +304,6 @@ pub(super) fn exercise(
     crate::native::bootstrap(
         client,
         INSTANCE,
-        EXPERIMENT,
         "bootstrap",
         "chain",
         "mint-lnd",
@@ -588,10 +585,6 @@ fn run_scoped(context: &GateContext, projection_only: bool, transfer: bool) -> R
     let result = (|| -> Result<()> {
         let ready = cell::wait_ready(&mut client, INSTANCE)?;
         save(&directory, "ready", &ready)?;
-        client.call(
-            "run_start",
-            json!({"request_id":"20100","run_id":EXPERIMENT,"name":INSTANCE}),
-        )?;
 
         if transfer {
             return super::whispers::exercise(
@@ -612,11 +605,7 @@ fn run_scoped(context: &GateContext, projection_only: bool, transfer: bool) -> R
         )
     })();
 
-    let _ = client.call(
-        "run_finish",
-        json!({"request_id":"20852","run_id":EXPERIMENT}),
-    );
-    let evidence = crate::cell::export(context, INSTANCE);
+    let evidence = crate::cell::export(context, &client, INSTANCE);
     if let Ok(value) = &evidence {
         save(&directory, "evidence", value)?;
     }

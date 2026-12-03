@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, cell, gate::CONTROL_NAMESPACE, json as expect};
 
 const INSTANCE: &str = "cross-mint-wallet-instance";
-const EXPERIMENT: &str = "cross-mint-experiment";
 
 fn cell_document() -> Value {
     json!({
@@ -58,11 +57,7 @@ pub fn run(context: &GateContext) -> Result<()> {
     let result = exercise(context);
     let mut client = context.default_session("cross-mint-wallet-live", "experiment-agent")?;
 
-    let _ = client.call(
-        "run_finish",
-        json!({"request_id":"4597","run_id":EXPERIMENT}),
-    );
-    if let Ok(export) = crate::cell::export(context, INSTANCE) {
+    if let Ok(export) = crate::cell::export(context, &client, INSTANCE) {
         fs::write(
             directory.join("evidence.json"),
             serde_json::to_vec_pretty(&export)?,
@@ -219,15 +214,9 @@ fn exercise(context: &GateContext) -> Result<()> {
         bail!("live Nutshell Redis settings differ: {cache_settings}");
     }
 
-    client.call(
-        "run_start",
-        json!({"request_id":"10001","run_id": EXPERIMENT, "name": INSTANCE}),
-    )?;
-
     crate::native::bootstrap(
         &mut client,
         INSTANCE,
-        EXPERIMENT,
         "cross-mint-bootstrap",
         "chain",
         "mint-lnd",
@@ -242,7 +231,7 @@ fn exercise(context: &GateContext) -> Result<()> {
         ("nutshell", "nutshell-mint", "nutshell-wallet"),
     ] {
         let prefix = format!("{implementation}-wallet");
-        let mut native = crate::native::Session::new(&mut client, INSTANCE, EXPERIMENT);
+        let mut native = crate::native::Session::new(&mut client, INSTANCE);
         native.nutshell_initialize(wallet, mint, &format!("{prefix}-initialize"))?;
         anyhow::ensure!(
             native.nutshell_balance(wallet, mint, &format!("{prefix}-balance"))? == 0,
@@ -355,12 +344,6 @@ fn exercise(context: &GateContext) -> Result<()> {
         .kubectl
         .rollout_restart(namespace, "deployment/nutshell-mint")?;
     cell::wait_phase(&mut client, INSTANCE, "ready", 80, Duration::from_secs(3))?;
-
-    let closed_experiment = client.call(
-        "run_finish",
-        json!({"request_id":"18796","run_id": EXPERIMENT}),
-    )?;
-    expect::equals(&closed_experiment, "/phase", &Value::from("closed"))?;
 
     println!(
         "Native CDK and Nutshell mint payments, exact Nutshell accounting, bounded CDK balances and cache restart checks passed; verifying teardown next"

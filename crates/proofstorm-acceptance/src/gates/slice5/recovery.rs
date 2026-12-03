@@ -140,7 +140,6 @@ pub(super) fn run(
     // receipt. Compare their shared identity before checking compact retries.
     ensure!(
         first["operation_id"] == accepted["id"]
-            && first["run_id"] == accepted["experiment_id"]
             && first["kind"] == accepted["kind"]
             && first["sequence"] == accepted["sequence"],
         "cancellation changed the admitted probe identity"

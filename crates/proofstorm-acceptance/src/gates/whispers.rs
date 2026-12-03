@@ -278,7 +278,6 @@ pub fn exercise(
     crate::native::bootstrap(
         client,
         INSTANCE,
-        "cocod-wallet-experiment",
         "bootstrap",
         "chain",
         "mint-lnd",

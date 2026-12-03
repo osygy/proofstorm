@@ -1,12 +1,12 @@
 //! Assert the scenario's named operations, not one monolithic action count.
 use super::{
     Scenario,
-    common::{EXPERIMENT, INSTANCE, action_kinds, kinds_by_operation},
+    common::{INSTANCE, action_kinds, kinds_by_operation},
     compose::Materialized,
 };
 use crate::{GateContext, McpClient, json as expect};
 use anyhow::{Result, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn expected(scenario: Scenario) -> BTreeMap<&'static str, &'static str> {
@@ -38,16 +38,16 @@ fn expected(scenario: Scenario) -> BTreeMap<&'static str, &'static str> {
     operations.iter().copied().collect()
 }
 
-fn validate_journal(journal: &[Value], expected: &BTreeMap<&str, &str>) -> Result<Vec<u64>> {
+fn validate_activity(activity: &[Value], expected: &BTreeMap<&str, &str>) -> Result<Vec<u64>> {
     let mut ids = BTreeSet::new();
     let mut sequences = Vec::new();
-    for action in journal {
+    for action in activity {
         let id = expect::string(action, "/id")?;
         ensure!(
             expected.contains_key(id),
-            "unexpected operation in journal: {id}"
+            "unexpected operation in activity: {id}"
         );
-        ensure!(ids.insert(id), "duplicate operation in journal: {id}");
+        ensure!(ids.insert(id), "duplicate operation in activity: {id}");
         let phase = match id {
             "lost-probe" => "failed",
             "cancelled-probe" => "cancelled",
@@ -61,14 +61,14 @@ fn validate_journal(journal: &[Value], expected: &BTreeMap<&str, &str>) -> Resul
     }
     ensure!(
         ids == expected.keys().copied().collect(),
-        "journal omitted expected operations"
+        "activity omitted expected operations"
     );
     ensure!(
         sequences
             .iter()
             .copied()
-            .eq(1..=u64::try_from(journal.len())?),
-        "journal sequence has gaps, duplicates, or is out of order"
+            .eq(1..=u64::try_from(activity.len())?),
+        "activity sequence has gaps, duplicates, or is out of order"
     );
     Ok(sequences)
 }
@@ -96,14 +96,10 @@ pub(super) fn verify(
             == wanted,
         "scenario did not create exactly its expected runtime actions: {runtime:?}"
     );
-    let journal = crate::cell::journal(client, EXPERIMENT)?;
-    let sequences = validate_journal(&journal, &wanted)?;
-    client.call(
-        "run_finish",
-        json!({"request_id":"6161","run_id":EXPERIMENT}),
-    )?;
-    let evidence = crate::cell::export(context, INSTANCE)?;
-    let replay = crate::cell::export(context, INSTANCE)?;
+    let activity = crate::cell::activity(client, INSTANCE)?;
+    let sequences = validate_activity(&activity, &wanted)?;
+    let evidence = crate::cell::export(context, client, INSTANCE)?;
+    let replay = crate::cell::export(context, client, INSTANCE)?;
     ensure!(evidence == replay, "evidence export is not deterministic");
     let bytes = expect::integer(&evidence, "/byte_length")?;
     let revisions = expect::array(&evidence, "/content/revisions")?;
@@ -126,7 +122,7 @@ pub(super) fn verify(
         .collect::<Result<Vec<_>>>()?;
     ensure!(
         exported_sequences == sequences,
-        "exported activity does not match the live journal"
+        "exported activity does not match the live activity"
     );
     let artifacts = expect::array(&evidence, "/content/artifacts")?
         .iter()
@@ -171,15 +167,16 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
-    fn journal_is_complete_unique_ordered_and_terminal() {
+    fn activity_is_complete_unique_ordered_and_terminal() {
         let wanted = BTreeMap::from([("first", "component_start"), ("second", "component_stop")]);
         let valid = vec![
             json!({"id":"first","sequence":1,"phase":"succeeded"}),
             json!({"id":"second","sequence":2,"phase":"succeeded"}),
         ];
-        assert!(validate_journal(&valid, &wanted).is_ok());
-        assert!(validate_journal(&valid[..1], &wanted).is_err());
+        assert!(validate_activity(&valid, &wanted).is_ok());
+        assert!(validate_activity(&valid[..1], &wanted).is_err());
         for (field, value) in [
             ("id", json!("first")),
             ("sequence", json!(1)),
@@ -187,7 +184,7 @@ mod tests {
         ] {
             let mut invalid = valid.clone();
             invalid[1][field] = value;
-            assert!(validate_journal(&invalid, &wanted).is_err());
+            assert!(validate_activity(&invalid, &wanted).is_err());
         }
     }
 }

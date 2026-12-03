@@ -16,7 +16,6 @@ mod funding;
 const INSTANCE: &str = "cdk-ldk-instance";
 const DATABASE: &str = "proofstorm_ldk";
 const MARKER: &str = "ldk-persistent";
-const RUN: &str = "embedded-ldk-payments";
 const CLN: &str =
     "lightning-cli --notifications=none --lightning-dir=/home/cln/.lightning --network=regtest";
 const IMAGE: &str = proofstorm_core::CDK_MINT_IMAGE;
@@ -168,10 +167,6 @@ fn run_selected(
             &format!("{node_id}@mint:9735"),
         ],
     )?;
-    client.call(
-        "run_start",
-        json!({"name":INSTANCE,"run_id":RUN,"request_id":"run"}),
-    )?;
     context.qualification_stage("funding")?;
     if let Err(error) = fund_channel(context, &mut client, namespace, node_id) {
         if let Ok(logs) =
@@ -216,7 +211,7 @@ fn run_selected(
 
     context.qualification_stage("bolt12-payment")?;
     let quote_id = expect::string(&quote, "/quote")?.to_owned();
-    let mut session = native::Session::new(&mut client, INSTANCE, RUN);
+    let mut session = native::Session::new(&mut client, INSTANCE);
     let invoice = session.json(
         "peer",
         "fetch-offer",
@@ -317,7 +312,7 @@ fn run_selected(
         "embedded node identity changed"
     );
     context.qualification_stage("payment-after-restart")?;
-    let mut session = native::Session::new(&mut client, INSTANCE, RUN);
+    let mut session = native::Session::new(&mut client, INSTANCE);
     anyhow::ensure!(
         session.nutshell_balance("wallet", "mint", "persisted")? == balance,
         "wallet accounting changed through restart"
@@ -340,7 +335,6 @@ fn run_selected(
     )?;
     melt(&mut session, "after-restart")?;
     drop(session);
-    client.call("run_finish", json!({"run_id":RUN,"request_id":"finish"}))?;
 
     drop(forward);
 
@@ -364,7 +358,7 @@ fn fund_channel(
     namespace: &str,
     node_id: &str,
 ) -> Result<()> {
-    let mut session = native::Session::new(client, INSTANCE, RUN);
+    let mut session = native::Session::new(client, INSTANCE);
     session.execute(
         "chain",
         "miner",

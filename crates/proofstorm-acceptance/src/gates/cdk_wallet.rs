@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, McpClient, cell, json as expect};
 
 const INSTANCE: &str = "cdk-wallet-instance";
-const EXPERIMENT: &str = "cdk-wallet-experiment";
 const CLI: &str = "timeout -k 2 45 cdk-cli --work-dir /wallet/cdk --unit sat --non-interactive";
 const LN: &str = "lncli --lnddir=/home/lnd/.lnd --network=regtest --rpcserver=127.0.0.1:10009";
 
@@ -40,11 +39,10 @@ fn scoped(operation: &str, parameters: Value) -> Value {
         panic!("parameters must be an object")
     };
     request.extend(
-        json!({"name":INSTANCE,"run_id":EXPERIMENT,
-        "request_id":operation})
-        .as_object()
-        .expect("scope")
-        .clone(),
+        json!({"name":INSTANCE,"request_id":operation})
+            .as_object()
+            .expect("scope")
+            .clone(),
     );
     Value::Object(request)
 }
@@ -162,7 +160,6 @@ pub(super) fn exercise(
     crate::native::bootstrap(
         client,
         INSTANCE,
-        EXPERIMENT,
         "bootstrap",
         "chain",
         "mint-lnd",
@@ -557,10 +554,6 @@ pub fn run_with_fee(context: &GateContext, input_fee_ppk: u64) -> Result<()> {
     let result = (|| -> Result<()> {
         let ready = cell::wait_ready_recorded(context, &mut client, INSTANCE)?;
         save(&directory, "ready", &ready)?;
-        client.call(
-            "run_start",
-            json!({"request_id":"21795","run_id":EXPERIMENT,"name":INSTANCE}),
-        )?;
 
         exercise(
             context,
@@ -571,11 +564,7 @@ pub fn run_with_fee(context: &GateContext, input_fee_ppk: u64) -> Result<()> {
         )
     })();
 
-    let _ = client.call(
-        "run_finish",
-        json!({"request_id":"22076","run_id":EXPERIMENT}),
-    );
-    let evidence = crate::cell::export(context, INSTANCE);
+    let evidence = crate::cell::export(context, &client, INSTANCE);
     if let Ok(export) = &evidence {
         save(&directory, "evidence", export)?;
     }

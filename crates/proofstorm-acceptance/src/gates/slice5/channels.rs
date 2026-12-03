@@ -1,5 +1,5 @@
 //! Channel lifecycle coverage through component-native commands and receipts.
-use super::common::{EXPERIMENT, INSTANCE};
+use super::common::INSTANCE;
 use crate::{
     McpClient, json as expect,
     native::{self, LND, Session, quote},
@@ -10,7 +10,7 @@ use serde_json::Value;
 const CLN: &str = "lightning-cli --lightning-dir=/home/cln/.lightning --network=regtest --json --notifications=none";
 
 pub(super) fn run(client: &mut McpClient, bootstrap_point: &str) -> Result<Vec<String>> {
-    let mut native = Session::new(client, INSTANCE, EXPERIMENT);
+    let mut native = Session::new(client, INSTANCE);
     let mint = native.json("mint-lnd", "mint-identity", &format!("{LND} getinfo"))?;
     let payer = native.json("payer-lnd", "payer-identity", &format!("{LND} getinfo"))?;
     let cln = native.json("workspace-cln", "cln-identity", &format!("{CLN} getinfo"))?;

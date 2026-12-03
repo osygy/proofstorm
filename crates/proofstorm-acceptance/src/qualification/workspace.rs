@@ -15,7 +15,6 @@ fn document(instance: &str) -> Value {
 
 pub(super) fn run(context: &GateContext) -> Result<()> {
     let instance = "qualification-workspace";
-    let run = "workspace-persistence";
     let mut client = context.default_session(instance, "qualifier")?;
     let document = context.document(document(instance))?;
     let preview = client.call(
@@ -25,27 +24,22 @@ pub(super) fn run(context: &GateContext) -> Result<()> {
     cell::review(&mut client, &preview)?;
     cell::apply(&mut client, &preview)?;
     cell::wait_ready(&mut client, instance)?;
-    client.call(
-        "run_start",
-        json!({"name":instance,"run_id":run,"request_id":"run"}),
-    )?;
-    let mut session = native::Session::new(&mut client, instance, run);
+    let mut session = native::Session::new(&mut client, instance);
     session.execute("workspace", "write", "set -eu; test \"$(pwd)\" = /workspace; printf 'qualification-persistent-state' > /workspace/qualification-state")?;
     drop(session);
     client.call(
         "component_restart",
-        json!({"name":instance,"run_id":run,"request_id":"restart","component":"workspace"}),
+        json!({"name":instance,"request_id":"restart","component":"workspace"}),
     )?;
     cell::wait_operation(&mut client, "restart", 80)?;
     cell::wait_ready(&mut client, instance)?;
-    let mut session = native::Session::new(&mut client, instance, run);
+    let mut session = native::Session::new(&mut client, instance);
     let read = session.execute("workspace", "read", "cat /workspace/qualification-state")?;
     ensure!(
         read["stdout"] == "qualification-persistent-state",
         "workspace state did not survive restart"
     );
     drop(session);
-    client.call("run_finish", json!({"run_id":run,"request_id":"finish"}))?;
     client.call("cell_remove", json!({"name":instance}))?;
     cell::wait_closed(&mut client, instance)?;
     Ok(())

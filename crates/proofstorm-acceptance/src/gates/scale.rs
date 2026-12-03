@@ -17,7 +17,6 @@ use std::{
 };
 
 const NAME: &str = "scale-cell";
-const RUN: &str = "scale-run";
 const WORKSPACE: &str = "acceptance-scale";
 const PRINCIPAL: &str = "scale-designer";
 /// How long the ready cell sits untouched while its API writes are counted.
@@ -145,10 +144,6 @@ fn scenario(context: &GateContext, size: usize, report: &mut Report) -> Result<(
     );
 
     report.phase("exec");
-    client.call(
-        "run_start",
-        json!({"name":NAME,"run_id":RUN,"request_id":"scale-run-start"}),
-    )?;
     let sample: Vec<&String> = [0, size / 4, size / 2, size * 3 / 4, size - 1]
         .iter()
         .map(|index| &ids[*index])
@@ -158,7 +153,7 @@ fn scenario(context: &GateContext, size: usize, report: &mut Report) -> Result<(
         let started = Instant::now();
         client.call(
             "cell_exec",
-            json!({"name":NAME,"run_id":RUN,"request_id":request,"component":id,
+            json!({"name":NAME,"request_id":request,"component":id,
             "script":"echo scale-ok","output":{"mode":"public"},"timeout_seconds":30}),
         )?;
         let operation = succeeded(&mut client, &request)?;
@@ -176,7 +171,7 @@ fn scenario(context: &GateContext, size: usize, report: &mut Report) -> Result<(
     let started = Instant::now();
     client.call(
         "network_partition",
-        json!({"name":NAME,"run_id":RUN,"request_id":"scale-partition",
+        json!({"name":NAME,"request_id":"scale-partition",
         "from_component":ids[1],"to_component":ids[2]}),
     )?;
     succeeded(&mut client, "scale-partition")?;
@@ -189,7 +184,7 @@ fn scenario(context: &GateContext, size: usize, report: &mut Report) -> Result<(
     let started = Instant::now();
     client.call(
         "network_heal",
-        json!({"name":NAME,"run_id":RUN,"request_id":"scale-heal",
+        json!({"name":NAME,"request_id":"scale-heal",
         "partition_operation_id":"scale-partition"}),
     )?;
     succeeded(&mut client, "scale-heal")?;
@@ -198,10 +193,6 @@ fn scenario(context: &GateContext, size: usize, report: &mut Report) -> Result<(
         policies(kubectl, &namespace)? == open,
         "heal did not restore the open policies"
     );
-    client.call(
-        "run_finish",
-        json!({"run_id":RUN,"request_id":"scale-run-finish"}),
-    )?;
 
     report.phase("remove");
     let started = Instant::now();

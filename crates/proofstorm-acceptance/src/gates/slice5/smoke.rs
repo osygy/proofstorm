@@ -1,9 +1,9 @@
-use super::common::{EXPERIMENT, INSTANCE};
+use super::common::INSTANCE;
 use crate::{McpClient, json as expect};
 use anyhow::Result;
 
 pub(super) fn run(client: &mut McpClient) -> Result<Vec<String>> {
-    let mut native = crate::native::Session::new(client, INSTANCE, EXPERIMENT);
+    let mut native = crate::native::Session::new(client, INSTANCE);
     native.nutshell_initialize("wallet", "mint", "wallet-initialize")?;
     anyhow::ensure!(
         native.nutshell_balance("wallet", "mint", "wallet-balance")? == 0,

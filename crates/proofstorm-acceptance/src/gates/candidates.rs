@@ -305,18 +305,10 @@ pub(super) fn retained_logs(
 fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -> Result<()> {
     let implementation = expect::string(receipt, "/catalog_entry/implementation")?;
     let coco = implementation == "cocod-wallet";
-    let (name, run, mut document) = if coco {
-        (
-            "cocod-wallet-instance",
-            "cocod-wallet-experiment",
-            super::cocod_wallet::document(),
-        )
+    let (name, mut document) = if coco {
+        ("cocod-wallet-instance", super::cocod_wallet::document())
     } else {
-        (
-            "cdk-wallet-instance",
-            "cdk-wallet-experiment",
-            super::cdk_wallet::document(0),
-        )
+        ("cdk-wallet-instance", super::cdk_wallet::document(0))
     };
     let component = if matches!(implementation, "cdk" | "nutshell") {
         3
@@ -366,10 +358,6 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
             "ready cell did not deploy the exact candidate image"
         );
         context.record(&format!("{prefix}-pods.json"), &pods)?;
-        client.call(
-            "run_start",
-            json!({"name":name,"run_id":run,"request_id":"candidate-run-start"}),
-        )?;
         let directory = context.work().join(format!("{prefix}-payment"));
         std::fs::create_dir(&directory)?;
         if coco {
@@ -380,11 +368,7 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
         } else {
             super::cdk_wallet::exercise(context, client, &directory, namespace, 0)?;
         }
-        client.call(
-            "run_finish",
-            json!({"run_id":run,"request_id":"candidate-run-finish"}),
-        )?;
-        let evidence = cell::export(context, name)?;
+        let evidence = cell::export(context, client, name)?;
         context.record(&format!("{prefix}-evidence.json"), &evidence)?;
         let exported = expect::array(&evidence, "/content/revisions")?
             .iter()

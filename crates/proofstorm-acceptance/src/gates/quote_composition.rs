@@ -42,7 +42,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     let workspace = format!("quote-composition-{run}");
 
     let instance = format!("quote-composition-instance-{run}");
-    let experiment = format!("quote-composition-experiment-{run}");
 
     let mut client = context.default_session(&workspace, "quote-agent")?;
 
@@ -54,15 +53,9 @@ pub fn run(context: &GateContext) -> Result<()> {
     crate::cell::apply(&mut client, &preview)?;
     cell::wait_phase(&mut client, &instance, "ready", 200, Duration::from_secs(3))?;
 
-    client.call(
-        "run_start",
-        json!({"request_id":"5413","run_id": experiment, "name": instance}),
-    )?;
-
     crate::native::bootstrap(
         &mut client,
         &instance,
-        &experiment,
         "bootstrap",
         "chain",
         "mint-lnd",
@@ -72,7 +65,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         5_000_000,
     )?;
 
-    let mut native = crate::native::Session::new(&mut client, &instance, &experiment);
+    let mut native = crate::native::Session::new(&mut client, &instance);
     for (operation, wallet) in [
         ("initialize-payer", "payer-wallet"),
         ("initialize-recipient", "recipient-wallet"),
@@ -160,22 +153,18 @@ pub fn run(context: &GateContext) -> Result<()> {
     let claimed = cell::wait_succeeded(&mut client, "external-claim-observe")?;
     expect::equals(&claimed, "/kind", &json!("component_exec_live"))?;
 
-    let mut journal = crate::cell::journal(&mut client, &experiment)?;
-    omit_native_request_source(&mut journal);
-    let journal = json!({"actions": journal});
+    let mut activity = crate::cell::activity(&mut client, &instance)?;
+    omit_native_request_source(&mut activity);
+    let activity = json!({"actions": activity});
     for (value, label) in [
         (&paid_content, "native melt observation"),
         (&claimed, "native claim observation"),
-        (&journal, "journal outside caller-supplied requests"),
+        (&activity, "activity outside caller-supplied requests"),
     ] {
         assert_no_invoice(value, label)?;
     }
 
-    client.call(
-        "run_finish",
-        json!({"request_id":"13809","run_id": experiment}),
-    )?;
-    let evidence = crate::cell::export(context, &instance)?;
+    let evidence = crate::cell::export(context, &client, &instance)?;
     let mut generated_evidence = evidence.clone();
     crate::native::omit_caller_material(&mut generated_evidence)?;
     assert_no_invoice(

@@ -19,10 +19,8 @@ mod recovery;
 mod tests;
 
 const INSTANCE: &str = "spark-instance";
-const RUN: &str = "spark-payments";
 const STACK: Stack = Stack {
     instance: INSTANCE,
-    run: RUN,
     prefix: "spark",
     name: "Spark",
 };
@@ -97,7 +95,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     let settings = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "processor",
         "spark-settings",
         &format!(
@@ -113,7 +110,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     let operator = native::execute(
         client,
         INSTANCE,
-        RUN,
         "operators",
         "spark-operator-tls",
         "/opt/proofstorm/driver spark-operator-ready",
@@ -125,7 +121,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     native::execute(
         client,
         INSTANCE,
-        RUN,
         "wallet",
         "spark-wallet-init",
         &format!("{WALLET} balance >/dev/null"),

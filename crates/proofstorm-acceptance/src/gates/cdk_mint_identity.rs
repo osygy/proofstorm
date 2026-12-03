@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, cell, gate::CONTROL_NAMESPACE, json as expect};
 
 const INSTANCE: &str = "cdk-mint-identity-instance";
-const EXPERIMENT: &str = "cdk-mint-identity-experiment";
 const MINTS: [&str; 2] = ["mint-a", "mint-b"];
 const WALLET: &str = "wallet";
 
@@ -39,10 +38,6 @@ fn cell_document() -> Value {
 pub fn run(context: &GateContext) -> Result<()> {
     let result = exercise(context);
     let mut client = context.default_session("cdk-mint-identity-live", "experiment-agent")?;
-    let _ = client.call(
-        "run_finish",
-        json!({"request_id":"7101","run_id":EXPERIMENT}),
-    );
     // A failed assertion must still retire the disposable cell through its finalizer.
     super::with_cleanup(
         || result,
@@ -146,14 +141,9 @@ fn exercise(context: &GateContext) -> Result<()> {
         "CDK mints publish overlapping keysets: {keysets_a:?} / {keysets_b:?}"
     );
 
-    client.call(
-        "run_start",
-        json!({"request_id":"7001","run_id":EXPERIMENT,"name":INSTANCE}),
-    )?;
     crate::native::bootstrap(
         &mut client,
         INSTANCE,
-        EXPERIMENT,
         "cdk-mint-identity-bootstrap",
         "chain",
         "mint-lnd",
@@ -163,7 +153,7 @@ fn exercise(context: &GateContext) -> Result<()> {
         5_000_000,
     )?;
     {
-        let mut native = crate::native::Session::new(&mut client, INSTANCE, EXPERIMENT);
+        let mut native = crate::native::Session::new(&mut client, INSTANCE);
         for (mint, amount) in [(MINTS[0], 1000), (MINTS[1], 2000)] {
             native.nutshell_initialize(WALLET, mint, &format!("{mint}-initialize"))?;
             ensure!(

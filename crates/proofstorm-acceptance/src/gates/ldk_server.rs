@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, McpClient, cell, http, json as expect, native};
 
 const INSTANCE: &str = "ldk-server-instance";
-const RUN: &str = "ldk-server-payments";
 const LDK: &str = "ldk-server-cli --config /config/config.toml --base-url 127.0.0.1:3536";
 const WALLET: &str = "cdk-cli --work-dir /wallet/cdk --unit sat --non-interactive";
 
@@ -25,20 +24,12 @@ pub fn run(context: &GateContext) -> Result<()> {
     let result = (|| {
         let ready = cell::wait_ready(&mut client, INSTANCE)?;
         context.record("ldk-server-ready.json", &ready)?;
-        client.call(
-            "run_start",
-            json!({"request_id":"ldk-run","run_id":RUN,"name":INSTANCE}),
-        )?;
         exercise(
             context,
             &mut client,
             expect::string(&ready, "/instance_namespace")?,
         )
     })();
-    let _ = client.call(
-        "run_finish",
-        json!({"request_id":"ldk-finish","run_id":RUN}),
-    );
     let cleanup = client
         .call("cell_remove", json!({"name":INSTANCE}))
         .and_then(|_| cell::wait_closed(&mut client, INSTANCE));
@@ -51,7 +42,7 @@ pub fn run(context: &GateContext) -> Result<()> {
 }
 
 fn bootstrap(client: &mut McpClient) -> Result<Value> {
-    let mut session = native::Session::new(client, INSTANCE, RUN);
+    let mut session = native::Session::new(client, INSTANCE);
     session.execute(
         "chain",
         "chain-wallet",
@@ -124,7 +115,7 @@ fn balance(context: &GateContext, client: &mut McpClient, id: &str, amount: u64)
     let observed = native::observe_wallet(
         client,
         "cdk-cli-wallet",
-        &json!({"name":INSTANCE,"run_id":RUN,"request_id":id,"wallet":"wallet","mint":"mint"}),
+        &json!({"name":INSTANCE,"request_id":id,"wallet":"wallet","mint":"mint"}),
     )?;
     ensure!(
         observed["balance_sat"] == amount
@@ -145,7 +136,7 @@ fn restart(client: &mut McpClient, component: &str, id: &str) -> Result<()> {
 fn control(client: &mut McpClient, tool: &str, component: &str, id: &str) -> Result<()> {
     client.call(
         tool,
-        json!({"name":INSTANCE,"run_id":RUN,"request_id":id,"component":component}),
+        json!({"name":INSTANCE,"request_id":id,"component":component}),
     )?;
     cell::wait_succeeded(client, id)?;
     Ok(())
@@ -157,7 +148,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     let settings = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "processor",
         "processor-settings",
         &format!(
@@ -175,7 +165,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     native::execute(
         client,
         INSTANCE,
-        RUN,
         "wallet",
         "initialize-wallet",
         &format!("{WALLET} balance >/dev/null"),
@@ -185,14 +174,13 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     // claim the original quote; a new quote would hide lost payment correlation.
     client.call(
         "cell_exec",
-        json!({"name":INSTANCE,"run_id":RUN,"component":"wallet","request_id":"mint-5000",
+        json!({"name":INSTANCE,"component":"wallet","request_id":"mint-5000",
             "script":format!("{WALLET} mint http://mint:3338 5000 --wait-duration 240"),
             "timeout_seconds":300,"output":{"mode":"public"}}),
     )?;
     native::execute(
         client,
         INSTANCE,
-        RUN,
         "wallet",
         "await-mint-quote",
         "/opt/proofstorm/driver cdk-quote await UNPAID /wallet/cdk/cdk-cli.sqlite http://mint:3338 5000",
@@ -232,7 +220,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     let payment = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "payer",
         "pay-mint-quote",
         &format!("{LDK} bolt11-send {}", native::quote(invoice.trim())),
@@ -274,7 +261,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     let recovered = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "ldk",
         "recovered-identity",
         &format!("{LDK} get-node-info"),
@@ -296,7 +282,7 @@ fn wait_payment(
     payment_id: &str,
     amount_msat: u64,
 ) -> Result<()> {
-    native::Session::new(client, INSTANCE, RUN).poll(
+    native::Session::new(client, INSTANCE).poll(
         node,
         id,
         &format!("{LDK} get-payment-details {}", native::quote(payment_id)),
@@ -328,7 +314,6 @@ fn melt(
     let invoice = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "payer",
         &format!("invoice-{id}"),
         &format!("{LDK} bolt11-receive {amount}sat --description acceptance-{id}"),
@@ -337,7 +322,6 @@ fn melt(
     native::submit(
         client,
         INSTANCE,
-        RUN,
         "wallet",
         &format!("melt-{id}"),
         &format!(
@@ -404,7 +388,6 @@ fn bolt12(context: &GateContext, client: &mut McpClient, namespace: &str) -> Res
     let offer = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "ldk",
         "decode-bolt12-offer",
         &format!(
@@ -415,7 +398,6 @@ fn bolt12(context: &GateContext, client: &mut McpClient, namespace: &str) -> Res
     let payment = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "payer",
         "pay-bolt12",
         &format!(
@@ -460,7 +442,7 @@ fn bolt12(context: &GateContext, client: &mut McpClient, namespace: &str) -> Res
 }
 
 fn received_offer(client: &mut McpClient, offer_id: &str) -> Result<Value> {
-    native::Session::new(client, INSTANCE, RUN).poll(
+    native::Session::new(client, INSTANCE).poll(
         "ldk",
         "bolt12-recipient",
         &format!("{LDK} list-payments"),

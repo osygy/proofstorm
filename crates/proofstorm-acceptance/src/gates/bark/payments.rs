@@ -1,5 +1,5 @@
 use super::{
-    CLN, GateContext, INSTANCE, MINT, McpClient, PEER, RUN, Result, Value, WALLET, balance, cell,
+    CLN, GateContext, INSTANCE, MINT, McpClient, PEER, Result, Value, WALLET, balance, cell,
     control, ensure, expect, json, native, quote_state, quote_states,
     stack::{capture_log, melt_quote_id, melt_remaining},
 };
@@ -11,11 +11,10 @@ pub(super) fn mint(
 ) -> Result<String> {
     // Run the native wallet while the peer pays. It may claim on notification
     // or return after creating its quote; reconcile only that original quote.
-    client.call("cell_exec", json!({"name":INSTANCE,"run_id":RUN,"component":"wallet","request_id":"bark-mint-request","script":format!("{WALLET} mint {MINT} 100000 --wait-duration 240"),"timeout_seconds":300,"output":{"mode":"public"}}))?;
+    client.call("cell_exec", json!({"name":INSTANCE,"component":"wallet","request_id":"bark-mint-request","script":format!("{WALLET} mint {MINT} 100000 --wait-duration 240"),"timeout_seconds":300,"output":{"mode":"public"}}))?;
     native::execute(
         client,
         INSTANCE,
-        RUN,
         "wallet",
         "bark-await-quote",
         &format!(
@@ -43,7 +42,6 @@ pub(super) fn mint(
     let decoded = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "peer",
         "bark-decode-mint",
         &format!("{PEER} decode {}", native::quote(invoice)),
@@ -64,8 +62,8 @@ pub(super) fn mint(
     // Payment remains in flight while Bark's processor is stopped. Observing
     // the HTLC at hold establishes an actual interrupted payment, not merely
     // an unpaid quote or a completed payment followed by a restart.
-    client.call("cell_exec", json!({"name":INSTANCE,"run_id":RUN,"component":"peer","request_id":"bark-pay-mint","script":format!("{PEER} pay {}", native::quote(invoice)),"timeout_seconds":300,"output":{"mode":"public"}}))?;
-    let held = native::Session::new(client, INSTANCE, RUN).poll(
+    client.call("cell_exec", json!({"name":INSTANCE,"component":"peer","request_id":"bark-pay-mint","script":format!("{PEER} pay {}", native::quote(invoice)),"timeout_seconds":300,"output":{"mode":"public"}}))?;
+    let held = native::Session::new(client, INSTANCE).poll(
         "cln",
         "bark-held-payment",
         &format!("{CLN} listholdinvoices {}", native::quote(hash)),
@@ -112,7 +110,6 @@ pub(super) fn mint(
         native::execute(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             "bark-claim-original-quote",
             &format!("{WALLET} mint {MINT} --quote-id {}", native::quote(quote)),
@@ -146,7 +143,6 @@ pub(super) fn melt(
     let invoice = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "peer",
         &format!("{label}-invoice"),
         &format!(
@@ -160,7 +156,6 @@ pub(super) fn melt(
         native::submit(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             &label,
             &format!(
@@ -170,7 +165,7 @@ pub(super) fn melt(
             ),
         )?;
         let hash = expect::string(&invoice, "/payment_hash")?;
-        let received = native::Session::new(client, INSTANCE, RUN).poll(
+        let received = native::Session::new(client, INSTANCE).poll(
             "peer",
             &format!("{label}-recipient"),
             &format!("{PEER} listinvoices {label}"),
@@ -189,7 +184,6 @@ pub(super) fn melt(
         let receipt = native::json_output(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             &format!("{label}-receipt"),
             &format!(

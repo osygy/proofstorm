@@ -44,7 +44,7 @@ pub fn observe_wallet(
         expect::string(scope, "/wallet")?,
         expect::string(scope, "/mint")?,
     )?;
-    for field in ["name", "run_id", "request_id"] {
+    for field in ["name", "request_id"] {
         if let Some(value) = scope.get(field) {
             request[field] = value.clone();
         }

@@ -1,9 +1,7 @@
-use super::{
-    ARK, CLN, Context, GateContext, INSTANCE, McpClient, PEER, RUN, Result, expect, native,
-};
+use super::{ARK, CLN, Context, GateContext, INSTANCE, McpClient, PEER, Result, expect, native};
 
 pub(super) fn run(context: &GateContext, client: &mut McpClient) -> Result<()> {
-    let mut session = native::Session::new(client, INSTANCE, RUN);
+    let mut session = native::Session::new(client, INSTANCE);
     session.execute(
         "chain",
         "bark-chain-wallet",

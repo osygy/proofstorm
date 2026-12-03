@@ -1,4 +1,4 @@
-use super::common::{EXPERIMENT, INSTANCE, action_kinds};
+use super::common::{INSTANCE, action_kinds};
 use crate::{GateContext, McpClient, gate::CONTROL_NAMESPACE, json as expect, native};
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -19,14 +19,7 @@ pub(super) fn bootstrap(
             "set -eu; marker=/tmp/proofstorm-recovery-once; test ! -e \"$marker\"; touch \"$marker\"; sleep 30; {} getblockchaininfo",
             native::BITCOIN_ROOT
         );
-        let accepted = native::submit(
-            client,
-            INSTANCE,
-            EXPERIMENT,
-            "chain",
-            "native-recovery",
-            &script,
-        )?;
+        let accepted = native::submit(client, INSTANCE, "chain", "native-recovery", &script)?;
         let (resource, execution) = wait_execution(context, instance_key)?;
         let mut launched = false;
         for _ in 0..60 {
@@ -56,14 +49,7 @@ pub(super) fn bootstrap(
             .kubectl
             .rollout_restart(CONTROL_NAMESPACE, "deployment/proofstormd")?;
         native::wait(client, "native-recovery")?;
-        let retried = native::submit(
-            client,
-            INSTANCE,
-            EXPERIMENT,
-            "chain",
-            "native-recovery",
-            &script,
-        )?;
+        let retried = native::submit(client, INSTANCE, "chain", "native-recovery", &script)?;
         ensure!(
             retried["operation_id"] == accepted["operation_id"]
                 && retried["sequence"] == accepted["sequence"],
@@ -97,7 +83,6 @@ pub(super) fn bootstrap(
     let (point, bootstrap_operations) = native::bootstrap(
         client,
         INSTANCE,
-        EXPERIMENT,
         "bootstrap",
         "chain",
         "mint-lnd",

@@ -182,6 +182,7 @@ impl GateContext {
                 ("PROOFSTORM_CONTROL_NAMESPACE", CONTROL_NAMESPACE),
             ],
         )?;
+        client.identity = Some((workspace.to_owned(), principal.to_owned()));
         client
             .qualification
             .clone_from(&self.qualification_observer);

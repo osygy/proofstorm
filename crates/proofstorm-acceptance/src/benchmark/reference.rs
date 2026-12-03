@@ -84,7 +84,6 @@ fn run_profile(
     native::bootstrap(
         &mut client,
         &task.cell_name,
-        "",
         "bootstrap",
         task.role("chain"),
         task.role("backend"),
@@ -93,7 +92,7 @@ fn run_profile(
         1_000_000,
         500_000,
     )?;
-    let mut session = native::Session::new(&mut client, &task.cell_name, "");
+    let mut session = native::Session::new(&mut client, &task.cell_name);
     session.nutshell_initialize(task.role("wallet"), task.role("mint"), "initialize-wallet")?;
     let quote = session.nutshell_invoice(
         task.role("wallet"),

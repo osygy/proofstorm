@@ -10,7 +10,6 @@ use super::Scenario;
 use crate::{GateContext, McpClient, cell, gate::CONTROL_NAMESPACE, json as expect};
 
 pub(super) const INSTANCE: &str = "slice5-instance";
-pub(super) const EXPERIMENT: &str = "slice5-experiment";
 
 pub(super) fn components(scenario: Scenario) -> Vec<Value> {
     let mut components = vec![
@@ -66,8 +65,6 @@ pub(super) fn empty_cell() -> Value {
 pub(super) fn scoped(operation: &str, extra: Value) -> Value {
     let mut base = json!({
         "name": INSTANCE,
-        "run_id": EXPERIMENT,
-
         "request_id": operation
     });
     if let (Some(target), Value::Object(source)) = (base.as_object_mut(), extra) {

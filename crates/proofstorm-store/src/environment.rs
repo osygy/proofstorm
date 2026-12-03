@@ -13,6 +13,16 @@ pub struct PendingObservationPage {
     pub incompatible_records: usize,
 }
 
+/// Another agent's author-only operation, as `principal` may see it: who did
+/// what kind of thing and when, without its request or result.
+pub(super) fn withhold_from(principal: &str, mut operation: CellOperation) -> CellOperation {
+    if operation.kind.author_only() && operation.principal_id != principal {
+        operation.request = serde_json::Value::Object(serde_json::Map::new());
+        operation.artifact = None;
+    }
+    operation
+}
+
 impl Store {
     /// Fingerprint the recorded activity of one immutable cell incarnation.
     /// Requests and terminal artifacts are immutable. Legal updates only add
@@ -26,7 +36,7 @@ impl Store {
     ) -> Result<String, StoreError> {
         for capability in [
             Capability::CellStatus,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
             Capability::ArtifactRead,
         ] {
             self.authorize(workspace, principal, capability)?;
@@ -69,7 +79,7 @@ impl Store {
         workspace: &str,
         principal: &str,
     ) -> Result<(i64, u64), StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
         let db = self.lock()?;
         Ok((
             db.query_row("PRAGMA data_version", [], |r| r.get(0))?,
@@ -134,7 +144,7 @@ impl Store {
         })
     }
 
-    /// Newest-first activity across all runs. The cursor is the previous item's opaque ID.
+    /// Newest-first activity in one cell. The cursor is the previous item's opaque ID.
     pub fn instance_activity(
         &self,
         workspace: &str,
@@ -143,7 +153,7 @@ impl Store {
         cursor: &str,
         limit: u32,
     ) -> Result<(Vec<CellOperation>, Option<String>), StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
         validate_page(cursor, limit)?;
         let ids = {
             let db = self.lock()?;
@@ -159,12 +169,15 @@ impl Store {
         let operations = ids
             .into_iter()
             .take(limit as usize)
-            .map(|id| self.operation_unchecked(workspace, &id))
+            .map(|id| {
+                self.operation_unchecked(workspace, &id)
+                    .map(|operation| withhold_from(principal, operation))
+            })
             .collect::<Result<_, _>>()?;
         Ok((operations, next))
     }
 
-    /// Bounded, workspace-wide collector queue, including advanced runs and disconnected agents.
+    /// Bounded, workspace-wide collector queue, including disconnected agents.
     pub fn pending_observations(
         &self,
         workspace: &str,
@@ -174,7 +187,7 @@ impl Store {
         live_instances: &std::collections::BTreeSet<String>,
     ) -> Result<PendingObservationPage, StoreError> {
         self.authorize(workspace, principal, Capability::ArtifactRead)?;
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
         validate_page(cursor, limit)?;
         let ids = {
             let db = self.lock()?;
@@ -210,19 +223,43 @@ impl Store {
         principal: &str,
         instance: &str,
     ) -> Result<Option<i64>, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
         Ok(self.lock()?.query_row("SELECT MAX(COALESCE(completed_at,started_at,accepted_at)) FROM actions WHERE workspace_id=?1 AND instance_id=?2",params![workspace,instance],|r|r.get(0))?)
     }
 
-    pub fn session_overlap_count(
+    /// The agents that acted in one cell, by principal ID, with how much
+    /// each did and when. The cursor is the previous page's last principal ID.
+    pub fn agents(
         &self,
         workspace: &str,
         principal: &str,
-        id: &str,
-        observed_at: i64,
-    ) -> Result<i64, StoreError> {
-        let session = self.session(workspace, principal, id)?;
-        Ok(self.lock()?.query_row("SELECT COUNT(*) FROM sessions WHERE workspace_id=?1 AND instance_id=?2 AND id!=?3 AND started_at<=?4 AND COALESCE(finished_at,?5)>=?6",params![workspace,session.instance_id,id,session.finished_at_unix.unwrap_or(observed_at),observed_at,session.started_at_unix],|r|r.get(0))?)
+        instance: &str,
+        cursor: &str,
+        limit: u32,
+    ) -> Result<(Vec<proofstorm_view::AgentView>, Option<String>), StoreError> {
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
+        validate_page(cursor, limit)?;
+        let db = self.lock()?;
+        let mut rows = db
+            .prepare(
+                "SELECT principal_id,COUNT(*),MIN(accepted_at),MAX(accepted_at) FROM actions
+                 WHERE workspace_id=?1 AND instance_id=?2 AND principal_id>?3
+                 GROUP BY principal_id ORDER BY principal_id LIMIT ?4",
+            )?
+            .query_map(params![workspace, instance, cursor, limit + 1], |row| {
+                Ok(proofstorm_view::AgentView {
+                    principal_id: row.get(0)?,
+                    action_count: row.get::<_, i64>(1)?.unsigned_abs(),
+                    first_action_at_unix: row.get(2)?,
+                    last_action_at_unix: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let next = (rows.len() > limit as usize).then(|| {
+            rows.truncate(limit as usize);
+            rows[limit as usize - 1].principal_id.clone()
+        });
+        Ok((rows, next))
     }
 }
 
@@ -251,7 +288,7 @@ mod observation_tests {
             .unwrap();
         reader.put_principal("viewer").unwrap();
         reader
-            .grant("test", "viewer", Capability::ExperimentRead)
+            .grant("test", "viewer", Capability::ActivityRead)
             .unwrap();
         let before = reader.observation_token("test", "viewer").unwrap();
         assert_eq!(before, reader.observation_token("test", "viewer").unwrap());

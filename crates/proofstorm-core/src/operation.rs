@@ -51,6 +51,35 @@ pub enum OperationKind {
     AuthenticationConformance,
     AuthenticationProtectedSpend,
     AuthenticationReplay,
+    // A workspace task snapshot Proofstorm records itself; never sent to the
+    // runtime. The bulk content is exported with the cell's activity.
+    WorkspaceCapture,
+    // A post on the cell's board; the request is the post. Recorded locally.
+    BoardPost,
+    // A board listing, search or read, with the posts it returned. Recorded locally.
+    BoardRead,
+}
+
+impl OperationKind {
+    /// Kinds whose request and result only the agent that made them may read:
+    /// a whisper answer can hold a revealed value or names shared with that agent
+    /// alone, and a post or board read can hold what only its audience may see
+    /// (board tools are the way to posts, and they check the audience). Other
+    /// agents still see that it happened, by whom and when; exports keep it whole.
+    #[must_use]
+    pub const fn author_only(self) -> bool {
+        matches!(self, Self::Whisper | Self::BoardPost | Self::BoardRead)
+    }
+
+    /// Kinds that act on no component, so a pending component update never
+    /// holds them back.
+    #[must_use]
+    pub const fn touches_no_component(self) -> bool {
+        matches!(
+            self,
+            Self::ComponentLogs | Self::BoardPost | Self::BoardRead
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -73,10 +102,8 @@ pub struct CellOperation {
     pub id: String,
     pub workspace_id: String,
     pub instance_id: String,
-    pub experiment_id: String,
-    pub session_id: String,
     pub principal_id: String,
-    /// Monotonic across this cell, including operations from other actors and runs.
+    /// Monotonic across this cell, including every agent's operations.
     pub sequence: u64,
     pub kind: OperationKind,
     /// Permission that authorized the operation, e.g. `component.logs`.

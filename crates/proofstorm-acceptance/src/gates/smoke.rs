@@ -28,7 +28,7 @@ pub fn run(context: &GateContext) -> Result<()> {
     let mut reader = context.session(
         "acceptance-smoke",
         "smoke-reader",
-        &["cell.read", "cell.status", "experiment.read"],
+        &["cell.read", "cell.status", "activity.read"],
     )?;
     let read = crate::cell::status(&mut reader, "smoke")?;
     ensure!(

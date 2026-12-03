@@ -178,9 +178,6 @@ pub struct ProofstormCellActionSpec {
     pub workspace_id: String,
     pub instance_id: String,
     pub instance_key: String,
-    pub experiment_id: String,
-    #[serde(alias = "leaseId")]
-    pub session_id: String,
     pub principal_id: String,
     pub sequence: u64,
     pub operation_id: String,
@@ -271,6 +268,9 @@ struct CellActionParametersSchema {
     whisper_name: Option<String>,
     raw: Option<bool>,
     after: Option<String>,
+    kind: Option<String>,
+    owner: Option<String>,
+    query: Option<String>,
     tail_lines: Option<u32>,
 }
 
@@ -555,6 +555,16 @@ pub struct WhisperAction {
     pub raw: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// List only: whispers of this kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// List only: whispers this agent saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// List only: text to find, ignoring case, in each whisper's name, owner,
+    /// kind, hash, audience and decoded facts; never in its value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 const fn initial_desired_generation() -> u64 {

@@ -1,5 +1,6 @@
 use super::*;
 use proofstorm_app::environment::{EnvironmentQuery, ObservationState};
+mod board;
 mod catalog;
 mod directory;
 mod prober;
@@ -9,7 +10,7 @@ fn observer(cells: &Cells) -> Cells {
     for cap in [
         Capability::CellRead,
         Capability::CellStatus,
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
     ] {
         cells.store.grant("local", "viewer", cap).unwrap();
     }
@@ -316,20 +317,9 @@ async fn environment_reads_are_passive_scoped_and_credential_free() {
             json!({"exit_code":7,"cleanup_verified":true,"private":"SECRET-IN-ARTIFACT"}),
         )
         .unwrap();
-    store
-        .start_session(
-            "local",
-            "developer",
-            &store
-                .default_run_id("local", "developer", &cell.instance_id)
-                .unwrap(),
-            "second-session",
-            "second-session",
-        )
-        .unwrap();
     ready(&cluster);
     let before = store
-        .sessions("local", "developer", &cell.instance_id, "", 100)
+        .activity("local", "developer", &cell.instance_id, 0, 100)
         .unwrap();
     let request_start = cluster.lock().unwrap().requests.len();
     let view = observer(&cells)
@@ -353,11 +343,13 @@ async fn environment_reads_are_passive_scoped_and_credential_free() {
     );
     assert_eq!(item.activity.items[0].native_exit_code, Some(7));
     assert_eq!(item.activity.items[0].components, vec!["chain"]);
-    assert!(
-        item.sessions
+    assert_eq!(
+        item.agents
             .items
             .iter()
-            .all(|s| s.overlapping_session_count >= 1)
+            .map(|agent| (agent.principal_id.as_str(), agent.action_count))
+            .collect::<Vec<_>>(),
+        [("developer", 1)]
     );
     assert_eq!(item.resources.as_ref().unwrap().storage.len(), 1);
     assert!(
@@ -377,11 +369,10 @@ async fn environment_reads_are_passive_scoped_and_credential_free() {
         assert!(!encoded.contains(secret), "leaked {secret}");
     }
     assert_eq!(
-        before.sessions,
+        before,
         store
-            .sessions("local", "developer", &cell.instance_id, "", 100)
+            .activity("local", "developer", &cell.instance_id, 0, 100)
             .unwrap()
-            .sessions
     );
     assert!(
         cluster.lock().unwrap().requests[request_start..]
@@ -414,7 +405,7 @@ async fn assert_workspace_isolation(cells: &Cells, instance_id: &str) {
     for cap in [
         Capability::CellRead,
         Capability::CellStatus,
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
     ] {
         store.grant("other", "viewer", cap).unwrap();
     }
@@ -553,7 +544,7 @@ async fn environment_pages_honor_limit_across_owners_and_page_size() {
 }
 
 #[tokio::test]
-async fn environment_paging_crosses_runs_and_preserves_unknown_outcomes() {
+async fn environment_paging_crosses_agents_and_preserves_unknown_outcomes() {
     let store = Store::memory().unwrap();
     seed(&store);
     let cluster = Arc::new(Mutex::new(Cluster::default()));
@@ -562,22 +553,16 @@ async fn environment_paging_crosses_runs_and_preserves_unknown_outcomes() {
     for id in ["op-a", "op-b", "op-c"] {
         cells.exec("demo", "chain", command(), id).await.unwrap();
     }
-    store
-        .create_experiment(
-            "local",
-            "developer",
-            "advanced-run",
-            &cell.instance_id,
-            "advanced-run",
-        )
-        .unwrap();
+    // Another agent's action that never reached the runtime: its outcome stays unknown.
+    store.put_principal("teammate").unwrap();
+    for capability in store.capabilities("local", "developer").unwrap() {
+        store.grant("local", "teammate", capability).unwrap();
+    }
     store
         .create_operation(
             "local",
-            "developer",
+            "teammate",
             &cell.instance_id,
-            "advanced-run",
-            "",
             "op-d",
             proofstorm_core::OperationKind::ComponentExecLive,
             &json!({"component":"chain"}),
@@ -620,7 +605,7 @@ async fn environment_paging_crosses_runs_and_preserves_unknown_outcomes() {
     assert!(
         cells
             .environment(&EnvironmentQuery {
-                session_cursor: "x".into(),
+                agent_cursor: "x".into(),
                 ..Default::default()
             })
             .await
@@ -937,10 +922,6 @@ async fn recorded_network_faults_identify_both_components() {
             "local",
             "developer",
             &cell.instance_id,
-            &store
-                .default_run_id("local", "developer", &cell.instance_id)
-                .unwrap(),
-            "",
             "fault",
             proofstorm_core::OperationKind::NetworkPartition,
             &json!({"from_component":"chain","to_component":"chain-two"}),
@@ -1050,9 +1031,8 @@ async fn server_collects_disconnected_agent_receipts_and_streams_changes() {
     );
     assert_eq!(
         store
-            .sessions("local", "developer", &cell.instance_id, "", 100)
+            .activity("local", "developer", &cell.instance_id, 0, 100)
             .unwrap()
-            .sessions
             .len(),
         1
     );

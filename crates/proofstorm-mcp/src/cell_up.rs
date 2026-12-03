@@ -21,7 +21,6 @@ pub(super) fn result(up: UpResult) -> Result<CallToolResult, ErrorData> {
         // Code, message and recovery, so an agent can tell a busy installation
         // from a real failure.
         "reconciliation_error": applied.reconciliation_error,
-        "activity_ready": up.activity_ready,
         "next_tool": "cell_inspect",
     }))
 }

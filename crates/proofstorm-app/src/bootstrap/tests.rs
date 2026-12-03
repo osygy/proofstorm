@@ -5,7 +5,7 @@ use std::fs;
 fn deployment_refuses_retired_actions_before_replacing_runtime_schemas() {
     let mut resources = json!({"items":[{"metadata":{"name":"old-action"},"spec":{
         "cellName":"cell", "workspaceId":"workspace", "instanceId":"instance",
-        "instanceKey":"key", "experimentId":"run", "sessionId":"session",
+        "instanceKey":"key",
         "principalId":"actor", "sequence":1, "operationId":"operation",
         "requestDigest":"digest", "capability":"component.exec_live", "acceptedAtUnix":0,
         "action":{"kind":"component_exec_live","parameters":{"component":"chain","script":"true","timeoutSeconds":10}}

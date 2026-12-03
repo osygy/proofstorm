@@ -174,7 +174,7 @@ fn operation_listing_uses_recorded_state_and_requires_read_access() {
         .replace_grants(
             "local-cell",
             "developer",
-            [Capability::CellStatus, Capability::ExperimentRead],
+            [Capability::CellStatus, Capability::ActivityRead],
         )
         .unwrap();
     let output = read();
@@ -244,8 +244,6 @@ fn recorded_native_operations(
                 "local-cell",
                 "developer",
                 "demo",
-                "",
-                "",
                 id,
                 OperationKind::ComponentExecLive,
                 &json!({"component":"chain","argv":["fixture-command"]}),

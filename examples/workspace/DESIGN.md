@@ -107,8 +107,7 @@ later release evidence belongs to the controller action and cleanup observation.
 
 ## Explicit evidence captures
 
-`workspace_capture` selects one task and exact output paths for an open run in
-the same cell. It captures submitted source, full task inputs, task state and
+`workspace_capture` selects one task and exact output paths in a cell. It captures submitted source, full task inputs, task state and
 control mailbox records, plus optional retained logs. New tasks preserve an
 input copy separately from their working directory; older tasks must still match
 their original source digest. File bodies use base64 with individual hashes and
@@ -121,18 +120,19 @@ and pod identity, then reads current controller records for the captured calls.
 Missing claimed child actions remain explicitly unknown. File and controller
 observations have separate timestamps; there is no distributed checkpoint claim.
 
-SQLite commits the complete capture to an open run in one transaction. Run
-closure shares that write lock, so a late capture cannot modify sealed evidence.
+SQLite commits the complete capture and its `workspace_capture` action in one
+transaction, through the same admission as every action: a closing cell or a
+changed revision refuses it, and it takes the next sequence in the cell's
+activity. The action is recorded already finished, so it is never in flight.
 An exact retry returns the first stored capture even if live state has changed.
 The transfer copy is released only after the local commit. Limits refuse whole
-captures instead of truncating selected bodies. There is no task cancellation or
-new run-owned execution action, so continuing tasks do not block finalization.
+captures instead of truncating selected bodies. There is no task cancellation,
+so continuing tasks block nothing.
 
-Exports always include the run's attached captures and their configuration
-revisions. Bulk bodies remain in the evidence resource; a new bounded section
-supports JSON-pointer reads by capture ID. Empty capture arrays are omitted to
-preserve existing bundle digests. Export is independent of the live cluster, but
-the existing cell purge still removes local history: download evidence first.
+`storm export` always includes the cell's captures, with their complete bodies
+and configuration revisions. Empty capture arrays are omitted. Export is
+independent of the live cluster. Cell removal writes the same file to
+`~/.proofstorm/history/` just before it purges local history.
 
 ## Next layer
 

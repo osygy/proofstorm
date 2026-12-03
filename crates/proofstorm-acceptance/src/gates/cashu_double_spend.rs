@@ -112,8 +112,7 @@ fn document(implementation: &str) -> Value {
 fn scoped(id: &str, mut args: Value) -> Value {
     args.as_object_mut().unwrap().extend(
         json!({
-            "name":INSTANCE,"run_id":"proof-spend",
-            "request_id":id})
+            "name":INSTANCE,"request_id":id})
         .as_object()
         .unwrap()
         .clone(),
@@ -160,7 +159,6 @@ fn exercise(
 ) -> Result<()> {
     crate::native::bootstrap(
         client,
-        INSTANCE,
         INSTANCE,
         "bootstrap",
         "chain",
@@ -268,10 +266,6 @@ pub fn run(context: &GateContext) -> Result<()> {
                 "nutshell-replay"
             })?;
             println!("{implementation}: funding wallets and checking replay/race...");
-            client.call(
-                "run_start",
-                json!({"request_id":"8367","run_id":INSTANCE,"name":INSTANCE}),
-            )?;
 
             exercise(
                 context,

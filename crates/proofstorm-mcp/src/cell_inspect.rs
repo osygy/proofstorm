@@ -36,9 +36,8 @@ pub(super) fn result(view: CellView, fields: &[String]) -> Result<CallToolResult
         "instance_key": view.instance_key,
         "desired_generation": view.desired_generation,
         "runtime": runtime,
-        "run_id": view.run.as_ref().map(|run| &run.id),
         "observed_at_unix": view.observed_at_unix,
-        "read_tools": {"configuration":"cell_search", "components":"cell_component_status_list", "activity":"activity_search", "receipt":"operation_read", "sessions":"session_list"},
+        "read_tools": {"configuration":"cell_search", "components":"cell_component_status_list", "activity":"activity_search", "receipt":"operation_read"},
     });
     if !fields.is_empty() {
         let value = serde_json::to_value(&view)

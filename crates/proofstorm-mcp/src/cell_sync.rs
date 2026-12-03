@@ -42,12 +42,11 @@ mod tests {
             accepted_at_unix: 1,
             completed_at_unix: Some(2),
             artifact_digest: Some(format!("sha256:{}", "b".repeat(64))),
-            session_id: "s".repeat(63),
-            run_id: "r".repeat(63),
             native_exit_code: Some(0),
             native_timed_out: Some(false),
             cleanup_verified: Some(true),
-            principal_id: "agent".into(),
+            // A long agent ID makes twenty entries outgrow one response.
+            principal_id: "a".repeat(600),
             components: vec!["wallet".into()],
         }
     }
@@ -66,27 +65,21 @@ mod tests {
             desired_generation: Some(2),
             reconciliation_error: None,
             runtime: None,
-            run: None,
-            sessions: proofstorm_store::SessionPage {
-                sessions: (0..20)
-                    .map(|n| proofstorm_core::Session {
-                        id: format!("session-{n:02}-{}", "s".repeat(52)),
-                        workspace_id: "alpha".into(),
-                        experiment_id: "r".repeat(63),
-                        instance_id: "cell-payments".into(),
-                        principal_id: "agent".into(),
-                        phase: proofstorm_core::SessionPhase::Active,
-                        started_at_unix: 1,
-                        last_activity_at_unix: 2,
-                        finished_at_unix: None,
+            agents: proofstorm_view::Page {
+                items: (0..20)
+                    .map(|n| proofstorm_view::AgentView {
+                        principal_id: format!("agent-{n:02}-{}", "s".repeat(52)),
+                        action_count: 43,
+                        first_action_at_unix: 1,
+                        last_action_at_unix: 2,
                     })
                     .collect(),
-                next_cursor: Some("session-continuation".into()),
-                observed_at_unix: 2,
+                next_cursor: Some("agent-continuation".into()),
             },
             activity,
             next_sequence,
             observed_at_unix: 2,
+            history_file: None,
         }
     }
 
@@ -128,7 +121,7 @@ mod tests {
             }
             let response = visible(&result(page).unwrap());
             assert_eq!(response["cell"], original["cell"]);
-            assert_eq!(response["sessions"], original["sessions"]);
+            assert_eq!(response["agents"], original["agents"]);
             let entries = response["activity"].as_array().unwrap();
             assert!(!entries.is_empty());
             collected.extend(entries.iter().cloned());

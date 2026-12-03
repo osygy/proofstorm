@@ -446,9 +446,9 @@ async fn canonical_preview_rechecks_permissions_and_rejects_invalid_or_conflicti
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,
-    reason = "one ordered lifecycle proves retries against later edits and sealed history"
+    reason = "one ordered lifecycle proves retries against later edits and exported history"
 )]
-async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports() {
+async fn exact_retries_and_exports_survive_later_edits() {
     let mcp = service();
     let created = value(
         mcp.proofstorm_cell_up(Parameters(request(
@@ -465,8 +465,6 @@ async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports
             "alpha",
             "designer",
             instance,
-            "",
-            "",
             "first",
             OperationKind::ComponentExecLive,
             &command,
@@ -482,27 +480,18 @@ async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports
             json!({"exit_code":0,"cleanup_verified":true}),
         )
         .unwrap();
-    mcp.proofstorm_run_finish(Parameters(RunFinishRequest {
-        experiment_id: first.experiment_id.clone(),
-        idempotency_key: "finish".into(),
-    }))
-    .await
-    .unwrap();
-    let export = EvidenceExportRequest {
-        experiment_id: first.experiment_id.clone(),
-        include_oracle_artifacts: false,
-        artifact_operation_ids: vec![first.id.clone()],
-        include_content: false,
-    };
-    let before = mcp.build_evidence_bundle(&export).unwrap();
+    let before = mcp
+        .store
+        .cell_export("alpha", "designer", instance)
+        .unwrap()
+        .bundle;
+    assert_eq!(before.content.activity.len(), 1);
     let repeated = mcp
         .store
         .create_operation(
             "alpha",
             "designer",
             instance,
-            "",
-            "",
             "first",
             OperationKind::ComponentExecLive,
             &command,
@@ -510,15 +499,13 @@ async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports
             Capability::ComponentExecLive,
         )
         .unwrap();
-    assert_eq!(repeated.experiment_id, first.experiment_id);
+    assert_eq!(repeated.sequence, first.sequence);
     let second = mcp
         .store
         .create_operation(
             "alpha",
             "designer",
             instance,
-            "",
-            "",
             "second",
             OperationKind::ComponentExecLive,
             &command,
@@ -526,22 +513,7 @@ async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports
             Capability::ComponentExecLive,
         )
         .unwrap();
-    assert_ne!(second.experiment_id, first.experiment_id);
-    mcp.store
-        .create_experiment("alpha", "designer", "empty-run", instance, "empty-run")
-        .unwrap();
-    let directory = value(
-        mcp.proofstorm_environment_read(Parameters(
-            serde_json::from_value(
-                json!({"instance_id":instance,"runs":{"id":"empty-run","scan":true}}),
-            )
-            .unwrap(),
-        ))
-        .await
-        .unwrap(),
-    );
-    assert_eq!(directory["runs"].as_array().unwrap().len(), 1);
-    assert_eq!(directory["runs"][0]["id"], "empty-run");
+    assert_eq!(second.sequence, first.sequence + 1);
     mcp.store
         .record_operation_result(
             "alpha",
@@ -553,10 +525,27 @@ async fn finished_automatic_runs_roll_forward_and_keep_exact_retries_and_exports
     let mut component = spec()["components"][0].clone();
     component["config"]["txindex"] = json!(false);
     mcp.proofstorm_cell_up(Parameters(request(json!({"name":"run-cell","request_id":"later-edit","expected_generation":1,"expected_instance_key":created["instance_key"],"patch":[{"op":"update_component","component":component}]})))).await.unwrap();
+    let after = mcp
+        .store
+        .cell_export("alpha", "designer", instance)
+        .unwrap()
+        .bundle;
     assert_eq!(
-        mcp.build_evidence_bundle(&export).unwrap().digest,
-        before.digest,
-        "sealed evidence survives later cell configuration changes"
+        after.content.activity[0], before.content.activity[0],
+        "recorded activity survives later cell configuration changes"
+    );
+    assert_eq!(after.content.artifacts[0], before.content.artifacts[0]);
+    assert!(
+        after
+            .content
+            .revisions
+            .contains(&before.content.revisions[0]),
+        "the revision the first action used stays in the export"
+    );
+    assert_eq!(
+        after.content.activity.last().unwrap().id,
+        second.id,
+        "later finished actions extend the export"
     );
 }
 

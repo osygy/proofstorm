@@ -240,20 +240,13 @@ Delay and packet-loss injection are outside this slice.
 
 ## Capturing task evidence
 
-A task can keep running while an experiment captures a fixed observation of it.
-Create a run with `run_start` (or use an existing open run in the same cell):
-
-```json
-{"name":"workspace-demo","run_id":"mining-observation","request_id":"open-observation"}
-```
-
+A task can keep running while an agent captures a fixed observation of it.
 Call `workspace_capture` after the recorder has produced its output:
 
 ```json
 {
   "name": "workspace-demo",
   "component": "scripts",
-  "run_id": "mining-observation",
   "request_id": "capture-recorder-1",
   "selection": {
     "task_id": "recorder",
@@ -273,8 +266,8 @@ selected binary or text output, local control records, and a later observation
 of the corresponding controller actions. Each file carries its byte length,
 executable bits, SHA-256 and standard base64 content. A missing claimed child
 action is recorded as missing with an unknown outcome. Controller cleanup does
-not rewrite the original call receipt. Raw inputs, selected outputs and logs are
-shared with readers of the run; choose files accordingly.
+not rewrite the original call receipt. Raw inputs, selected outputs and logs go
+to whoever the operator gives the exported file; choose files accordingly.
 
 Capture neither stops the task nor waits for it to finish. It observes files
 sequentially, then reads controller records; the timestamps describe those
@@ -285,39 +278,31 @@ output file atomically. New tasks keep submitted code separately from their
 working directory, so generated caches do not alter captured inputs. Older
 tasks can be captured only if their execution copy still matches its start digest.
 
-The receipt returns a `capture_id`, digest and counts. The file bodies stay out
-of the tool response. Keep the **entire request unchanged** on retry: the frozen
-transfer and completed local record preserve the first observation. Use a new
-request ID for a later observation, including a capture after task stop or fault
-cleanup. Inputs and selected file bytes are copied into local run storage before
-success is reported. A failed or interrupted transfer does not attach partial
-evidence, and a run that closes during capture refuses the late attachment.
+The capture is recorded as your action in the cell's activity, with the
+`capture_id` as its ID. The receipt returns its `sequence`, the `capture_id`,
+digest and counts; the file bodies stay out of the tool response. Keep the
+**entire request unchanged** on retry: the frozen transfer and completed local
+record preserve the first observation. Use a new request ID for a later
+observation, including a capture after task stop or fault cleanup. Inputs and
+selected file bytes are copied into local storage before success is reported.
+A failed or interrupted transfer records nothing, and a capture is refused if
+the cell starts closing or its configuration changes while it runs.
 
-After receiving the capture receipt, call `run_finish`, then `evidence_export`:
+The operator saves the cell's activity with `storm export <cell>`, which writes
+one JSON file holding every finished action and the complete bodies of the
+cell's captures in `content.workspace_captures`:
 
-```json
-{"run_id":"mining-observation","request_id":"finish-observation"}
+```bash
+storm export workspace-demo --out workspace-demo.json
 ```
 
-```json
-{"run_id":"mining-observation"}
-```
+`storm rm` saves the same file to `~/.proofstorm/history/` just before it
+purges the cell's local activity, including captures, and prints its path.
+The file includes the captured bodies and digests and can be checked
+offline. Exporting again with nothing newly finished in between writes
+the same bytes.
 
-The export's `workspace_capture_count` counts attached snapshots. Its resource
-contains their complete bodies in `content.workspace_captures`, regardless of
-the optional ordinary artifact-body selection. For a small inspection, call
-`evidence_section_read` using the returned capture ID:
-
-```json
-{"run_id":"mining-observation","section":"workspace_capture","capture_id":"<capture_id>","pointer":"/content/snapshot/task"}
-```
-
-Download the complete evidence resource before `cell_down`. Cell teardown
-purges local run history, including captures. The downloaded JSON includes the
-file bodies and digests and can be checked offline. While the run remains in
-local storage, repeated exports require no live workspace and have the same digest.
-
-Capture requires `component.exec_live`, `artifact.read` and `experiment.read`.
+Capture requires `component.exec_live`, `artifact.read` and `activity.read`.
 Limits are 64 selected output paths, 8192 bytes of selection JSON, 4096 files,
 24 MiB total file content and 40 MiB encoded evidence per capture. Oversized,
 missing or linked files fail the capture instead of being silently omitted.

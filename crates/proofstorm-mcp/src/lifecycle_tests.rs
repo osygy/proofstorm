@@ -111,18 +111,21 @@ fn conflicting_cluster_client(cells: usize, maps: usize) -> Client {
     )
 }
 
+/// Twenty agents, each with one finished action: enough history that the
+/// cell's full view outgrows one MCP response.
 fn populate_history(store: &Store, instance: &str) {
-    let run = store.default_run_id("alpha", "designer", instance).unwrap();
     for index in 0..20 {
-        let session = format!("session-{index:02}-{}", "s".repeat(52));
         let operation = format!("payment-{index:02}-{}", "p".repeat(52));
+        let agent = format!("agent-{index:02}-{}", "a".repeat(1000));
+        store.put_principal(&agent).unwrap();
+        for cap in [Capability::CellOperate, Capability::ComponentExecLive] {
+            store.grant("alpha", &agent, cap).unwrap();
+        }
         store
             .create_operation(
                 "alpha",
-                "designer",
+                &agent,
                 instance,
-                &run,
-                &session,
                 &operation,
                 OperationKind::ComponentExecLive,
                 &serde_json::json!({"component":"chain","argv":["bitcoin-cli","getblockcount"]}),
@@ -145,7 +148,7 @@ fn populate_history(store: &Store, instance: &str) {
 async fn environment_directory_handler_has_bounded_matching_text_and_structured_pages() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
-    for cap in [Capability::ExperimentRead, Capability::CellOperate] {
+    for cap in [Capability::ActivityRead, Capability::CellOperate] {
         store.grant("alpha", "designer", cap).unwrap();
     }
     let service = ProofstormMcp::new(store, "alpha", "designer")
@@ -183,7 +186,7 @@ async fn named_up_receipt_stays_small_after_history_grows_and_fences_edits() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
     for cap in [
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
         Capability::CellOperate,
         Capability::ComponentExecLive,
     ] {
@@ -271,7 +274,7 @@ async fn named_up_receipt_stays_small_after_history_grows_and_fences_edits() {
 async fn mcp_creation_and_cli_lifecycle_share_identity_and_teardown() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
-    for cap in [Capability::ExperimentRead, Capability::CellOperate] {
+    for cap in [Capability::ActivityRead, Capability::CellOperate] {
         store.grant("alpha", "designer", cap).unwrap();
     }
     let mcp = ProofstormMcp::new(store.clone(), "alpha", "designer")
@@ -389,7 +392,7 @@ async fn mcp_creation_and_cli_lifecycle_share_identity_and_teardown() {
 async fn cell_remove_retries_deletes_that_lose_to_controller_writes() {
     let store = tests::seeded_store();
     proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
-    for cap in [Capability::ExperimentRead, Capability::CellOperate] {
+    for cap in [Capability::ActivityRead, Capability::CellOperate] {
         store.grant("alpha", "designer", cap).unwrap();
     }
     let mcp = ProofstormMcp::new(store.clone(), "alpha", "designer")
@@ -423,4 +426,119 @@ async fn cell_remove_retries_deletes_that_lose_to_controller_writes() {
             .cell_handle("alpha", "designer", "conflict-cell")
             .is_err()
     );
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one removal proves the failed save, the saved file and the sweep's cancellation"
+)]
+async fn removal_saves_the_whole_activity_first_and_a_failed_save_removes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = tests::seeded_store_at(&directory.path().join("proofstorm.db"));
+    proofstorm_app::developer::configure(&store, "alpha", "designer").unwrap();
+    for cap in [
+        Capability::ActivityRead,
+        Capability::CellOperate,
+        Capability::ComponentExecLive,
+        Capability::ArtifactRead,
+    ] {
+        store.grant("alpha", "designer", cap).unwrap();
+    }
+    let mcp = ProofstormMcp::new(store.clone(), "alpha", "designer")
+        .unwrap()
+        .with_kubernetes(cluster_client(), "system");
+    let cli = mcp.cells().unwrap();
+    let spec: CellSpec =
+        serde_json::from_str(include_str!("../../../examples/developer-cell.json")).unwrap();
+    let instance = cli.up("kept-cell", &spec).await.unwrap().cell.instance_id;
+    populate_history(&store, &instance);
+    // One action the runtime never answers: removal must not cut the file short.
+    store
+        .create_operation(
+            "alpha",
+            "designer",
+            &instance,
+            "never-answered",
+            OperationKind::ComponentExecLive,
+            &serde_json::json!({"component":"chain","argv":["true"]}),
+            "never-answered",
+            Capability::ComponentExecLive,
+        )
+        .unwrap();
+
+    // A file where the history directory belongs makes the save fail.
+    let history = directory.path().join("history");
+    std::fs::write(&history, b"not a directory").unwrap();
+    let error = cli.down("kept-cell", 2).await.unwrap_err();
+    assert_eq!(
+        error.details.as_ref().unwrap()["code"],
+        "history_write_failed",
+        "{error:?}"
+    );
+    assert!(
+        store.cell_handle("alpha", "designer", "kept-cell").is_ok(),
+        "a failed save keeps the cell's record"
+    );
+
+    std::fs::remove_file(&history).unwrap();
+    let closed = cli.down("kept-cell", 2).await.unwrap();
+    let file = closed
+        .history_file
+        .expect("removal reports its history file");
+    assert_eq!(
+        file.canonicalize().unwrap(),
+        history
+            .join(format!("kept-cell-{instance}.json"))
+            .canonicalize()
+            .unwrap()
+    );
+    assert!(store.cell_handle("alpha", "designer", "kept-cell").is_err());
+    let saved: proofstorm_core::EvidenceBundle =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved.digest, digest_json(&saved.content));
+    assert_eq!(saved.content.cell.name, "kept-cell");
+    assert_eq!(saved.content.cell.instance_id, instance);
+    let activity = &saved.content.activity;
+    assert!(activity.len() >= 21, "{} actions saved", activity.len());
+    let last = activity.last().unwrap();
+    assert_eq!(last.id, "never-answered");
+    assert_eq!(last.phase, OperationPhase::Cancelled);
+    assert_eq!(
+        saved.content.artifacts.last().unwrap().artifact.content["code"],
+        "cell_closed_without_runtime_receipt",
+        "closing cancels it before the purge saves the file"
+    );
+
+    // A cell that vanished without closing (the sweep's case) still has an
+    // action in flight when it is purged; the save records it cancelled.
+    let swept = cli.up("swept-cell", &spec).await.unwrap().cell.instance_id;
+    store
+        .create_operation(
+            "alpha",
+            "designer",
+            &swept,
+            "lost-with-runtime",
+            OperationKind::ComponentExecLive,
+            &serde_json::json!({"component":"chain","argv":["true"]}),
+            "lost-with-runtime",
+            Capability::ComponentExecLive,
+        )
+        .unwrap();
+    let instance = store.instance("alpha", "designer", &swept).unwrap();
+    let file = proofstorm_app::lifecycle::save_history(&store, &instance)
+        .unwrap()
+        .unwrap();
+    let saved: proofstorm_core::EvidenceBundle =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let last = saved.content.activity.last().unwrap();
+    assert_eq!(
+        (last.id.as_str(), last.phase),
+        ("lost-with-runtime", OperationPhase::Cancelled)
+    );
+    assert_eq!(
+        saved.content.artifacts.last().unwrap().artifact.content["code"],
+        "cell_removed_without_runtime_result"
+    );
+    cli.down("swept-cell", 2).await.unwrap();
 }

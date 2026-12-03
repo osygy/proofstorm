@@ -9,8 +9,6 @@ use serde::Serialize;
 
 #[derive(Clone, Copy)]
 pub(super) struct OperationAdmission<'a> {
-    pub experiment_id: &'a str,
-    pub session_id: &'a str,
     pub operation_id: &'a str,
     pub idempotency_key: &'a str,
     pub kind: OperationKind,
@@ -39,8 +37,6 @@ impl Cells {
                 &self.workspace,
                 &self.principal,
                 &instance.id,
-                admission.experiment_id,
-                admission.session_id,
                 admission.operation_id,
                 admission.kind,
                 &payload,

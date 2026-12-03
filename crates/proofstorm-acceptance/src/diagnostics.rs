@@ -512,7 +512,7 @@ mod tests {
             let message = json!({
                 "operation_id":"private-operation",
                 "phase":"failed",
-                "operation":{"artifact":{"content":content},"run_id":"private-run"}
+                "operation":{"artifact":{"content":content},"principal_id":"private-principal"}
             });
             gate_failure(&anyhow::anyhow!(
                 "operation reached a terminal failure: {message}"

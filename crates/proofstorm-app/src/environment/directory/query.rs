@@ -10,7 +10,7 @@ pub struct EnvironmentReadQuery {
     pub cursor: String,
     #[schemars(range(min = 1, max = 50))]
     pub limit: u32,
-    pub session_cursor: String,
+    pub agent_cursor: String,
     pub activity_cursor: String,
     pub component_cursor: String,
     pub link_cursor: String,
@@ -29,7 +29,7 @@ pub struct EnvironmentReadQuery {
     pub case_insensitive: bool,
     /// Compact directory headers only. Mutually exclusive with sections and fields.
     pub scan: bool,
-    /// With `instance_id`, load only these sections: components, links, resources, sessions, activity.
+    /// With `instance_id`, load only these sections: components, links, resources, agents, activity.
     /// MCP accepts arrays; HTTP also accepts comma-separated values or a JSON array string.
     #[serde(deserialize_with = "strings")]
     pub sections: Vec<String>,
@@ -45,7 +45,7 @@ impl Default for EnvironmentReadQuery {
             instance_id: None,
             cursor: String::new(),
             limit: 20,
-            session_cursor: String::new(),
+            agent_cursor: String::new(),
             activity_cursor: String::new(),
             component_cursor: String::new(),
             link_cursor: String::new(),
@@ -83,7 +83,7 @@ impl EnvironmentReadQuery {
             instance_id: self.instance_id.clone(),
             cursor: self.cursor.clone(),
             limit: self.limit,
-            session_cursor: self.session_cursor.clone(),
+            agent_cursor: self.agent_cursor.clone(),
             activity_cursor: self.activity_cursor.clone(),
             component_cursor: self.component_cursor.clone(),
             link_cursor: self.link_cursor.clone(),
@@ -102,7 +102,7 @@ impl EnvironmentReadQuery {
             || self.sections.len() > 5
             || self.scan && (!self.sections.is_empty() || !self.fields.is_empty())
             || self.sections.iter().any(|section| {
-                !["components", "links", "resources", "sessions", "activity"]
+                !["components", "links", "resources", "agents", "activity"]
                     .contains(&section.as_str())
             })
         {
@@ -113,7 +113,7 @@ impl EnvironmentReadQuery {
         }
         if [
             &self.cursor,
-            &self.session_cursor,
+            &self.agent_cursor,
             &self.activity_cursor,
             &self.component_cursor,
             &self.link_cursor,
@@ -145,7 +145,7 @@ impl EnvironmentReadQuery {
         for (section, cursor) in [
             ("components", &self.component_cursor),
             ("links", &self.link_cursor),
-            ("sessions", &self.session_cursor),
+            ("agents", &self.agent_cursor),
             ("activity", &self.activity_cursor),
         ] {
             if !cursor.is_empty()
@@ -174,10 +174,9 @@ impl EnvironmentReadQuery {
             let first = field.split('/').nth(1).unwrap_or_default();
             if field.is_empty() {
                 sections.extend(
-                    ["components", "links", "resources", "sessions", "activity"].map(str::to_owned),
+                    ["components", "links", "resources", "agents", "activity"].map(str::to_owned),
                 );
-            } else if ["components", "links", "resources", "sessions", "activity"].contains(&first)
-            {
+            } else if ["components", "links", "resources", "agents", "activity"].contains(&first) {
                 sections.push(first.into());
             }
         }
@@ -226,7 +225,7 @@ impl EnvironmentReadQuery {
         selectors.component_cursor.clear();
         selectors.link_cursor.clear();
         selectors.activity_cursor.clear();
-        selectors.session_cursor.clear();
+        selectors.agent_cursor.clear();
         selectors.limit = 0;
         digest_json(&(workspace, principal, snapshot, selectors))
     }
@@ -301,7 +300,7 @@ mod tests {
             assert!(query.needs_endpoints());
         }
         let unrelated: EnvironmentReadQuery = serde_json::from_value(
-            json!({"sections":["activity"],"fields":["/sessions/items/0/endpoints"]}),
+            json!({"sections":["activity"],"fields":["/agents/items/0/endpoints"]}),
         )
         .unwrap();
         assert!(!unrelated.needs_endpoints());
@@ -313,7 +312,7 @@ mod tests {
         for invalid in [
             json!({"query":"[","regex":true}),
             json!({"fields":["/bad~escape"]}),
-            json!({"scan":true,"sections":["sessions"]}),
+            json!({"scan":true,"sections":["agents"]}),
         ] {
             let query: EnvironmentReadQuery = serde_json::from_value(invalid).unwrap();
             assert!(

@@ -67,6 +67,9 @@ spec:
                       identityProvider:
                         nullable: true
                         type: string
+                      kind:
+                        nullable: true
+                        type: string
                       method:
                         enum:
                         - list
@@ -97,7 +100,13 @@ spec:
                             - lnd_invoice
                             type: string
                         type: object
+                      owner:
+                        nullable: true
+                        type: string
                       partitionOperationId:
+                        nullable: true
+                        type: string
+                      query:
                         nullable: true
                         type: string
                       raw:
@@ -173,6 +182,11 @@ spec:
                               type: string
                             share:
                               type: boolean
+                            share_with:
+                              items:
+                                type: string
+                              maxItems: 64
+                              type: array
                           required:
                           - from
                           type: object
@@ -202,9 +216,9 @@ spec:
                 - cell.status
                 - cell.close
                 - cell.connect
-                - experiment.create
-                - experiment.read
-                - experiment.close
+                - activity.read
+                - board.post
+                - board.read
                 - cell.operate
                 - action.cancel
                 - topology.inspect
@@ -246,8 +260,6 @@ spec:
                 type: string
               cellName:
                 type: string
-              experimentId:
-                type: string
               instanceId:
                 type: string
               instanceKey:
@@ -262,8 +274,6 @@ spec:
                 format: uint64
                 minimum: 0.0
                 type: integer
-              sessionId:
-                type: string
               workspaceId:
                 type: string
             required:
@@ -271,14 +281,12 @@ spec:
             - action
             - capability
             - cellName
-            - experimentId
             - instanceId
             - instanceKey
             - operationId
             - principalId
             - requestDigest
             - sequence
-            - sessionId
             - workspaceId
             type: object
           status:

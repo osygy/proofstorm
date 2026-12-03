@@ -1,6 +1,6 @@
 //! Native component execution: six digest-pinned native commands across two
 //! independently selectable Bitcoin nodes, action idempotency, the controller's
-//! isolation contract, an ordered journal, evidence export, and verified close.
+//! isolation contract, ordered activity, evidence export, and verified close.
 //!
 //! Ported from `tests/kubernetes/native_exec_mcp_client.py`.
 
@@ -98,7 +98,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     let workspace = format!("native-exec-{run_id}");
 
     let instance = format!("native-exec-instance-{run_id}");
-    let experiment = format!("native-exec-experiment-{run_id}");
 
     let mut client = context.default_session(&workspace, "experiment-agent")?;
 
@@ -141,18 +140,11 @@ pub fn run(context: &GateContext) -> Result<()> {
     let status = crate::cell::status(&mut client, &(instance))?;
     let namespace = expect::string(&status, "/instance_namespace")?.to_string();
 
-    client.call(
-        "run_start",
-        json!({"request_id":"6730","run_id": experiment, "name": instance}),
-    )?;
-
     let mut records = Vec::new();
     let mut serving_targets = 0;
     for (operation, component, target, script, fragments) in commands() {
         let request = json!({
             "name": instance,
-            "run_id": experiment,
-
             "request_id": operation,
             "component": component,
             "script": script,
@@ -233,8 +225,6 @@ pub fn run(context: &GateContext) -> Result<()> {
         "component_logs",
         json!({
             "name": instance,
-            "run_id": experiment,
-
             "request_id": logs_operation,
             "component": "chain",
             "tail_lines": 25}),
@@ -286,52 +276,46 @@ pub fn run(context: &GateContext) -> Result<()> {
         }
     }
 
-    let journal_page = Ok::<_, anyhow::Error>(
-        json!({"actions":crate::cell::journal(&mut client, &(experiment))?}),
-    )?;
-    let journal = expect::array(&journal_page, "/actions")?;
-    if journal
+    let activity_page = json!({"actions":crate::cell::activity(&mut client, &instance)?});
+    let activity = expect::array(&activity_page, "/actions")?;
+    if activity
         .last()
         .and_then(|entry| entry.get("kind"))
         .and_then(Value::as_str)
         != Some("component_logs")
     {
-        bail!("the log read must be journaled like any other action: {journal_page}");
+        bail!("the log read must be recorded like any other action: {activity_page}");
     }
-    let sequences: Vec<u64> = journal
+    let sequences: Vec<u64> = activity
         .iter()
         .map(|entry| expect::integer(entry, "/sequence"))
         .collect::<Result<_>>()?;
     // Six native executions followed by the component log read.
     if sequences != [1, 2, 3, 4, 5, 6, 7]
-        || journal
+        || activity
             .iter()
             .any(|entry| entry.get("phase").and_then(Value::as_str) != Some("succeeded"))
     {
-        bail!("native exec journal is not ordered and terminal: {journal_page}");
+        bail!("native exec activity is not ordered and terminal: {activity_page}");
     }
-
-    let closed_experiment = client.call(
-        "run_finish",
-        json!({"request_id":"13336","run_id": experiment}),
-    )?;
-    expect::equals(&closed_experiment, "/phase", &Value::from("closed"))?;
 
     // The log read is evidence like any execution, so it is exported too.
     let mut operation_ids: Vec<&str> = records.iter().map(|(id, _, _, _)| id.as_str()).collect();
     operation_ids.push(logs_operation.as_str());
-    let evidence = crate::cell::evidence(
-        &mut client,
-        json!({
-            "run_id": experiment,
-            "include_oracle_artifacts": false,
-
-            "artifact_operation_ids": operation_ids
-        }),
-    )?;
+    let evidence = crate::cell::export(context, &client, &instance)?;
+    let recorded = |pointer: &str, field: &str| -> Result<Vec<String>> {
+        expect::array(&evidence, pointer)?
+            .iter()
+            .map(|entry| expect::string(entry, field).map(str::to_owned))
+            .collect()
+    };
+    let activity = recorded("/content/activity", "/id")?;
+    let artifacts = recorded("/content/artifacts", "/operation_id")?;
     if !expect::string(&evidence, "/digest")?.starts_with("sha256:")
-        || expect::array(&evidence, "/content/journal")?.len() != 7
-        || expect::array(&evidence, "/content/artifacts")?.len() != 7
+        || operation_ids.len() != 7
+        || !operation_ids.iter().all(|id| {
+            activity.iter().any(|seen| seen == id) && artifacts.iter().any(|seen| seen == id)
+        })
     {
         bail!("native exec evidence is incomplete: {evidence}");
     }
@@ -358,7 +342,7 @@ pub fn run(context: &GateContext) -> Result<()> {
     context.record(
         "native-exec-proof.json",
         &json!({
-            "evidence_digest":evidence["digest"], "journal_count":7, "artifact_count":7,
+            "evidence_digest":evidence["digest"], "activity_count":7, "artifact_count":7,
             "closed":closed, "zombie_check":reaped
         }),
     )?;

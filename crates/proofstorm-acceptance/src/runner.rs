@@ -674,7 +674,7 @@ pub fn run(
     report["preservation_policy"] = json!(if shared_benchmark {
         crate::preservation::shared::POLICY
     } else {
-        crate::preservation::ADDITIONS_POLICY
+        crate::preservation::POLICY
     });
     let initial: Value =
         serde_json::from_slice(&fs::read(work.join("preservation-before-00.json"))?)?;
@@ -683,7 +683,7 @@ pub fn run(
             crate::preservation::shared::verify(&initial, &before, &exclusions)?;
         report["preservation_config_scope"] = json!({"personal_configuration":"whole-file sha256; reported only; adapters retain isolated configuration","checkout_state":"strict whole-file sha256"});
     } else {
-        report["preservation_baseline_additions"] =
+        report["shared_host_baseline_activity"] =
             crate::preservation::verify_run(&initial, &before, &exclusions)?;
         report["preservation_config_scope"] = json!({"claude":"top-level and project mcpServers; normalized JSON","other_configuration":"whole-file sha256"});
     }
@@ -934,14 +934,9 @@ pub fn run(
     if let Err(error) = &preservation {
         report["preservation_error"] = json!(format!("{error:#}"));
     }
-    if let Ok(additions) = &preservation {
-        if shared_benchmark {
-            report["shared_host_activity"] = additions.clone();
-            eprintln!("Shared host activity (reported): {additions}");
-        } else {
-            report["preservation_additions"] = additions.clone();
-            eprintln!("Unrelated Docker additions (reported): {additions}");
-        }
+    if let Ok(activity) = &preservation {
+        report["shared_host_activity"] = activity.clone();
+        eprintln!("Unrelated host activity (reported, not compared): {activity}");
     }
     save(&work, &report)?;
     if let Some((plan, case)) = &qualification {

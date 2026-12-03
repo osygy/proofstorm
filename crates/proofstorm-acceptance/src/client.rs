@@ -47,6 +47,9 @@ pub struct McpClient {
     next_id: u64,
     initialize_result: Value,
     incarnations: std::collections::BTreeMap<String, String>,
+    /// Workspace and principal of a scoped session, so the CLI can act as the
+    /// same identity; `None` for a managed attachment (the CLI defaults).
+    pub(crate) identity: Option<(String, String)>,
 }
 
 impl McpClient {
@@ -85,6 +88,7 @@ impl McpClient {
             next_id: 0,
             initialize_result: Value::Null,
             incarnations: std::collections::BTreeMap::default(),
+            identity: None,
         };
         client.initialize_result = client.request(
             "initialize",

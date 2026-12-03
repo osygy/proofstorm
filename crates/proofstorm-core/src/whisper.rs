@@ -104,7 +104,8 @@ impl WhisperPattern {
 // command exits 0 and the source yields exactly one non-empty value. `from` names
 // the one companion field it takes: `json_field` takes `field` (dots nest),
 // `match` takes `pattern`, `prefix` takes `prefix`, `line` takes `line` (from 1),
-// `file` takes `path` (absolute). `share` lets every agent on the cell use it.
+// `file` takes `path` (absolute). `share` lets every agent on the cell use it;
+// `share_with` lets the named agents use it. Neither keeps it to its owner.
 // Agent-facing documentation lives on the MCP `whisper` field, once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -123,12 +124,49 @@ pub struct WhisperSave {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub share: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 64))]
+    pub share_with: Vec<String>,
+}
+
+/// Most agents one whisper can be shared with by name.
+pub const MAX_SHARE_WITH: usize = 64;
+
+/// Whether `name` can name an agent in `share_with`: the characters the whisper
+/// vault accepts for an owner.
+#[must_use]
+pub fn agent_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
 impl WhisperSave {
+    /// Whether anyone besides its owner may use it.
+    #[must_use]
+    pub fn shared(&self) -> bool {
+        self.share || !self.share_with.is_empty()
+    }
+
     /// # Errors
-    /// Names the missing or extra field for this `from`.
+    /// Names the missing or extra field for this `from`, or what is wrong with
+    /// its audience.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.share && !self.share_with.is_empty() {
+            return Err(
+                "whisper takes share (every agent on the cell) or share_with (named agents), not both",
+            );
+        }
+        if self.share_with.len() > MAX_SHARE_WITH {
+            return Err("whisper share_with names at most 64 agents");
+        }
+        if !self.share_with.iter().all(|name| agent_name(name)) {
+            return Err(
+                "whisper share_with names agents: 1..=128 letters, digits, dots, dashes or underscores",
+            );
+        }
         let given = [
             ("field", self.field.is_some()),
             ("pattern", self.pattern.is_some()),
@@ -192,16 +230,31 @@ pub struct WhisperShape {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub share: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub share_with: Vec<String>,
 }
 
 impl WhisperShape {
+    /// The shape of `bytes` saved as `save` asked: shared with the cell, with
+    /// named agents, or with no one.
     #[must_use]
-    pub fn of(bytes: &[u8], share: bool) -> Self {
+    pub fn of(bytes: &[u8], save: &WhisperSave) -> Self {
+        Self {
+            share: save.share,
+            share_with: save.share_with.clone(),
+            ..Self::private(bytes)
+        }
+    }
+
+    /// The shape of `bytes` kept for its owner alone.
+    #[must_use]
+    pub fn private(bytes: &[u8]) -> Self {
         Self {
             kind: kind(bytes).into(),
             bytes: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
             sha256: format!("{:x}", Sha256::digest(bytes)),
-            share,
+            share: false,
+            share_with: Vec::new(),
         }
     }
 }
@@ -665,7 +718,32 @@ mod tests {
             line: None,
             path: None,
             share: false,
+            share_with: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_audience_is_the_cell_or_named_agents_never_both() {
+        let mut both = save(WhisperFrom::Stdout);
+        both.share = true;
+        assert!(both.validate().is_ok() && both.shared());
+        both.share_with = vec!["bob".into()];
+        assert!(both.validate().is_err(), "share and share_with together");
+        both.share = false;
+        assert!(both.validate().is_ok() && both.shared());
+        both.share_with = vec!["bob carol".into()];
+        assert!(both.validate().is_err(), "one name per entry");
+        both.share_with = (0..=MAX_SHARE_WITH).map(|i| format!("agent-{i}")).collect();
+        assert!(both.validate().is_err(), "too many agents");
+        assert!(!save(WhisperFrom::Stdout).shared());
+        let named: WhisperSave =
+            serde_json::from_value(serde_json::json!({"from": "stdout", "share_with": ["bob"]}))
+                .unwrap();
+        let shape = WhisperShape::of(b"value", &named);
+        assert_eq!(
+            (shape.share, shape.share_with),
+            (false, vec!["bob".to_owned()])
+        );
     }
 
     #[test]

@@ -1,0 +1,42 @@
+name: Rerun jobs without a runner
+
+# GitHub sometimes cancels a Checks job because no hosted runner took it
+# (lately macOS arm64), which fails Merge qualification. This reruns only runs
+# whose every failed job never started, up to a capped number of attempts. A
+# job that ran and failed is never rerun, and the gates stay as strict.
+# See docs/merge-qualification.md.
+on:
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+  # Runs that this workflow reruns may not raise workflow_run again, so a
+  # sweep of the last day's failed Checks runs follows them up.
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  checks: read
+
+concurrency:
+  group: rerun-unacquired
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: Rerun jobs without a runner
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # The default branch's script, never the triggering run's code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rerun jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: bash scripts/rerun-unacquired.sh "$GITHUB_REPOSITORY" ${RUN_ID:+"$RUN_ID"}

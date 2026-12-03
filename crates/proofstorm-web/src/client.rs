@@ -96,17 +96,17 @@ pub async fn cell(id: &str, history_pages: usize) -> Result<EnvironmentCell, Str
         .into_iter()
         .next()
         .ok_or("Cell is no longer available")?;
-    for section in ["component", "link", "session", "activity"] {
+    for section in ["component", "link", "agent", "activity"] {
         let mut seen = BTreeSet::new();
         let mut pages = 1;
         loop {
             let cursor = match section {
                 "component" => cell.components.next_cursor.take(),
                 "link" => cell.links.next_cursor.take(),
-                "session" => cell.sessions.next_cursor.clone(),
+                "agent" => cell.agents.next_cursor.clone(),
                 _ => cell.activity.next_cursor.clone(),
             };
-            if pages >= history_pages && matches!(section, "session" | "activity") {
+            if pages >= history_pages && matches!(section, "agent" | "activity") {
                 break;
             }
             let Some(cursor) = cursor else {
@@ -139,9 +139,9 @@ pub async fn cell(id: &str, history_pages: usize) -> Result<EnvironmentCell, Str
                     cell.links.items.extend(page.links.items);
                     cell.links.next_cursor = page.links.next_cursor;
                 }
-                "session" => {
-                    cell.sessions.items.extend(page.sessions.items);
-                    cell.sessions.next_cursor = page.sessions.next_cursor;
+                "agent" => {
+                    cell.agents.items.extend(page.agents.items);
+                    cell.agents.next_cursor = page.agents.next_cursor;
                 }
                 _ => {
                     cell.activity.items.extend(page.activity.items);
@@ -156,6 +156,60 @@ pub async fn cell(id: &str, history_pages: usize) -> Result<EnvironmentCell, Str
     cell.links.items.sort_by(|a, b| a.id.cmp(&b.id));
     cell.links.items.dedup_by(|a, b| a.id == b.id);
     Ok(cell)
+}
+/// A cell's board, `pages` pages deep, following `next_before`.
+pub async fn board(
+    query: &proofstorm_view::BoardQuery,
+    pages: usize,
+) -> Result<proofstorm_view::BoardView, String> {
+    let mut query = query.clone();
+    let mut view: proofstorm_view::BoardView = get(&board_url(&query)).await?;
+    let mut seen = BTreeSet::new();
+    for _ in 1..pages {
+        let Some(before) = view.next_before else {
+            break;
+        };
+        if !seen.insert(before) {
+            return Err("Board pagination did not advance.".into());
+        }
+        query.before = Some(before);
+        let page: proofstorm_view::BoardView = get(&board_url(&query)).await?;
+        view.posts.extend(page.posts);
+        view.next_before = page.next_before;
+    }
+    Ok(view)
+}
+fn board_url(query: &proofstorm_view::BoardQuery) -> String {
+    use std::fmt::Write;
+    let mut url = format!(
+        "/v1/board?instance_id={}&limit={}",
+        encode(&query.instance_id),
+        query.limit
+    );
+    if let Some(topic) = &query.topic {
+        let _ = write!(url, "&topic={}", encode(topic));
+    }
+    if let Some(audience) = query.audience {
+        let _ = write!(url, "&audience={}", audience.as_str());
+    }
+    if let Some(text) = query.query.as_ref().filter(|text| !text.is_empty()) {
+        let _ = write!(url, "&query={}", encode(text));
+    }
+    if let Some(before) = query.before {
+        let _ = write!(url, "&before={before}");
+    }
+    url
+}
+/// One post whole, its thread and who read it.
+pub async fn board_post(
+    instance_id: &str,
+    post: u64,
+) -> Result<proofstorm_view::BoardPostView, String> {
+    get(&format!(
+        "/v1/board/post?instance_id={}&post={post}",
+        encode(instance_id)
+    ))
+    .await
 }
 fn encode(value: &str) -> String {
     value.bytes().fold(String::new(), |mut out, b| {

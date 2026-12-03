@@ -1,7 +1,7 @@
 //! Bark's advertised rails and an on-chain deposit boarded into Ark by the processor.
 use super::{
-    Duration, GateContext, INSTANCE, McpClient, RUN, Result, Value, ensure, expect, http, json,
-    native, sleep,
+    Duration, GateContext, INSTANCE, McpClient, Result, Value, ensure, expect, http, json, native,
+    sleep,
 };
 
 /// Every rail the default processor configuration advertises.
@@ -48,7 +48,7 @@ pub(super) fn mint(context: &GateContext, client: &mut McpClient, namespace: &st
         address.starts_with("bcrt1"),
         "processor did not return a regtest deposit address: {quote}"
     );
-    let mut session = native::Session::new(client, INSTANCE, RUN);
+    let mut session = native::Session::new(client, INSTANCE);
     session.execute(
         "chain",
         "bark-onchain-deposit",

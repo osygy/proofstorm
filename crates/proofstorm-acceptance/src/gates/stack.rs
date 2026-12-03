@@ -13,11 +13,10 @@ use crate::{GateContext, McpClient, cell, http, json as expect, native};
 
 pub(crate) mod transport;
 
-/// One managed cell, its run, and the names its evidence and failures carry.
+/// One managed cell and the names its evidence and failures carry.
 #[derive(Clone, Copy)]
 pub(crate) struct Stack {
     pub(crate) instance: &'static str,
-    pub(crate) run: &'static str,
     /// Evidence file and request prefix, such as `bark`.
     pub(crate) prefix: &'static str,
     /// Name in failure messages, such as `Bark`.
@@ -25,7 +24,7 @@ pub(crate) struct Stack {
 }
 
 impl Stack {
-    /// Plan the cell, refuse unpinned images, then exercise it inside one run.
+    /// Plan the cell, refuse unpinned images, then exercise it.
     /// Teardown always runs, and both outcomes are recorded together.
     pub(crate) fn run(
         self,
@@ -51,16 +50,8 @@ impl Stack {
             let ready = cell::wait_ready_recorded(context, &mut client, self.instance)?;
             context.record(&format!("{prefix}-ready.json"), &ready)?;
             let namespace = expect::string(&ready, "/instance_namespace")?;
-            client.call(
-                "run_start",
-                json!({"name":self.instance,"run_id":self.run,"request_id":format!("{prefix}-run")}),
-            )?;
             exercise(&mut client, namespace)
         })();
-        let _ = client.call(
-            "run_finish",
-            json!({"run_id":self.run,"request_id":format!("{prefix}-finish")}),
-        );
         let cleanup = self.cleanup(context, &mut client);
         context.record(&format!("{prefix}-result.json"), &json!({"passed":result.is_ok() && cleanup.is_ok(),"exercise_error":result.as_ref().err().map(|e|format!("{e:#}")),"cleanup_error":cleanup.as_ref().err().map(|e|format!("{e:#}"))}))?;
         cleanup?;
@@ -131,7 +122,7 @@ impl Stack {
     ) -> Result<()> {
         client.call(
             tool,
-            json!({"name":self.instance,"run_id":self.run,"request_id":id,"component":component}),
+            json!({"name":self.instance,"request_id":id,"component":component}),
         )?;
         cell::wait_succeeded(client, id)?;
         Ok(())
@@ -147,7 +138,7 @@ impl Stack {
         let state = native::observe_wallet(
             client,
             "cdk-cli-wallet",
-            &json!({"name":self.instance,"run_id":self.run,"request_id":id,"wallet":"wallet","mint":"mint"}),
+            &json!({"name":self.instance,"request_id":id,"wallet":"wallet","mint":"mint"}),
         )?;
         check_balance(&state, expected)?;
         context.record(&format!("{id}.json"), &state)
@@ -262,7 +253,6 @@ impl Stack {
                 native::stdout(
                     client,
                     self.instance,
-                    self.run,
                     component,
                     &format!("{}-{phase}-{component}-seal", self.prefix),
                     &format!("sha256sum {marker}"),
@@ -522,7 +512,6 @@ mod tests {
     fn pinned_lock_requires_digest_and_provenance_for_every_entry() {
         let stack = Stack {
             instance: "i",
-            run: "r",
             prefix: "p",
             name: "Test",
         };

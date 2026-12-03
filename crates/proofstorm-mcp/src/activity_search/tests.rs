@@ -57,8 +57,6 @@ fn record(
             "test",
             actor,
             instance,
-            "",
-            "",
             id,
             OperationKind::ComponentExecLive,
             &json!({"component":actor, "argv":["cashu", "balance"], "output":{"mode":"public"}}),
@@ -542,7 +540,7 @@ fn finds_other_actors_with_filters_paths_and_selected_receipt_fields_without_mut
     let request = query(
         json!({"name":"payments", "query":"DATABASE (busy|locked)", "regex":true,
         "case_insensitive":true, "component":"bob", "phase":"failed", "kind":"component_exec_live",
-        "principal_id":"bob", "run_id":bob.experiment_id, "session_id":bob.session_id,
+        "principal_id":"bob",
         "accepted_after_unix":bob.accepted_at_unix, "accepted_before_unix":bob.accepted_at_unix+1,
         "fields":["/artifact/content/exit_code", "/missing"]}),
     );
@@ -572,6 +570,62 @@ fn finds_other_actors_with_filters_paths_and_selected_receipt_fields_without_mut
             .is_empty()
     );
     assert_eq!(before, store.observation_token("test", "alice").unwrap());
+}
+
+#[test]
+fn another_agents_whisper_records_show_only_that_they_happened() {
+    let (store, service, instance) = fixture();
+    store
+        .create_operation(
+            "test",
+            "bob",
+            &instance,
+            "bob-peek",
+            OperationKind::Whisper,
+            &json!({"action":{"method":"peek","name":"secret-name","raw":true}}),
+            "bob-peek",
+            Capability::ComponentExecLive,
+        )
+        .unwrap();
+    store
+        .record_operation_result(
+            "test",
+            "bob-peek",
+            OperationPhase::Succeeded,
+            json!({"whisper":{"name":"secret-name","value":"cashuBsecret-canary"}}),
+        )
+        .unwrap();
+    for text in ["secret-canary", "secret-name"] {
+        let found = search(
+            &service,
+            query(json!({"name":"payments", "query":text, "principal_id":"bob"})),
+        );
+        assert!(
+            found["items"].as_array().unwrap().is_empty(),
+            "alice found {text} in bob's whisper record: {found}"
+        );
+    }
+    let listed = search(
+        &service,
+        query(json!({"name":"payments", "kind":"whisper", "fields":["/request", "/artifact"]})),
+    );
+    let item = &listed["items"][0];
+    assert_eq!(
+        item["operation_id"], "bob-peek",
+        "the record itself is listed"
+    );
+    assert!(
+        !listed.to_string().contains("secret"),
+        "fields expose nothing: {listed}"
+    );
+    assert!(
+        read(
+            &service,
+            json!({"operation_id":"bob-peek", "pointer":"/artifact/content"})
+        )
+        .is_err(),
+        "operation_read refuses another agent's whisper record"
+    );
 }
 
 #[test]

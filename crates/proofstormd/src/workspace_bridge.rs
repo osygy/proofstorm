@@ -207,9 +207,6 @@ fn child_action_at(
     spec.operation_id = call_name(parent, call);
     spec.request_digest = proofstorm_core::digest_json(call);
     spec.accepted_at_unix = accepted;
-    // These calls are cell-owned, independent of finite experiment completion.
-    spec.experiment_id.clear();
-    spec.session_id.clear();
     spec.action = if let Some(operation) = &call.operation {
         use proofstorm_kube::{ComponentControlAction, NetworkHealAction, NetworkPartitionAction};
         match operation {

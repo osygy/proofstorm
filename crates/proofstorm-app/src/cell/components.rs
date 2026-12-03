@@ -10,11 +10,6 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct ComponentControlRequest {
     pub instance_id: String,
-    /// Optional; defaults to this actor's cell run.
-    #[serde(default)]
-    pub experiment_id: String,
-    #[serde(default)]
-    pub session_id: String,
     pub operation_id: String,
     pub component: String,
     pub idempotency_key: String,
@@ -69,8 +64,6 @@ impl Cells {
             .admit_action(
                 &instance,
                 OperationAdmission {
-                    experiment_id: &request.experiment_id,
-                    session_id: &request.session_id,
                     operation_id: &request.operation_id,
                     idempotency_key: &request.idempotency_key,
                     kind,

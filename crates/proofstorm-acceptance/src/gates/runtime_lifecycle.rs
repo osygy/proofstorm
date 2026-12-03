@@ -110,7 +110,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     native::stdout(
         &mut client,
         "suspend-test",
-        "",
         "chain",
         "suspend-fund",
         &format!(
@@ -123,7 +122,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     let before = native::json_output(
         &mut client,
         "suspend-test",
-        "",
         "chain",
         "suspend-before",
         &format!("{} getwalletinfo", native::BITCOIN),
@@ -131,7 +129,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     let hash = native::stdout(
         &mut client,
         "suspend-test",
-        "",
         "chain",
         "suspend-hash",
         &format!("{} getbestblockhash", native::BITCOIN_ROOT),
@@ -273,7 +270,6 @@ pub fn run(context: &GateContext) -> Result<()> {
         let after = native::json_output(
             &mut client,
             "suspend-test",
-            "",
             "chain",
             &format!("balance-{cycle}"),
             &format!("{} getwalletinfo", native::BITCOIN),
@@ -288,7 +284,6 @@ pub fn run(context: &GateContext) -> Result<()> {
             hash == native::stdout(
                 &mut client,
                 "suspend-test",
-                "",
                 "chain",
                 &format!("hash-{cycle}"),
                 &format!("{} getbestblockhash", native::BITCOIN_ROOT)

@@ -84,11 +84,6 @@ impl Cells {
             };
             (cell, applied)
         };
-        let activity_ready = self.ensure_run(&cell).is_ok();
-        Ok(UpResult {
-            cell,
-            applied,
-            activity_ready,
-        })
+        Ok(UpResult { cell, applied })
     }
 }

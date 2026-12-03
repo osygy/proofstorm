@@ -6,7 +6,6 @@ use sha2::{Digest, Sha256};
 use crate::{GateContext, McpClient, cell, json as expect};
 
 const INSTANCE: &str = "mint-management";
-const EXPERIMENT: &str = "mint-management-experiment";
 const MINTS: &[&str] = &["cdk", "cdk-ldk", "cdk-bdk", "nutshell"];
 
 fn document() -> Value {
@@ -68,7 +67,7 @@ fn cli(component: &str) -> Vec<String> {
 }
 
 fn execute(client: &mut McpClient, component: &str, id: &str, mut command: Value) -> Result<Value> {
-    command.as_object_mut().unwrap().extend(json!({"name":INSTANCE,"run_id":EXPERIMENT,"request_id":id,"component":component,"timeout_seconds":15,"output":{"mode":"public"}}).as_object().unwrap().clone());
+    command.as_object_mut().unwrap().extend(json!({"name":INSTANCE,"request_id":id,"component":component,"timeout_seconds":15,"output":{"mode":"public"}}).as_object().unwrap().clone());
     client.call("cell_exec", command)?;
     let finished = crate::cell::wait_one(client, id, 120)?;
     let content = cell::artifact_content(&finished)?.clone();
@@ -132,10 +131,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     let result = (|| -> Result<()> {
         let ready = cell::wait_ready(&mut client, INSTANCE)?;
         let namespace = expect::string(&ready, "/instance_namespace")?;
-        client.call(
-            "run_start",
-            json!({"request_id":"6137","run_id":EXPERIMENT,"name":INSTANCE}),
-        )?;
 
         for component in MINTS {
             println!("Checking {component}: native management, TLS and restart persistence");
@@ -220,7 +215,10 @@ cdk-mint-cli --addr https://127.0.0.1:8086 --work-dir "$dir" get-info
             }
 
             let restart = format!("{component}-restart");
-            client.call("component_restart", json!({"name":INSTANCE,"run_id":EXPERIMENT,"request_id":restart,"component":component}))?;
+            client.call(
+                "component_restart",
+                json!({"name":INSTANCE,"request_id":restart,"component":component}),
+            )?;
             cell::wait_succeeded(&mut client, &restart)?;
             cell::wait_ready(&mut client, INSTANCE)?;
             if fingerprint != secret_fingerprint(context, namespace, component)? {

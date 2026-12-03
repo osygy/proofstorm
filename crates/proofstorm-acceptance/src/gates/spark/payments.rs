@@ -1,8 +1,8 @@
 //! BOLT11 mints and melts through the Spark processor, each confirmed by the
 //! counterparty LDK node's own payment records.
 use super::{
-    Duration, GateContext, INSTANCE, LDK, MINT, McpClient, RUN, Result, Value, WALLET, balance,
-    cell, control, ensure, expect, funding, http, json, melt_quote_id, melt_quotes, melt_remaining,
+    Duration, GateContext, INSTANCE, LDK, MINT, McpClient, Result, Value, WALLET, balance, cell,
+    control, ensure, expect, funding, http, json, melt_quote_id, melt_quotes, melt_remaining,
     native, quote_state, quote_states, sleep, ssp_status, stack::capture_log,
 };
 use anyhow::Context as _;
@@ -22,7 +22,6 @@ pub(super) fn decode(
     let decoded = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "peer",
         id,
         &format!("{LDK} decode-invoice {}", native::quote(invoice)),
@@ -124,7 +123,7 @@ fn wait_payment(
     direction: &str,
     amount_msat: u64,
 ) -> Result<Value> {
-    native::Session::new(client, INSTANCE, RUN).poll(
+    native::Session::new(client, INSTANCE).poll(
         node,
         id,
         &if direction == "INBOUND" {
@@ -155,11 +154,10 @@ pub(super) fn mint(
 ) -> Result<String> {
     // Run the native wallet while the peer pays. It may claim on notification
     // or return after creating its quote; reconcile only that original quote.
-    client.call("cell_exec", json!({"name":INSTANCE,"run_id":RUN,"component":"wallet","request_id":"spark-mint-request","script":format!("{WALLET} mint {MINT} {MINT_SAT} --wait-duration 240"),"timeout_seconds":300,"output":{"mode":"public"}}))?;
+    client.call("cell_exec", json!({"name":INSTANCE,"component":"wallet","request_id":"spark-mint-request","script":format!("{WALLET} mint {MINT} {MINT_SAT} --wait-duration 240"),"timeout_seconds":300,"output":{"mode":"public"}}))?;
     native::execute(
         client,
         INSTANCE,
-        RUN,
         "wallet",
         "spark-await-quote",
         &format!(
@@ -203,7 +201,6 @@ pub(super) fn mint(
     let sent = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "peer",
         "spark-pay-mint",
         &format!("{LDK} bolt11-send {}", native::quote(invoice)),
@@ -214,7 +211,6 @@ pub(super) fn mint(
         observed = native::json_output(
             client,
             INSTANCE,
-            RUN,
             "peer",
             &format!("spark-interrupted-payer-{attempt}"),
             &format!("{LDK} get-payment-details {}", native::quote(payment)),
@@ -261,7 +257,6 @@ pub(super) fn mint(
         native::execute(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             "spark-claim-original-quote",
             &format!("{WALLET} mint {MINT} --quote-id {}", native::quote(quote)),
@@ -292,7 +287,6 @@ pub(super) fn melt(
     let invoice = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "peer",
         &format!("{label}-invoice"),
         &format!("{LDK} bolt11-receive {amount}sat -d {label}"),
@@ -303,7 +297,6 @@ pub(super) fn melt(
         native::submit(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             &label,
             &format!(
@@ -336,7 +329,6 @@ pub(super) fn melt(
         let receipt = native::json_output(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             &format!("{label}-receipt"),
             &format!(
@@ -376,7 +368,6 @@ pub(super) fn unreachable(
     let invoice = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "island",
         &format!("{label}-invoice"),
         &format!("{LDK} bolt11-receive {UNREACHABLE_SAT}sat -d {label}"),
@@ -385,7 +376,6 @@ pub(super) fn unreachable(
     let status = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "ssp",
         &format!("{label}-ssp-before"),
         &ssp_status(),
@@ -398,7 +388,6 @@ pub(super) fn unreachable(
         native::execute(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             label,
             &format!(
@@ -422,7 +411,6 @@ pub(super) fn unreachable(
             &native::json_output(
                 client,
                 INSTANCE,
-                RUN,
                 "island",
                 &format!("{label}-recipient"),
                 &format!("{LDK} {LIST_PAYMENTS}"),
@@ -439,7 +427,6 @@ pub(super) fn unreachable(
         native::execute(
             client,
             INSTANCE,
-            RUN,
             "wallet",
             &format!("{label}-check-pending"),
             &format!("{WALLET} check-pending"),
@@ -451,7 +438,6 @@ pub(super) fn unreachable(
     let after = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "ssp",
         &format!("{label}-ssp-after"),
         &ssp_status(),

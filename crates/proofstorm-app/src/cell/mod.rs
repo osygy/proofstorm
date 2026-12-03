@@ -1,8 +1,8 @@
 //! Shared cell application service. CLI and MCP adapt inputs and responses here;
 //! runtime resources and durable storage remain behind their respective modules.
 use crate::{Error, Runtime};
-use proofstorm_core::{Capability, CellInstance, CellInstanceStatus, Experiment};
-use proofstorm_store::{CellHandle, Store, StoreError};
+use proofstorm_core::{Capability, CellInstance, CellInstanceStatus};
+use proofstorm_store::{CellHandle, Store};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -23,6 +23,8 @@ mod capture;
 mod component_reference;
 mod create;
 mod diagnostics;
+mod export;
+pub use export::write_export;
 mod edit;
 mod planning;
 pub use planning::{PreparedPlan, prepare_plan};
@@ -39,9 +41,9 @@ mod execute;
 mod workspace_fixture;
 pub use execute::NativeExecutionRequest;
 mod upload;
-pub use capture::{WorkspaceCaptureReceipt, WorkspaceCaptureRequest};
-pub use upload::WorkspaceUploadRequest;
+pub use capture::{CaptureSummary, WorkspaceCaptureReceipt, WorkspaceCaptureRequest};
 pub(crate) use upload::read_local_file;
+pub use upload::{UploadTarget, WorkspaceUploadRequest};
 mod identity;
 mod observe;
 mod preview;
@@ -62,11 +64,15 @@ pub struct CellView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reconciliation_error: Option<ReconciliationError>,
     pub runtime: Option<CellInstanceStatus>,
-    pub run: Option<Experiment>,
-    pub sessions: proofstorm_store::SessionPage,
+    /// The agents that acted in this cell, by principal ID.
+    pub agents: proofstorm_view::Page<proofstorm_view::AgentView>,
     pub activity: Vec<Activity>,
     pub next_sequence: Option<u64>,
     pub observed_at_unix: i64,
+    /// After removal: the file holding the cell's whole activity, saved just
+    /// before the store purged it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_file: Option<std::path::PathBuf>,
 }
 
 impl Cells {
@@ -151,14 +157,6 @@ impl Cells {
         Ok(self
             .store
             .instance(&self.workspace, &self.principal, &cell.instance_id)?)
-    }
-}
-
-fn optional<T>(result: Result<T, StoreError>) -> Result<Option<T>, Error> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(StoreError::NotFound { .. }) => Ok(None),
-        Err(e) => Err(e.into()),
     }
 }
 

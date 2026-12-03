@@ -34,11 +34,9 @@ impl Cells {
             ));
         }
         crate::lifecycle::validate_runtime(&self.runtime, &self.store, &instance).await?;
-        progress("Closing sessions and stopping cell actions");
+        progress("Stopping cell actions");
         self.store
             .begin_instance_close(&self.workspace, &self.principal, &instance.id)?;
-        self.store
-            .finish_cell_sessions(&self.workspace, &self.principal, &instance.id)?;
         self.finalize_operations(&instance).await?;
         progress("Requesting workload and storage cleanup");
         let status = self.runtime.close(instance.clone()).await?;
@@ -63,6 +61,17 @@ impl Cells {
             .await?;
         }
         Ok(status)
+    }
+
+    /// The history file the purge saved, whichever reconciler purged the cell.
+    fn saved_history(
+        &self,
+        cell: &proofstorm_store::CellHandle,
+    ) -> Result<Option<std::path::PathBuf>, Error> {
+        Ok(
+            crate::lifecycle::history_file(&self.store, &cell.name, &cell.instance_id)?
+                .filter(|path| path.exists()),
+        )
     }
 
     async fn finalize_operations(&self, instance: &CellInstance) -> Result<(), Error> {
@@ -149,6 +158,7 @@ impl Cells {
                 )
                 .await?;
                 view.cell.phase = CellHandlePhase::Closed;
+                view.history_file = self.saved_history(&view.cell)?;
                 progress("Cell cleanup verified");
                 return Ok(view);
             }
@@ -197,12 +207,12 @@ impl Cells {
                 view.cell.phase = CellHandlePhase::Closed;
                 view.runtime = Some(status);
                 // Cell-owned history was purged only after exact absence was verified.
-                view.run = None;
-                view.sessions.sessions.clear();
-                view.sessions.next_cursor = None;
+                view.agents.items.clear();
+                view.agents.next_cursor = None;
                 view.activity.clear();
                 view.next_sequence = None;
                 view.observed_at_unix = now();
+                view.history_file = self.saved_history(&view.cell)?;
                 return Ok(view);
             }
             if first {

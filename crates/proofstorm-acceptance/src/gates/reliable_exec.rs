@@ -5,11 +5,10 @@ use serde_json::{Value, json};
 use std::fs;
 
 const INSTANCE: &str = "reliable-exec-instance";
-const EXPERIMENT: &str = "reliable-exec-experiment";
 
 fn request(id: &str, command: Value) -> Value {
-    let mut value = json!({"name":INSTANCE,"run_id":EXPERIMENT,
-        "request_id":id,"component":"wallet","timeout_seconds":10});
+    let mut value =
+        json!({"name":INSTANCE,"request_id":id,"component":"wallet","timeout_seconds":10});
     let Value::Object(fields) = command else {
         panic!("command must be an object")
     };
@@ -110,10 +109,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     let result = (|| -> Result<()> {
         let ready = cell::wait_ready(&mut client, INSTANCE)?;
         let namespace = expect::string(&ready, "/instance_namespace")?;
-        client.call(
-            "run_start",
-            json!({"request_id":"3755","run_id":EXPERIMENT,"name":INSTANCE}),
-        )?;
 
         for (id, component, argv) in [
             ("musl-help", "lightning", vec!["lncli", "--version"]),
@@ -235,14 +230,7 @@ pub fn run(context: &GateContext) -> Result<()> {
             bail!("native command replayed: {count}");
         }
 
-        client.call(
-            "run_finish",
-            json!({"request_id":"8498","run_id":EXPERIMENT}),
-        )?;
-        let evidence = crate::cell::evidence(
-            &mut client,
-            json!({"run_id":EXPERIMENT,"artifact_operation_ids":["private","projection","format-failure","native-exit","deadline","cancel","once"]}),
-        )?;
+        let evidence = crate::cell::export(context, &client, INSTANCE)?;
         if evidence.to_string().contains(canary) {
             bail!("evidence export disclosed private output");
         }
@@ -253,10 +241,6 @@ pub fn run(context: &GateContext) -> Result<()> {
         Ok(())
     })();
 
-    let _ = client.call(
-        "run_finish",
-        json!({"request_id":"9089","run_id":EXPERIMENT}),
-    );
     client.call("cell_remove", json!({"name":INSTANCE}))?;
     let closed = cell::wait_closed(&mut client, INSTANCE)?;
     fs::write(

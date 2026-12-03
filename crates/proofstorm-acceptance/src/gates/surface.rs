@@ -4,17 +4,16 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 const NAME: &str = "surface-cell";
-const RUN: &str = "surface-run";
 
 fn control(client: &mut McpClient, tool: &str, component: &str, id: &str) -> Result<Value> {
     client.call(
         tool,
-        json!({"name":NAME,"run_id":RUN,"component":component,"request_id":id}),
+        json!({"name":NAME,"component":component,"request_id":id}),
     )?;
     Ok(cell::artifact_content(&cell::wait_succeeded(client, id)?)?.clone())
 }
 fn probe(client: &mut McpClient, id: &str, reachable: bool) -> Result<()> {
-    client.call("network_probe",json!({"name":NAME,"run_id":RUN,"request_id":id,"from_component":"chain","to_component":"peer","service":"p2p","timeout_seconds":2,"attempts":2}))?;
+    client.call("network_probe",json!({"name":NAME,"request_id":id,"from_component":"chain","to_component":"peer","service":"p2p","timeout_seconds":2,"attempts":2}))?;
     let result = cell::wait_succeeded(client, id)?;
     ensure!(
         cell::artifact_content(&result)?["reachable"] == reachable,
@@ -74,14 +73,9 @@ pub fn run(context: &GateContext) -> Result<()> {
     let result = (|| -> Result<()> {
         let ready = cell::wait_ready(&mut client, NAME)?;
         let namespace = expect::string(&ready, "/instance_namespace")?;
-        client.call(
-            "run_start",
-            json!({"name":NAME,"run_id":RUN,"request_id":"surface-run-start"}),
-        )?;
         native::stdout(
             &mut client,
             NAME,
-            RUN,
             "chain",
             "surface-mine",
             &format!(
@@ -94,7 +88,6 @@ pub fn run(context: &GateContext) -> Result<()> {
         let height = native::stdout(
             &mut client,
             NAME,
-            RUN,
             "chain",
             "surface-height",
             &format!("{} getblockcount", native::BITCOIN_ROOT),
@@ -157,13 +150,13 @@ pub fn run(context: &GateContext) -> Result<()> {
         cell::wait_ready(&mut client, NAME)?;
         eprintln!("surface: lifecycle verified; exercising network faults");
         probe(&mut client, "surface-before-fault", true)?;
-        client.call("network_partition",json!({"name":NAME,"run_id":RUN,"request_id":"surface-partition","from_component":"chain","to_component":"peer"}))?;
+        client.call("network_partition",json!({"name":NAME,"request_id":"surface-partition","from_component":"chain","to_component":"peer"}))?;
         cell::wait_succeeded(&mut client, "surface-partition")?;
         probe(&mut client, "surface-during-fault", false)?;
-        client.call("network_heal",json!({"name":NAME,"run_id":RUN,"request_id":"surface-heal","partition_operation_id":"surface-partition"}))?;
+        client.call("network_heal",json!({"name":NAME,"request_id":"surface-heal","partition_operation_id":"surface-partition"}))?;
         cell::wait_succeeded(&mut client, "surface-heal")?;
         probe(&mut client, "surface-after-fault", true)?;
-        client.call("cell_exec",json!({"name":NAME,"run_id":RUN,"component":"chain","request_id":"surface-exit-seven","argv":["sh","-c","exit 7"]}))?;
+        client.call("cell_exec",json!({"name":NAME,"component":"chain","request_id":"surface-exit-seven","argv":["sh","-c","exit 7"]}))?;
         let failed = cell::wait_succeeded(&mut client, "surface-exit-seven")?;
         ensure!(
             failed["native_result"]["exit_code"] == 7
@@ -171,7 +164,10 @@ pub fn run(context: &GateContext) -> Result<()> {
             "native exit and cleanup facts lost: {failed}"
         );
         client.call("cell_sync", json!({"name":NAME}))?;
-        let searched=client.call("activity_search",json!({"name":NAME,"run_id":RUN,"native_exit_code":7,"fields":["/artifact/content/exit_code"]}))?;
+        let searched = client.call(
+            "activity_search",
+            json!({"name":NAME,"native_exit_code":7,"fields":["/artifact/content/exit_code"]}),
+        )?;
         let hit = &expect::array(&searched, "/items")?[0];
         let read=client.call("operation_read",json!({"operation_id":hit["operation_id"],"expected_digest":hit["operation_digest"],"pointer":"/artifact/content/exit_code"}))?;
         ensure!(read["value"] == 7, "selected receipt read differs");
@@ -180,34 +176,32 @@ pub fn run(context: &GateContext) -> Result<()> {
             json!({"name":NAME,"id":"chain","fields":["/config/fallback_fee"]}),
         )?;
         client.call("cell_read", json!({"name":NAME,"pointer":"/policy"}))?;
-        eprintln!("surface: network and selected evidence verified; sealing run");
-        client.call(
-            "session_list",
-            json!({"instance_id":ready["instance_id"],"run_id":RUN,"scan":true,"limit":1}),
+        eprintln!("surface: network and selected evidence verified; exporting activity");
+        let history = client.call(
+            "environment_read",
+            json!({"instance_id":ready["instance_id"],"sections":["agents","activity"],"limit":1}),
         )?;
-        client.call("environment_read", json!({"runs":{"id":RUN,"scan":true}}))?;
-        client.call(
-            "run_finish",
-            json!({"run_id":RUN,"request_id":"surface-finish"}),
-        )?;
-        let export = client.call("evidence_export", json!({"run_id":RUN}))?;
-        let journal = client.call(
-            "evidence_section_read",
-            json!({"run_id":RUN,"section":"journal","limit":2}),
-        )?;
+        let cell = &history["cells"]["items"][0];
         ensure!(
-            export["digest"] == journal["evidence_digest"],
-            "sealed manifest and journal differ"
+            expect::array(cell, "/agents/items")?.len() == 1
+                && !expect::array(cell, "/activity/items")?.is_empty(),
+            "environment read lost the cell's agents or activity: {cell}"
+        );
+        let export = cell::export(context, &client, NAME)?;
+        let recorded = expect::array(&export, "/content/activity")?.clone();
+        ensure!(
+            recorded
+                .iter()
+                .any(|action| action["id"] == "surface-exit-seven"),
+            "exported activity omitted the native exit"
         );
         client.call("cell_exec",json!({"name":NAME,"component":"chain","request_id":"surface-continued","script":format!("{} getblockcount",native::BITCOIN_ROOT),"output":{"mode":"public"}}))?;
-        let continued = cell::wait_succeeded(&mut client, "surface-continued")?;
+        cell::wait_succeeded(&mut client, "surface-continued")?;
+        let later = cell::export(context, &client, NAME)?;
+        let extended = expect::array(&later, "/content/activity")?;
         ensure!(
-            continued["run_id"] != RUN,
-            "new default work stayed in a sealed run"
-        );
-        ensure!(
-            client.call("evidence_export", json!({"run_id":RUN}))?["digest"] == export["digest"],
-            "continued work changed sealed evidence"
+            extended.len() > recorded.len() && extended[..recorded.len()] == recorded[..],
+            "continued work changed earlier recorded activity"
         );
         context.record("surface-evidence.json", &export)?;
         Ok(())

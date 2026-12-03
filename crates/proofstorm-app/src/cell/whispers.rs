@@ -12,13 +12,6 @@ use serde::{Deserialize, Serialize};
 pub struct WhisperRequest {
     #[serde(rename = "name")]
     pub instance_id: String,
-    /// Optional; defaults to this actor's cell run.
-    #[serde(default)]
-    #[serde(rename = "run_id")]
-    pub experiment_id: String,
-    #[serde(default)]
-    #[serde(skip)]
-    pub session_id: String,
     #[serde(rename = "request_id")]
     pub operation_id: String,
     pub action: WhisperAction,
@@ -40,8 +33,6 @@ impl Cells {
             .admit_action(
                 &instance,
                 OperationAdmission {
-                    experiment_id: &request.experiment_id,
-                    session_id: &request.session_id,
                     operation_id: &request.operation_id,
                     idempotency_key: &request.idempotency_key,
                     kind: OperationKind::Whisper,

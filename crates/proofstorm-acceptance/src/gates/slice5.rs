@@ -15,7 +15,7 @@ mod recovery;
 mod smoke;
 mod support;
 
-use common::{EXPERIMENT, INSTANCE};
+use common::INSTANCE;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Scenario {
@@ -71,10 +71,6 @@ fn exercise(
     if matches!(scenario, Scenario::Smoke) {
         compose::conformance(context, client, &state.namespace, workspace)?;
     }
-    client.call(
-        "run_start",
-        json!({"request_id":"2182","run_id":EXPERIMENT,"name":INSTANCE}),
-    )?;
 
     println!("{}: exercising scenario", scenario.name());
     let ns = &state.namespace;
@@ -98,12 +94,8 @@ fn exercise(
         }
     }
     evidence::verify(context, client, &state, scenario, &native_operations)?;
-    // Test the current close contract after exporting evidence. A fresh active
-    // session cannot lease the cell, but a stale incarnation must still refuse.
-    client.call(
-        "run_start",
-        json!({"request_id":"3259","run_id":"close-contract","name":INSTANCE}),
-    )?;
+    // Test the close contract after exporting evidence: removing a stale
+    // incarnation must refuse and leave the cell alone.
     client.call_refused(
         "cell_remove",
         json!({"name":INSTANCE,"expected_instance_key":format!("{}-stale", state.instance_key)}),

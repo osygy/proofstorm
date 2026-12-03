@@ -3,9 +3,8 @@ use serde_json::Value;
 
 use crate::{
     CandidateBuild, Capability, CatalogResponse, CellOperation, CellSpec, ComponentBackendContract,
-    ComponentPlanContract, ConfigurationCoverageManifest, EvidenceBundle, Experiment,
-    NetworkFaultBackend, OperationArtifact, PublishedRevision, ResolvedLock, Session,
-    ValidationReport, WalletQuoteObservation,
+    ComponentPlanContract, ConfigurationCoverageManifest, EvidenceBundle, NetworkFaultBackend,
+    OperationArtifact, PublishedRevision, ResolvedLock, ValidationReport,
 };
 
 #[must_use]
@@ -78,20 +77,6 @@ pub fn schema_documents() -> Vec<(&'static str, Value)> {
             "operation-artifact.schema.json",
             serde_json::to_value(schema_for!(OperationArtifact))
                 .expect("operation artifact schema serializes"),
-        ),
-        (
-            "wallet-quote.schema.json",
-            serde_json::to_value(schema_for!(WalletQuoteObservation))
-                .expect("wallet quote observation schema serializes"),
-        ),
-        (
-            "experiment.schema.json",
-            serde_json::to_value(schema_for!(Experiment)).expect("experiment schema serializes"),
-        ),
-        (
-            "session.schema.json",
-            serde_json::to_value(schema_for!(Session))
-                .expect("experiment session schema serializes"),
         ),
         (
             "evidence-bundle.schema.json",

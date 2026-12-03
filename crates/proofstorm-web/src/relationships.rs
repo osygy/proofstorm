@@ -402,7 +402,7 @@ mod tests {
             "runtime":{"state":"available","fetched_at_unix":10},
             "components":{"items":[component("alice","lightning"),component("bob","lightning"),component("wallet","wallet"),component("mint","mint")]},
             "links":{"items":[{"id":"peer","from":"alice","to":"bob","kind":"lightning_peer"},{"id":"declared-wallet","from":"wallet","to":"mint","kind":"network_path"}]},
-            "sessions":{"items":[]},"activity":{"items":[]}})).unwrap()
+            "agents":{"items":[]},"activity":{"items":[]}})).unwrap()
     }
     fn balance(id: &str) -> ComponentBalance {
         ComponentBalance {

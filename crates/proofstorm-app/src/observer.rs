@@ -96,7 +96,7 @@ impl Observer {
                     eprintln!("cell observation failed: {error}");
                     status.state = "unavailable".into();
                     status.error = Some(match error.details.as_ref().and_then(|details| details["code"].as_str()) {
-                        Some("access_denied") => "Receipt collection needs cell.status, experiment.read and artifact.read in this workspace.",
+                        Some("access_denied") => "Receipt collection needs cell.status, activity.read and artifact.read in this workspace.",
                         Some("runtime_failure") => "Receipt collection cannot read the current cluster; retrying automatically.",
                         Some("cleanup_unverified") => "Cell cleanup is pending: its namespace or runtime resources still exist.",
                         _ => "Cell reconciliation failed; check the server terminal.",
@@ -116,7 +116,7 @@ impl Drop for Observer {
 async fn collect(cells: &Cells, cursor: &str) -> Result<(String, u64, bool, bool), crate::Error> {
     for cap in [
         Capability::CellStatus,
-        Capability::ExperimentRead,
+        Capability::ActivityRead,
         Capability::ArtifactRead,
     ] {
         cells
@@ -157,7 +157,7 @@ async fn collect(cells: &Cells, cursor: &str) -> Result<(String, u64, bool, bool
             if let Some((phase, artifact)) = observed {
                 for cap in [
                     Capability::CellStatus,
-                    Capability::ExperimentRead,
+                    Capability::ActivityRead,
                     Capability::ArtifactRead,
                 ] {
                     cells

@@ -5,20 +5,20 @@
 
 mod environment;
 pub use environment::{EnvironmentEntry, PendingObservationPage};
+mod export;
+pub use export::{CellExport, STILL_RUNNING_LIMIT};
+pub mod board;
+pub use board::BoardReader;
 mod onboarding;
 mod previews;
-mod runs;
 mod workspace_evidence;
 pub use previews::CellPreview;
+pub use workspace_evidence::RecordedCapture;
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 #[path = "candidate_tests.rs"]
 mod candidate_tests;
-mod session_directory;
-#[cfg(test)]
-mod session_tests;
-mod sessions;
-pub use session_directory::{SessionFilters, SessionWindow};
-pub use sessions::SessionPage;
 mod cells;
 mod connection_ports;
 pub use connection_ports::PortOwner;
@@ -37,9 +37,8 @@ use std::{
 
 use proofstorm_core::{
     CandidateBuild, CandidateBuildPhase, Capability, CatalogResponse, CellInstance, CellOperation,
-    CellSpec, Experiment, ExperimentPhase, OperationArtifact, OperationKind, OperationPhase,
-    PublishedRevision, default_catalog, effective_catalog, resolve_effective_cell, resolve_lock,
-    validate_cell,
+    CellSpec, OperationArtifact, OperationKind, OperationPhase, PublishedRevision, default_catalog,
+    effective_catalog, resolve_effective_cell, resolve_lock, validate_cell,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use schemars::JsonSchema;
@@ -47,6 +46,43 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 const MAX_ARTIFACT_BYTES: usize = 32 * 1024;
+
+/// An action Proofstorm records itself; see [`Store::record_local_action`].
+#[derive(Debug, Clone, Copy)]
+pub struct LocalAction<'a> {
+    pub instance_id: &'a str,
+    /// The action's ID, also its retry key.
+    pub id: &'a str,
+    pub kind: OperationKind,
+    pub capability: Capability,
+    pub request: &'a serde_json::Value,
+    pub result: &'a serde_json::Value,
+}
+
+/// The result of an action recorded already finished, and anything to write
+/// in the same transaction as its admission (a capture's bulk content).
+struct Finished<'a> {
+    artifact: OperationArtifact,
+    attach: &'a dyn Fn(&Connection) -> Result<(), StoreError>,
+}
+
+/// A recorded result, refused whole when it is over the artifact limit.
+fn operation_artifact(content: serde_json::Value) -> Result<OperationArtifact, StoreError> {
+    let encoded = serde_json::to_vec(&content)?;
+    let too_large = || StoreError::ArtifactTooLarge {
+        actual: encoded.len(),
+        maximum: MAX_ARTIFACT_BYTES,
+    };
+    if encoded.len() > MAX_ARTIFACT_BYTES {
+        return Err(too_large());
+    }
+    Ok(OperationArtifact {
+        media_type: "application/json".into(),
+        digest: proofstorm_core::digest_json(&content),
+        byte_length: u32::try_from(encoded.len()).map_err(|_| too_large())?,
+        content,
+    })
+}
 // Admission holds the write lock while it reads this; `actions_by_instance_sequence`
 // keeps it an index lookup instead of a scan of the cell's whole history.
 const LAST_SEQUENCE: &str = "SELECT COALESCE(MAX(sequence), 0) FROM actions
@@ -100,13 +136,17 @@ pub enum StoreError {
         owner: String,
         principal: String,
     },
+    #[error("this store is from an earlier release; run storm setup --recreate")]
+    EarlierRelease,
+    #[error("{code}: {message}")]
+    Board { code: &'static str, message: String },
 }
 
 impl StoreError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::CellUpdate { code, .. } => code,
+            Self::CellUpdate { code, .. } | Self::Board { code, .. } => code,
             Self::Io(_)
             | Self::Database(_)
             | Self::Serialization(_)
@@ -122,6 +162,7 @@ impl StoreError {
             Self::Catalog(_) => "catalog_resolution_failed",
             Self::ArtifactTooLarge { .. } => "artifact_too_large",
             Self::OperationOwnerMismatch { .. } => "operation_owner_mismatch",
+            Self::EarlierRelease => "store_from_earlier_release",
         }
     }
 }
@@ -156,8 +197,6 @@ pub struct DraftDiff {
 #[derive(Clone)]
 pub struct Store {
     connection: Arc<Mutex<Connection>>,
-    context_id: Arc<String>,
-    context_sessions: Arc<Mutex<BTreeSet<(String, String)>>>,
     lifecycle_busy: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -184,6 +223,16 @@ impl Store {
     )]
     fn from_connection(connection: Connection) -> Result<Self, StoreError> {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Earlier releases recorded actions under runs and sessions; no
+        // migration during alpha. Refuse before changing anything.
+        let earlier: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('actions') WHERE name = 'experiment_id')",
+            [],
+            |row| row.get(0),
+        )?;
+        if earlier {
+            return Err(StoreError::EarlierRelease);
+        }
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
@@ -250,37 +299,10 @@ impl Store {
                resource_name TEXT NOT NULL UNIQUE,
                PRIMARY KEY (workspace_id, id)
              );
-             CREATE TABLE IF NOT EXISTS experiments (
-               workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-               id TEXT NOT NULL,
-               instance_id TEXT NOT NULL,
-               owner_principal_id TEXT NOT NULL REFERENCES principals(id),
-               phase_json TEXT NOT NULL,
-               created_at INTEGER NOT NULL,
-               closed_at INTEGER,
-               PRIMARY KEY (workspace_id, id),
-               FOREIGN KEY (workspace_id, instance_id) REFERENCES instances(workspace_id, id)
-             );
-             CREATE TABLE IF NOT EXISTS sessions (
-               workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-               id TEXT NOT NULL,
-               experiment_id TEXT NOT NULL,
-               instance_id TEXT NOT NULL,
-               principal_id TEXT NOT NULL REFERENCES principals(id),
-               phase_json TEXT NOT NULL,
-               started_at INTEGER NOT NULL,
-               last_activity_at INTEGER NOT NULL,
-               finished_at INTEGER,
-               PRIMARY KEY (workspace_id, id),
-               FOREIGN KEY (workspace_id, experiment_id) REFERENCES experiments(workspace_id, id),
-               FOREIGN KEY (workspace_id, instance_id) REFERENCES instances(workspace_id, id)
-             );
              CREATE TABLE IF NOT EXISTS actions (
                workspace_id TEXT NOT NULL REFERENCES workspaces(id),
                id TEXT NOT NULL,
                instance_id TEXT NOT NULL,
-               experiment_id TEXT NOT NULL,
-               session_id TEXT NOT NULL,
                principal_id TEXT NOT NULL,
                sequence INTEGER NOT NULL,
                kind_json TEXT NOT NULL,
@@ -294,17 +316,13 @@ impl Store {
                started_at INTEGER,
                completed_at INTEGER,
                PRIMARY KEY (workspace_id, id),
-               UNIQUE (workspace_id, experiment_id, sequence),
-               FOREIGN KEY (workspace_id, instance_id) REFERENCES instances(workspace_id, id),
-               FOREIGN KEY (workspace_id, experiment_id) REFERENCES experiments(workspace_id, id),
-               FOREIGN KEY (workspace_id, session_id) REFERENCES sessions(workspace_id, id)
+               UNIQUE (workspace_id, instance_id, sequence),
+               FOREIGN KEY (workspace_id, instance_id) REFERENCES instances(workspace_id, id)
              );
              CREATE INDEX IF NOT EXISTS actions_by_instance_activity
                ON actions(workspace_id, instance_id, accepted_at DESC, id DESC);
              CREATE INDEX IF NOT EXISTS actions_by_instance_sequence
                ON actions(workspace_id, instance_id, sequence);
-             CREATE INDEX IF NOT EXISTS sessions_by_instance
-               ON sessions(workspace_id, instance_id, id);
              CREATE TABLE IF NOT EXISTS idempotency (
                workspace_id TEXT NOT NULL,
                principal_id TEXT NOT NULL,
@@ -317,21 +335,12 @@ impl Store {
         )?;
         updates::initialize_schema(&connection)?;
         previews::initialize_schema(&connection)?;
-        runs::initialize_schema(&connection)?;
         workspace_evidence::initialize_schema(&connection)?;
+        board::initialize_schema(&connection)?;
         lifecycle::initialize_schema(&connection)?;
         connection_ports::initialize_schema(&connection)?;
         Ok(Self {
             lifecycle_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            context_sessions: Arc::new(Mutex::new(BTreeSet::new())),
-            context_id: Arc::new(format!(
-                "{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            )),
             connection: Arc::new(Mutex::new(connection)),
         })
     }
@@ -665,7 +674,7 @@ impl Store {
     }
 
     /// Delete a terminal candidate's record, archived diagnostics and request
-    /// replays. Sealed runs keep their own revisions; live cells must go first.
+    /// replays. Cells that use it must go first.
     pub fn remove_candidate_build(
         &self,
         workspace: &str,
@@ -1110,168 +1119,6 @@ impl Store {
         self.instance_unchecked(workspace, id)
     }
 
-    pub fn create_experiment(
-        &self,
-        workspace: &str,
-        principal: &str,
-        experiment_id: &str,
-        instance_id: &str,
-        idempotency_key: &str,
-    ) -> Result<Experiment, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentCreate)?;
-        if !is_slug(experiment_id) {
-            return Err(StoreError::Validation(
-                "experiment id must be a lowercase kebab-case identifier of 1..=63 bytes".into(),
-            ));
-        }
-        self.instance_unchecked(workspace, instance_id)?;
-        let request = serde_json::json!({"experimentId": experiment_id, "instanceId": instance_id});
-        if let Some(response) = self.idempotent_response(
-            workspace,
-            principal,
-            idempotency_key,
-            "experiment.create",
-            &request,
-        )? {
-            return Ok(response);
-        }
-        let experiment = Experiment {
-            id: experiment_id.to_owned(),
-            workspace_id: workspace.to_owned(),
-            instance_id: instance_id.to_owned(),
-            owner_principal_id: principal.to_owned(),
-            phase: ExperimentPhase::Active,
-            created_at_unix: now_unix(),
-            closed_at_unix: None,
-        };
-        let inserted = self.lock()?.execute(
-            "INSERT OR IGNORE INTO experiments(workspace_id, id, instance_id, owner_principal_id, phase_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![workspace, experiment_id, instance_id, principal,
-                serde_json::to_string(&experiment.phase)?, experiment.created_at_unix],
-        )?;
-        if inserted == 0 {
-            let existing = self.experiment_unchecked(workspace, experiment_id)?;
-            if existing.instance_id != instance_id || existing.owner_principal_id != principal {
-                return Err(StoreError::Conflict {
-                    resource: "experiment",
-                    id: experiment_id.to_owned(),
-                });
-            }
-            self.record_idempotency(
-                workspace,
-                principal,
-                idempotency_key,
-                "experiment.create",
-                &request,
-                &existing,
-            )?;
-            return Ok(existing);
-        }
-        self.record_idempotency(
-            workspace,
-            principal,
-            idempotency_key,
-            "experiment.create",
-            &request,
-            &experiment,
-        )?;
-        Ok(experiment)
-    }
-
-    pub fn experiment(
-        &self,
-        workspace: &str,
-        principal: &str,
-        experiment_id: &str,
-    ) -> Result<Experiment, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
-        self.experiment_unchecked(workspace, experiment_id)
-    }
-
-    pub fn experiment_for_session(
-        &self,
-        workspace: &str,
-        principal: &str,
-        experiment_id: &str,
-    ) -> Result<Experiment, StoreError> {
-        self.authorize(workspace, principal, Capability::CellOperate)?;
-        self.experiment_unchecked(workspace, experiment_id)
-    }
-
-    pub fn close_experiment(
-        &self,
-        workspace: &str,
-        principal: &str,
-        experiment_id: &str,
-        idempotency_key: &str,
-    ) -> Result<Experiment, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentClose)?;
-        let request = serde_json::json!({"experimentId": experiment_id});
-        if let Some(response) = self.idempotent_response(
-            workspace,
-            principal,
-            idempotency_key,
-            "experiment.close",
-            &request,
-        )? {
-            return Ok(response);
-        }
-        self.experiment_unchecked(workspace, experiment_id)?;
-        let now = now_unix();
-        let mut connection = self.lock()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let active: bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM actions WHERE workspace_id=?1 AND experiment_id=?2 AND phase_json IN ('\"pending\"','\"running\"'))",params![workspace,experiment_id],|row|row.get(0))?;
-        if active {
-            return Err(StoreError::Validation(
-                "run has active operations; wait before finishing".into(),
-            ));
-        }
-        // Seal configuration in the same transaction as closure. Later cell edits cannot change this export.
-        let instance_id: String = transaction.query_row(
-            "SELECT instance_id FROM experiments WHERE workspace_id=?1 AND id=?2",
-            params![workspace, experiment_id],
-            |row| row.get(0),
-        )?;
-        let instance=transaction.query_row("SELECT revision_digest,lock_digest,instance_key,resource_name,COALESCE((SELECT generation FROM cell_update_state s WHERE s.workspace_id=instances.workspace_id AND s.instance_id=instances.id),1) FROM instances WHERE workspace_id=?1 AND id=?2",params![workspace,instance_id],|row|Ok(CellInstance {id:instance_id.clone(),workspace_id:workspace.into(),revision_digest:row.get(0)?,lock_digest:row.get(1)?,instance_key:row.get(2)?,resource_name:row.get(3)?,generation:updates::generation_column(row,4)?}))?;
-        let revision: String = transaction.query_row(
-            "SELECT revision_json FROM revisions WHERE workspace_id=?1 AND digest=?2",
-            params![workspace, instance.revision_digest],
-            |row| row.get(0),
-        )?;
-        transaction.execute(
-            "INSERT OR IGNORE INTO run_seals VALUES(?1,?2,?3,?4)",
-            params![
-                workspace,
-                experiment_id,
-                serde_json::to_string(&instance)?,
-                revision
-            ],
-        )?;
-        transaction.execute(
-            "UPDATE experiments SET phase_json = ?1, closed_at = COALESCE(closed_at, ?2)
-             WHERE workspace_id = ?3 AND id = ?4",
-            params![
-                serde_json::to_string(&ExperimentPhase::Closed)?,
-                now,
-                workspace,
-                experiment_id
-            ],
-        )?;
-        transaction.commit()?;
-        drop(connection);
-        let experiment = self.experiment_unchecked(workspace, experiment_id)?;
-        self.record_idempotency(
-            workspace,
-            principal,
-            idempotency_key,
-            "experiment.close",
-            &request,
-            &experiment,
-        )?;
-        Ok(experiment)
-    }
-
     pub fn revision_for_materialize(
         &self,
         workspace: &str,
@@ -1337,15 +1184,13 @@ impl Store {
     #[allow(
         clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "action identity and the session, sequence, concurrency, and insert checks remain one atomic admission transaction"
+        reason = "action identity, sequence, concurrency, and insert checks remain one atomic admission transaction"
     )]
     pub fn create_operation(
         &self,
         workspace: &str,
         principal: &str,
         instance_id: &str,
-        experiment_id: &str,
-        session_id: &str,
         operation_id: &str,
         kind: OperationKind,
         request: &serde_json::Value,
@@ -1356,13 +1201,12 @@ impl Store {
             workspace,
             principal,
             instance_id,
-            experiment_id,
-            session_id,
             operation_id,
             kind,
             request,
             idempotency_key,
             capability,
+            None,
             None,
         )
     }
@@ -1374,8 +1218,6 @@ impl Store {
         workspace: &str,
         principal: &str,
         instance_id: &str,
-        experiment_id: &str,
-        session_id: &str,
         operation_id: &str,
         kind: OperationKind,
         request: &serde_json::Value,
@@ -1386,35 +1228,63 @@ impl Store {
             workspace,
             principal,
             instance_id,
-            experiment_id,
-            session_id,
             operation_id,
             kind,
             request,
             idempotency_key,
             capability,
             Some(expected_revision),
+            None,
+        )
+    }
+
+    /// Record an action Proofstorm carried out itself, with nothing sent to the
+    /// runtime (a workspace capture, a board post or read). It is admitted
+    /// exactly like any action, with the same permission, closing-cell and
+    /// retry checks and the next sequence, but is stored already succeeded with
+    /// `result` as its artifact, so it is never in flight. A retry with the same
+    /// ID and request returns the first record, never the new result.
+    pub fn record_local_action(
+        &self,
+        workspace: &str,
+        principal: &str,
+        action: &LocalAction<'_>,
+    ) -> Result<CellOperation, StoreError> {
+        let artifact = operation_artifact(action.result.clone())?;
+        self.create_operation_inner(
+            workspace,
+            principal,
+            action.instance_id,
+            action.id,
+            action.kind,
+            action.request,
+            action.id,
+            action.capability,
+            None,
+            Some(Finished {
+                artifact,
+                attach: &|_| Ok(()),
+            }),
         )
     }
 
     #[allow(
         clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "action identity, session, quota, and revision checks are one atomic admission transaction"
+        reason = "action identity, quota, and revision checks are one atomic admission transaction"
     )]
     fn create_operation_inner(
         &self,
         workspace: &str,
         principal: &str,
         instance_id: &str,
-        experiment_id: &str,
-        session_id: &str,
         operation_id: &str,
         kind: OperationKind,
         request: &serde_json::Value,
         idempotency_key: &str,
         capability: Capability,
         expected_revision: Option<&str>,
+        finished: Option<Finished<'_>>,
     ) -> Result<CellOperation, StoreError> {
         self.authorize(workspace, principal, capability)?;
         if !is_slug(operation_id) {
@@ -1423,40 +1293,8 @@ impl Store {
             ));
         }
         self.instance_unchecked(workspace, instance_id)?;
-        let implicit = experiment_id.is_empty();
-        let resolved_run = if implicit {
-            // Replays retain their original sealed run; new work rolls into the next run.
-            match self.operation_unchecked(workspace, operation_id) {
-                Ok(previous)
-                    if previous.principal_id == principal
-                        && previous.instance_id == instance_id =>
-                {
-                    previous.experiment_id
-                }
-                Ok(_) | Err(StoreError::NotFound { .. }) => {
-                    self.implicit_run_id(workspace, principal, instance_id)?
-                }
-                Err(error) => return Err(error),
-            }
-        } else {
-            experiment_id.to_owned()
-        };
-        let experiment_id = resolved_run.as_str();
-        let mut normalized = request.clone();
-        if let Some(fields) = normalized.as_object_mut() {
-            for field in ["experiment_id", "run_id"] {
-                if fields.contains_key(field) {
-                    fields.insert(
-                        field.into(),
-                        serde_json::Value::String(resolved_run.clone()),
-                    );
-                }
-            }
-        }
-        let request = &normalized;
         let envelope = serde_json::json!({
-            "instanceId": instance_id, "experimentId": experiment_id,
-            "sessionId": session_id, "operationId": operation_id,
+            "instanceId": instance_id, "operationId": operation_id,
             "kind": kind, "request": request
         });
         if let Some(response) = self.idempotent_response::<CellOperation, _>(
@@ -1469,26 +1307,8 @@ impl Store {
             return self.operation_unchecked(workspace, &response.id);
         }
         self.authorize(workspace, principal, Capability::CellOperate)?;
-        if implicit {
-            self.ensure_implicit_run(workspace, principal, instance_id, experiment_id)?;
-        }
-        let run = self.experiment_unchecked(workspace, experiment_id)?;
-        if run.instance_id != instance_id || run.phase != ExperimentPhase::Active {
-            return Err(StoreError::Validation(
-                "action run must be open and belong to this cell".into(),
-            ));
-        }
-        let automatic_session = session_id.is_empty();
-        let session = self.track_session(workspace, principal, experiment_id, session_id)?;
-        let session_id = session.id.as_str();
-        let digest = proofstorm_core::digest_json(&(
-            workspace,
-            instance_id,
-            session_id,
-            operation_id,
-            &kind,
-            request,
-        ));
+        let digest =
+            proofstorm_core::digest_json(&(workspace, instance_id, operation_id, &kind, request));
         let accepted_at = now_unix();
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1508,10 +1328,8 @@ impl Store {
             Ok(existing) => {
                 if existing.instance_id != instance_id
                     || existing.principal_id != principal
-                    || existing.experiment_id != experiment_id
                     || existing.request_digest != proofstorm_core::digest_json(request)
                     || existing.kind != kind
-                    || (!automatic_session && existing.session_id != session_id)
                 {
                     return Err(StoreError::Conflict {
                         resource: "operation",
@@ -1533,12 +1351,6 @@ impl Store {
             Err(StoreError::NotFound { .. }) => {}
             Err(error) => return Err(error),
         }
-        let run_open:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM experiments WHERE workspace_id=?1 AND id=?2 AND instance_id=?3 AND phase_json='\"active\"')",params![workspace,experiment_id,instance_id],|row|row.get(0))?;
-        if !run_open {
-            return Err(StoreError::Validation(
-                "run finished during operation admission; retry the same request".into(),
-            ));
-        }
         let handle_phase: Option<String> = transaction
             .query_row(
                 "SELECT phase FROM cell_handles WHERE workspace_id=?1 AND instance_id=?2",
@@ -1551,7 +1363,6 @@ impl Store {
                 "cell is closing; new actions are not admitted".into(),
             ));
         }
-        transaction.execute("UPDATE sessions SET last_activity_at=MAX(last_activity_at,?1) WHERE workspace_id=?2 AND id=?3",params![accepted_at,workspace,session_id])?;
         let last_sequence =
             transaction.query_row(LAST_SEQUENCE, params![workspace, instance_id], |row| {
                 row.get::<_, i64>(0)
@@ -1569,13 +1380,14 @@ impl Store {
         if expected_revision.is_some_and(|expected| expected != revision_digest) {
             return Err(StoreError::CellUpdate {code:"cell_update_conflict", message:"Configuration changed during operation admission; retry against current configuration".into()});
         }
+        let (finished, attach) = finished.map_or((None, None), |finished| {
+            (Some(finished.artifact), Some(finished.attach))
+        });
         let operation = CellOperation {
             revision_digest,
             id: operation_id.to_owned(),
             workspace_id: workspace.to_owned(),
             instance_id: instance_id.to_owned(),
-            experiment_id: experiment_id.to_owned(),
-            session_id: session_id.to_owned(),
             principal_id: principal.to_owned(),
             sequence,
             kind,
@@ -1583,23 +1395,25 @@ impl Store {
             resource_name: format!("op-{}", &digest[7..26]),
             request_digest: proofstorm_core::digest_json(request),
             request: request.clone(),
-            phase: OperationPhase::Pending,
+            phase: if finished.is_some() {
+                OperationPhase::Succeeded
+            } else {
+                OperationPhase::Pending
+            },
             accepted_at_unix: accepted_at,
-            started_at_unix: None,
-            completed_at_unix: None,
-            artifact: None,
+            started_at_unix: finished.as_ref().map(|_| accepted_at),
+            completed_at_unix: finished.as_ref().map(|_| accepted_at),
+            artifact: finished,
         };
         transaction.execute(
-            "INSERT INTO actions(workspace_id, id, instance_id, experiment_id, session_id,
+            "INSERT INTO actions(workspace_id, id, instance_id,
              principal_id, sequence, kind_json, capability_json, resource_name, request_digest,
-             request_json, phase_json, accepted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             request_json, phase_json, accepted_at, artifact_json, started_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 workspace,
                 operation_id,
                 instance_id,
-                experiment_id,
-                session_id,
                 principal,
                 sql_version(sequence)?,
                 serde_json::to_string(&kind)?,
@@ -1608,9 +1422,19 @@ impl Store {
                 operation.request_digest,
                 serde_json::to_string(request)?,
                 serde_json::to_string(&operation.phase)?,
-                accepted_at
+                accepted_at,
+                operation
+                    .artifact
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                operation.started_at_unix,
+                operation.completed_at_unix
             ],
         )?;
+        if let Some(attach) = attach {
+            attach(&transaction)?;
+        }
         Self::record_idempotency_in(
             &transaction,
             workspace,
@@ -1624,6 +1448,9 @@ impl Store {
         Ok(operation)
     }
 
+    /// One recorded operation. Another agent's author-only operation (see
+    /// [`OperationKind::author_only`]) is not found, so its result is neither
+    /// read nor fetched from the runtime on that agent's behalf.
     pub fn operation(
         &self,
         workspace: &str,
@@ -1631,7 +1458,14 @@ impl Store {
         operation_id: &str,
     ) -> Result<CellOperation, StoreError> {
         self.authorize(workspace, principal, Capability::ArtifactRead)?;
-        self.operation_unchecked(workspace, operation_id)
+        let operation = self.operation_unchecked(workspace, operation_id)?;
+        if operation.kind.author_only() && operation.principal_id != principal {
+            return Err(StoreError::NotFound {
+                resource: "operation",
+                id: operation_id.to_owned(),
+            });
+        }
+        Ok(operation)
     }
 
     pub fn operation_for_cancel(
@@ -1675,16 +1509,19 @@ impl Store {
         Ok(operation)
     }
 
-    pub fn actions(
+    /// One cell's recorded actions after `after_sequence`, in sequence order,
+    /// at most `limit` (1..=100). Every agent's actions; another agent's
+    /// author-only actions show who did what kind of thing and when, not what.
+    pub fn activity(
         &self,
         workspace: &str,
         principal: &str,
-        experiment_id: &str,
+        instance_id: &str,
         after_sequence: u64,
         limit: u32,
     ) -> Result<Vec<CellOperation>, StoreError> {
-        self.authorize(workspace, principal, Capability::ExperimentRead)?;
-        self.experiment_unchecked(workspace, experiment_id)?;
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
+        self.instance_unchecked(workspace, instance_id)?;
         if !(1..=100).contains(&limit) {
             return Err(StoreError::Validation(
                 "action list limit must be between 1 and 100".into(),
@@ -1694,23 +1531,21 @@ impl Store {
             let connection = self.lock()?;
             let mut statement = connection.prepare(
                 "SELECT id FROM actions
-                 WHERE workspace_id = ?1 AND experiment_id = ?2 AND sequence > ?3
+                 WHERE workspace_id = ?1 AND instance_id = ?2 AND sequence > ?3
                  ORDER BY sequence ASC LIMIT ?4",
             )?;
             statement
                 .query_map(
-                    params![
-                        workspace,
-                        experiment_id,
-                        sql_version(after_sequence)?,
-                        limit
-                    ],
+                    params![workspace, instance_id, sql_version(after_sequence)?, limit],
                     |row| row.get::<_, String>(0),
                 )?
                 .collect::<Result<Vec<_>, _>>()?
         };
         ids.into_iter()
-            .map(|id| self.operation_unchecked(workspace, &id))
+            .map(|id| {
+                self.operation_unchecked(workspace, &id)
+                    .map(|operation| environment::withhold_from(principal, operation))
+            })
             .collect()
     }
 
@@ -1728,7 +1563,7 @@ impl Store {
                 "SELECT id FROM actions
                  WHERE workspace_id = ?1 AND instance_id = ?2
                    AND phase_json IN ('\"pending\"', '\"running\"')
-                 ORDER BY experiment_id ASC, sequence ASC",
+                 ORDER BY sequence ASC",
             )?;
             statement
                 .query_map(params![workspace, instance_id], |row| {
@@ -1760,24 +1595,7 @@ impl Store {
         ) {
             return Ok(existing);
         }
-        let encoded = serde_json::to_vec(&content)?;
-        if encoded.len() > MAX_ARTIFACT_BYTES {
-            return Err(StoreError::ArtifactTooLarge {
-                actual: encoded.len(),
-                maximum: MAX_ARTIFACT_BYTES,
-            });
-        }
-        let artifact = OperationArtifact {
-            media_type: "application/json".into(),
-            digest: proofstorm_core::digest_json(&content),
-            byte_length: u32::try_from(encoded.len()).map_err(|_| {
-                StoreError::ArtifactTooLarge {
-                    actual: encoded.len(),
-                    maximum: MAX_ARTIFACT_BYTES,
-                }
-            })?,
-            content,
-        };
+        let artifact = operation_artifact(content)?;
         let completed_at = now_unix();
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1798,7 +1616,6 @@ impl Store {
             drop(connection);
             return self.operation_unchecked(workspace, operation_id);
         }
-        transaction.execute("UPDATE sessions SET last_activity_at=MAX(last_activity_at,?1) WHERE workspace_id=?2 AND id=?3",params![completed_at,workspace,existing.session_id])?;
         transaction.commit()?;
         drop(connection);
         self.operation_unchecked(workspace, operation_id)
@@ -1959,7 +1776,7 @@ impl Store {
     ) -> Result<CellOperation, StoreError> {
         connection
             .query_row(
-                "SELECT instance_id, experiment_id, session_id, principal_id, sequence, kind_json,
+                "SELECT instance_id, principal_id, sequence, kind_json,
                         capability_json, resource_name, request_digest, request_json, phase_json,
                         accepted_at, started_at, completed_at, artifact_json,
                         (SELECT revision_digest FROM operation_revisions r WHERE r.workspace_id=actions.workspace_id AND r.operation_id=actions.id)
@@ -1969,20 +1786,18 @@ impl Store {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(2)?,
                         row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(4)?,
                         row.get::<_, String>(5)?,
                         row.get::<_, String>(6)?,
                         row.get::<_, String>(7)?,
                         row.get::<_, String>(8)?,
-                        row.get::<_, String>(9)?,
-                        row.get::<_, String>(10)?,
-                        row.get::<_, i64>(11)?,
-                        row.get::<_, Option<i64>>(12)?,
-                        row.get::<_, Option<i64>>(13)?,
-                        row.get::<_, Option<String>>(14)?,
-                        row.get::<_, String>(15)?,
+                        row.get::<_, i64>(9)?,
+                        row.get::<_, Option<i64>>(10)?,
+                        row.get::<_, Option<i64>>(11)?,
+                        row.get::<_, Option<String>>(12)?,
+                        row.get::<_, String>(13)?,
                     ))
                 },
             )
@@ -1990,8 +1805,6 @@ impl Store {
             .map(
                 |(
                     instance_id,
-                    experiment_id,
-                    session_id,
                     principal_id,
                     sequence,
                     kind,
@@ -2013,8 +1826,6 @@ impl Store {
                         id: id.to_owned(),
                         workspace_id: workspace.to_owned(),
                         instance_id,
-                        experiment_id,
-                        session_id,
                         principal_id,
                         sequence,
                         kind: serde_json::from_str(&kind)?,
@@ -2035,43 +1846,6 @@ impl Store {
             .transpose()?
             .ok_or_else(|| StoreError::NotFound {
                 resource: "operation",
-                id: id.to_owned(),
-            })
-    }
-
-    fn experiment_unchecked(&self, workspace: &str, id: &str) -> Result<Experiment, StoreError> {
-        self.lock()?
-            .query_row(
-                "SELECT instance_id, owner_principal_id, phase_json, created_at, closed_at
-                 FROM experiments WHERE workspace_id = ?1 AND id = ?2",
-                params![workspace, id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, Option<i64>>(4)?,
-                    ))
-                },
-            )
-            .optional()?
-            .map(
-                |(instance_id, owner_principal_id, phase, created_at_unix, closed_at_unix)| {
-                    Ok::<Experiment, StoreError>(Experiment {
-                        id: id.to_owned(),
-                        workspace_id: workspace.to_owned(),
-                        instance_id,
-                        owner_principal_id,
-                        phase: serde_json::from_str(&phase)?,
-                        created_at_unix,
-                        closed_at_unix,
-                    })
-                },
-            )
-            .transpose()?
-            .ok_or_else(|| StoreError::NotFound {
-                resource: "experiment",
                 id: id.to_owned(),
             })
     }
@@ -2187,15 +1961,6 @@ fn now_unix() -> i64 {
         .unwrap_or_default()
         .as_secs();
     i64::try_from(seconds).unwrap_or(i64::MAX)
-}
-
-fn validate_session_request(session_id: &str) -> Result<(), StoreError> {
-    if !is_slug(session_id) {
-        return Err(StoreError::Validation(
-            "session id must be a lowercase kebab-case identifier of 1..=63 bytes".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn decode_candidate_build(encoded: &str) -> Result<CandidateBuild, StoreError> {

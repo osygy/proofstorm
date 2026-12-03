@@ -17,7 +17,6 @@ mod recovery;
 mod tests;
 
 const INSTANCE: &str = "bark-instance";
-const RUN: &str = "bark-payments";
 const CLN: &str = "lightning-cli --notifications=none --lightning-dir=/data --network=regtest";
 const PEER: &str =
     "lightning-cli --notifications=none --lightning-dir=/home/cln/.lightning --network=regtest";
@@ -26,7 +25,6 @@ const WALLET: &str = "cdk-cli --work-dir /wallet/cdk --unit sat --non-interactiv
 const MINT: &str = "http://mint:3338";
 const STACK: Stack = Stack {
     instance: INSTANCE,
-    run: RUN,
     prefix: "bark",
     name: "Bark",
 };
@@ -112,7 +110,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     let settings = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "processor",
         "bark-settings",
         &format!(
@@ -129,7 +126,6 @@ fn exercise(context: &GateContext, client: &mut McpClient, namespace: &str) -> R
     native::execute(
         client,
         INSTANCE,
-        RUN,
         "wallet",
         "bark-wallet-init",
         &format!("{WALLET} balance >/dev/null"),

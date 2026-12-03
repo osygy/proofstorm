@@ -384,9 +384,7 @@ pub(super) fn admit_operation(
         return Err(error("cell_closing", "new operations are not admitted"));
     }
     for plan in pending_plans(tx, workspace, instance, current.applied_generation)? {
-        if kind != proofstorm_core::OperationKind::ComponentLogs
-            && references(request, &plan.affected())
-        {
+        if !kind.touches_no_component() && references(request, &plan.affected()) {
             return Err(error(
                 "component_updating",
                 "component is scheduled for change; retry after reconciliation",

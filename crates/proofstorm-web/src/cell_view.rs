@@ -1,10 +1,12 @@
 use crate::{
+    board::{Board, BoardPanel},
     graph::Graph,
     inspector::{ComponentDiagnostics, ComponentPanel, time},
     model::{cell_name, cell_phase, label},
     system::BlockHeight,
 };
 use leptos::prelude::*;
+use proofstorm_core::OperationKind;
 use proofstorm_view::{EnvironmentCell, SystemView};
 use std::collections::BTreeSet;
 
@@ -23,6 +25,29 @@ pub fn CellPanel(
         cell,
         open: RwSignal::new(BTreeSet::new()),
     });
+    let board = Board::new(cell, drawer);
+    let expanded = RwSignal::new(false);
+    // The activity row an "Open in activity" asked for.
+    let focus = RwSignal::new(None::<u64>);
+    Effect::new(move |_| {
+        if let (Some(sequence), "activity") = (focus.get(), drawer.get()) {
+            request_animation_frame(move || {
+                if let Some(row) = web_sys::window()
+                    .and_then(|window| window.document())
+                    .and_then(|document| {
+                        document.get_element_by_id(&format!("activity-{sequence}"))
+                    })
+                {
+                    row.scroll_into_view();
+                }
+            });
+        }
+    });
+    let open_post = move |number: u64| {
+        board.selected.set(Some(number));
+        expanded.set(true);
+        drawer.set("board");
+    };
     view! {
         <Show when=move || cell.get().is_some()>
             <section class="cell-workspace">
@@ -54,26 +79,34 @@ pub fn CellPanel(
                         </aside>
                     </Show>
                 </div>
-                <section class=move || if drawer.get().is_empty() { "history-drawer" } else { "history-drawer open" } aria-label="Cell history">
+                <section class=move || match (drawer.get().is_empty(), expanded.get()) { (true, _) => "history-drawer", (false, false) => "history-drawer open", (false, true) => "history-drawer open expanded" } aria-label="Cell history">
                     <div class="drawer-tabs" role="tablist" aria-label="History">
+                        <button role="tab" aria-selected=move || drawer.get() == "agents" aria-expanded=move || drawer.get() == "agents" on:click=move |_| drawer.update(|tab| *tab=if *tab == "agents" { "" } else { "agents" })>"Agents "<span>{move || cell.get().map(|cell| format!("{}{}", cell.agents.items.len(), if cell.agents.next_cursor.is_some() { "+" } else { "" }))}</span></button>
                         <button role="tab" aria-selected=move || drawer.get() == "activity" aria-expanded=move || drawer.get() == "activity" on:click=move |_| drawer.update(|tab| *tab=if *tab == "activity" { "" } else { "activity" })>"Activity "<span>{move || cell.get().map(|cell| cell.activity.items.len())}</span></button>
-                        <button role="tab" aria-selected=move || drawer.get() == "sessions" aria-expanded=move || drawer.get() == "sessions" on:click=move |_| drawer.update(|tab| *tab=if *tab == "sessions" { "" } else { "sessions" })>"Sessions "<span>{move || cell.get().map(|cell| cell.sessions.items.len())}</span></button>
+                        <button role="tab" aria-selected=move || drawer.get() == "board" aria-expanded=move || drawer.get() == "board" on:click=move |_| { if drawer.get_untracked() == "board" { drawer.set(""); } else { expanded.set(true); drawer.set("board"); } }>"Board "<span>{move || board.view.with(|view| view.as_ref().map(|view| view.total))}</span></button>
                         <Show when=move || cell.get().and_then(|l| l.resources).is_some_and(|r| !r.retained_storage.is_empty())><button role="tab" aria-selected=move || drawer.get() == "storage" on:click=move |_| drawer.update(|tab| *tab=if *tab=="storage" {""} else {"storage"})>"Retained storage"</button></Show>
                         <span class="drawer-spacer"></span>
-                        <Show when=move || !drawer.get().is_empty()><button class="icon-button" aria-label="Close history" on:click=move |_| drawer.set("")>"⌄"</button></Show>
+                        <Show when=move || !drawer.get().is_empty()><button class="icon-button drawer-size" aria-label=move || if expanded.get() { "Shrink history" } else { "Expand history" } aria-pressed=move || expanded.get().to_string() on:click=move |_| expanded.update(|expanded| *expanded = !*expanded)>{move || if expanded.get() { "↧" } else { "↥" }}</button><button class="icon-button" aria-label="Close history" on:click=move |_| drawer.set("")>"⌄"</button></Show>
                     </div>
-                    <Show when=move || !drawer.get().is_empty()><div class="drawer-content" role="tabpanel">
+                    <Show when=move || !drawer.get().is_empty()><div class=move || if drawer.get() == "board" { "drawer-content board-content" } else { "drawer-content" } role="tabpanel">
+                        <Show when=move || drawer.get() == "board"><BoardPanel board drawer focus /></Show>
                         <Show when=move || drawer.get() == "activity">{move || cell.get().map(|cell| view! {
                             <div class="activity-list">{cell.activity.items.iter().map(|activity| {
                                 let phase = label(&activity.phase);
-                                view! {<div class="activity-row"><span class=format!("activity-dot {phase}")></span><div><strong>{proofstorm_view::action_title(activity.kind)}</strong><small>{format!("{} · {}",activity.principal_id,activity.components.join(", "))}</small><details class="action-details"><summary>"Details"</summary><code>{format!("{} · {}",label(&activity.kind),activity.id)}</code></details></div><div class="activity-outcome"><span>{proofstorm_view::outcome_title(activity.phase)}</span><small>{activity.native_exit_code.map_or_else(||time(activity.accepted_at_unix),|code|format!("Exit {code}"))}</small></div></div>}
+                                let sequence = activity.sequence;
+                                let post = (activity.kind == OperationKind::BoardPost).then(|| view! {<button class="activity-post" on:click=move |_| open_post(sequence)>{format!("Open post #{sequence}")}</button>});
+                                view! {<div id=format!("activity-{sequence}") class=move || if focus.get() == Some(sequence) { "activity-row focused" } else { "activity-row" }><span class=format!("activity-dot {phase}")></span><div><strong>{proofstorm_view::action_title(activity.kind)}</strong><small>{if activity.components.is_empty() { activity.principal_id.clone() } else { format!("{} · {}",activity.principal_id,activity.components.join(", ")) }}</small>{post}<details class="action-details"><summary>"Details"</summary><code>{format!("{} · {}",label(&activity.kind),activity.id)}</code></details></div><div class="activity-outcome"><span>{proofstorm_view::outcome_title(activity.phase)}</span><small>{activity.native_exit_code.map_or_else(||time(activity.accepted_at_unix),|code|format!("Exit {code}"))}</small></div></div>}
                             }).collect_view()}{cell.activity.items.is_empty().then(|| view!{<p class="quiet-empty">"No activity"</p>})}</div>
                         })}</Show>
-                        <Show when=move || drawer.get() == "sessions">{move || cell.get().map(|cell| view! {
-                            <div class="session-list">{cell.sessions.items.iter().map(|session|view!{<div class="session-row"><span class="avatar">"A"</span><div><strong>{session.session.principal_id.clone()}</strong><small>{label(&session.session.phase)}</small><code>{session.session.id.clone()}</code></div></div>}).collect_view()}{cell.sessions.items.is_empty().then(||view!{<p class="quiet-empty">"No sessions"</p>})}</div>
+                        <Show when=move || drawer.get() == "agents">{move || cell.get().map(|cell| view! {
+                            <div class="agent-list">{cell.agents.items.iter().map(|agent| {
+                                let initial = agent.principal_id.chars().next().map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string());
+                                let actions = if agent.action_count == 1 { "1 action".to_owned() } else { format!("{} actions", agent.action_count) };
+                                view!{<div class="agent-row"><span class="avatar">{initial}</span><div><strong>{agent.principal_id.clone()}</strong><small>{format!("{actions} · last {}", time(agent.last_action_at_unix))}</small></div></div>}
+                            }).collect_view()}{cell.agents.items.is_empty().then(||view!{<p class="quiet-empty">"No agents have acted in this cell yet"</p>})}</div>
                         })}</Show>
                         <Show when=move || drawer.get() == "storage"><div class="retained-storage">{move || cell.get().and_then(|l|l.resources).map(|r|r.retained_storage.into_iter().map(|(name,size)|view!{<div class="balance-row"><span>{name}</span><strong>{size}</strong></div>}).collect_view())}</div></Show>
-                        <Show when=move || drawer.get() != "storage" && cell.get().is_some_and(|cell| if drawer.get() == "activity" { cell.activity.next_cursor.is_some() } else { cell.sessions.next_cursor.is_some() })><button class="load-more" on:click=move |_| history_pages.update(|pages| *pages += 1)>"Load more"</button></Show>
+                        <Show when=move || matches!(drawer.get(), "activity" | "agents") && cell.get().is_some_and(|cell| if drawer.get() == "activity" { cell.activity.next_cursor.is_some() } else { cell.agents.next_cursor.is_some() })><button class="load-more" on:click=move |_| history_pages.update(|pages| *pages += 1)>"Load more"</button></Show>
                     </div></Show>
                 </section>
             </section>

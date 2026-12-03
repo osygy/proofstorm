@@ -1,40 +1,17 @@
 //! Pure inspection and explicit synchronization of recorded activity.
-use super::{Activity, CellView, Cells, now, optional};
+use super::{Activity, CellView, Cells, now};
 use crate::{Error, ErrorKind, journal};
-use proofstorm_core::{Capability, CellOperation, Session};
-use proofstorm_store::{CellHandle, CellHandlePhase};
+use proofstorm_core::Capability;
+use proofstorm_store::CellHandlePhase;
+use proofstorm_view::Page;
+
+/// How many actions and agents one inspection shows.
+const PAGE: u32 = 20;
 
 impl Cells {
-    pub(super) fn run(
-        &self,
-        cell: &CellHandle,
-    ) -> Result<Option<proofstorm_core::Experiment>, Error> {
-        let Some(id) = optional(self.store.default_run_id(
-            &self.workspace,
-            &self.principal,
-            &cell.instance_id,
-        ))?
-        else {
-            return Ok(None);
-        };
-        optional(self.store.experiment(&self.workspace, &self.principal, &id))
-    }
-
-    pub(super) fn ensure_run(&self, cell: &CellHandle) -> Result<Session, Error> {
-        let run = self.store.ensure_default_run(
-            &self.workspace,
-            &self.principal,
-            &cell.instance_id,
-            Capability::CellOperate,
-        )?;
-        Ok(self
-            .store
-            .track_session(&self.workspace, &self.principal, &run.id, "")?)
-    }
-
     /// Pure observation: no jobs, or journal synchronization.
     pub async fn inspect(&self, name: &str, after_sequence: u64) -> Result<CellView, Error> {
-        self.authorize(&[Capability::CellStatus, Capability::ExperimentRead])?;
+        self.authorize(&[Capability::CellStatus, Capability::ActivityRead])?;
         let cell = self.resolve(name)?;
         let instance = match self.instance(&cell) {
             Ok(instance) => Some(instance),
@@ -45,6 +22,7 @@ impl Cells {
             .as_ref()
             .map(|instance| instance.instance_key.clone());
         let desired_generation = instance.as_ref().map(|instance| instance.generation);
+        let recorded = instance.is_some();
         let runtime = match instance {
             Some(instance) => match self.runtime.status(instance.clone()).await {
                 Ok(status) => Some(status),
@@ -56,28 +34,39 @@ impl Cells {
             },
             None => None,
         };
-        let run = self.run(&cell)?;
-        let sessions =
-            self.store
-                .sessions(&self.workspace, &self.principal, &cell.instance_id, "", 20)?;
-        let activity = if let Some(run) = &run {
-            self.store
-                .actions(
+        let (agents, activity) = if recorded {
+            let (items, next_cursor) = self.store.agents(
+                &self.workspace,
+                &self.principal,
+                &cell.instance_id,
+                "",
+                PAGE,
+            )?;
+            let activity = self
+                .store
+                .activity(
                     &self.workspace,
                     &self.principal,
-                    &run.id,
+                    &cell.instance_id,
                     after_sequence,
-                    20,
+                    PAGE,
                 )?
                 .into_iter()
                 .map(Activity::from)
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (Page { items, next_cursor }, activity)
         } else {
-            Vec::new()
+            (
+                Page {
+                    items: Vec::new(),
+                    next_cursor: None,
+                },
+                Vec::new(),
+            )
         };
         let next_sequence = activity
             .last()
-            .filter(|_| activity.len() == 20)
+            .filter(|_| activity.len() == PAGE as usize)
             .map(|item| item.sequence);
         Ok(CellView {
             cell,
@@ -85,26 +74,27 @@ impl Cells {
             desired_generation,
             reconciliation_error: None,
             runtime,
-            run,
-            sessions,
+            agents,
             activity,
             next_sequence,
             observed_at_unix: now(),
+            history_file: None,
         })
     }
 
-    pub async fn sync(&self, name: &str) -> Result<Vec<CellOperation>, Error> {
-        self.authorize(&[Capability::ArtifactRead, Capability::ExperimentRead])?;
+    /// Record the results the runtime has finished for this cell's unfinished
+    /// actions, whichever agent started them.
+    pub async fn sync(&self, name: &str) -> Result<(), Error> {
+        self.authorize(&[Capability::ArtifactRead, Capability::ActivityRead])?;
         let cell = self.resolve(name)?;
-        let Some(run) = self.run(&cell)? else {
-            return Ok(Vec::new());
-        };
+        if matches!(self.instance(&cell), Err(error) if error.kind == ErrorKind::Missing) {
+            return Ok(());
+        }
         journal::reconcile(
             &self.runtime,
             &self.store,
             &self.workspace,
-            &self.principal,
-            &run.id,
+            &cell.instance_id,
         )
         .await
     }

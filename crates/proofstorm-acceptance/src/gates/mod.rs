@@ -8,6 +8,7 @@ use crate::GateContext;
 pub mod agents;
 mod authentication;
 pub mod bark;
+pub mod board;
 mod candidate_bundle;
 mod candidate_isolation;
 mod candidate_source;
@@ -24,7 +25,6 @@ pub mod cdk_postgres;
 pub mod cdk_wallet;
 pub mod cocod_wallet;
 pub mod connections;
-pub mod cross_cell_scheduler;
 pub mod cross_implementation_wallet;
 pub mod dynamic_cell;
 pub mod failed_melt;
@@ -92,13 +92,13 @@ pub const NAMES: &[&str] = &[
     "cdk-wallet",
     "cocod-wallet",
     "whispers",
+    "board",
     "cocod-projection",
     "cdk-wallet-fees",
     "slice4",
     "nutshell-cln",
     "nutshell-postgres",
     "cdk-postgres",
-    "cross-cell-scheduler",
     "cdk-ldk",
     "ldk-server-processor",
     "bark-processor",
@@ -205,6 +205,7 @@ pub fn run(name: &str, context: &GateContext) -> Result<()> {
         "cdk-cln" => cdk_cln::run(context),
         "cdk-wallet" => cdk_wallet::run(context),
         "whispers" => cocod_wallet::run_whispers(context),
+        "board" => board::run(context),
         "cocod-wallet" => cocod_wallet::run(context),
         "cocod-projection" => cocod_wallet::run_projection(context),
         "cdk-wallet-fees" => cdk_wallet::run_with_fee(context, 100),
@@ -212,7 +213,6 @@ pub fn run(name: &str, context: &GateContext) -> Result<()> {
         "nutshell-cln" => nutshell_cln::run(context),
         "nutshell-postgres" => nutshell_postgres::run(context),
         "cdk-postgres" => cdk_postgres::run(context),
-        "cross-cell-scheduler" => cross_cell_scheduler::run(context),
         "cdk-ldk" => cdk_ldk::run(context, crate::postgres::enabled()),
         "ldk-server-processor" => ldk_server::run(context),
         "bark-processor" => bark::run(context),

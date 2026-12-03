@@ -18,8 +18,6 @@ fn exec_action(accepted_at_unix: i64) -> ProofstormCellAction {
             workspace_id: "workspace".into(),
             instance_id: "instance".into(),
             instance_key: "i0123456789012345678".into(),
-            experiment_id: "experiment".into(),
-            session_id: "session".into(),
             principal_id: "principal".into(),
             sequence: 1,
             operation_id: "stale-pay".into(),

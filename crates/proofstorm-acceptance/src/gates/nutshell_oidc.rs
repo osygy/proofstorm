@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, cell, gate::CONTROL_NAMESPACE, json as expect};
 
 const INSTANCE: &str = "nutshell-oidc-instance";
-const EXPERIMENT: &str = "nutshell-oidc-experiment";
 const MINTS: &[&str] = &["mint", "mint-pg"];
 
 fn cell_document() -> Value {
@@ -193,11 +192,6 @@ pub fn run(context: &GateContext) -> Result<()> {
     let identity_digest = kubectl.digest(&identity_args)?;
     let database_digest = kubectl.digest(&database_args)?;
 
-    client.call(
-        "run_start",
-        json!({"request_id":"7036","run_id": EXPERIMENT, "name": INSTANCE}),
-    )?;
-
     for mint in MINTS {
         context.qualification_stage(if mint == &"mint-pg" {
             "conformance-postgres"
@@ -208,8 +202,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         crate::driver::authentication_conformance(
             context,
             &mut client,
-            json!({"name": INSTANCE, "run_id": EXPERIMENT,
-                "request_id": request_id, "mint": mint, "identity_provider": "identity"}),
+            json!({"name": INSTANCE, "request_id": request_id, "mint": mint, "identity_provider": "identity"}),
         )?;
         let operation = wait_auth_operation(context, &mut client, &namespace, &request_id)?;
         let baseline = cell::artifact_content(&operation)?;
@@ -290,8 +283,7 @@ fn verify_spend_and_replay(
     crate::driver::authentication_protected_spend(
         context,
         client,
-        json!({"name": INSTANCE, "run_id": EXPERIMENT,
-            "request_id": spend_id, "mint": mint, "identity_provider": "identity"}),
+        json!({"name": INSTANCE, "request_id": spend_id, "mint": mint, "identity_provider": "identity"}),
     )?;
     let operation = wait_auth_operation(context, client, namespace, &spend_id)?;
     let protected = cell::artifact_content(&operation)?;
@@ -320,8 +312,7 @@ fn verify_spend_and_replay(
     crate::driver::authentication_replay(
         context,
         client,
-        json!({"name": INSTANCE, "run_id": EXPERIMENT,
-            "request_id": replay_id, "mint": mint, "identity_provider": "identity",
+        json!({"name": INSTANCE, "request_id": replay_id, "mint": mint, "identity_provider": "identity",
             "source_operation_id": spend_id}),
     )?;
     let operation = wait_auth_operation(context, client, namespace, &replay_id)?;

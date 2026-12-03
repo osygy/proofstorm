@@ -224,7 +224,6 @@ impl Runtime {
         };
         if action.spec.workspace_id != operation.workspace_id
             || action.spec.instance_id != operation.instance_id
-            || action.spec.experiment_id != operation.experiment_id
             || action.spec.operation_id != operation.id
             || action.spec.principal_id != operation.principal_id
             || action.spec.request_digest != operation.request_digest
@@ -688,8 +687,6 @@ pub fn runtime_action_resource(
             workspace_id: operation.workspace_id.clone(),
             instance_id: operation.instance_id.clone(),
             instance_key: instance.instance_key.clone(),
-            experiment_id: operation.experiment_id.clone(),
-            session_id: operation.session_id.clone(),
             principal_id: operation.principal_id.clone(),
             sequence: operation.sequence,
             operation_id: operation.id.clone(),
@@ -732,8 +729,6 @@ mod tests {
             id: "op".into(),
             workspace_id: "workspace".into(),
             instance_id: "instance".into(),
-            experiment_id: "run".into(),
-            session_id: "session".into(),
             principal_id: "principal".into(),
             sequence: 1,
             kind: proofstorm_core::OperationKind::ComponentExecLive,

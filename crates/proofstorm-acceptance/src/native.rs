@@ -29,22 +29,57 @@ pub fn omit_native_request_source(actions: &mut [Value]) {
     }
 }
 
+/// An export holds every recorded output. Strip what a caller deliberately
+/// asked to see or supplied: the result of each native command that projected
+/// an invoice (output mode `bolt11` or `lnd_invoice`), and native request
+/// sources. Everything else in the export stays subject to disclosure checks.
+pub fn omit_caller_material(export: &mut Value) -> Result<()> {
+    let activity = export
+        .pointer_mut("/content/activity")
+        .and_then(Value::as_array_mut)
+        .context("export has no activity")?;
+    let projected = activity
+        .iter()
+        .filter(|action| {
+            matches!(
+                action
+                    .pointer("/request/output/mode")
+                    .and_then(Value::as_str),
+                Some("bolt11" | "lnd_invoice")
+            )
+        })
+        .filter_map(|action| action["id"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    omit_native_request_source(activity);
+    for artifact in export
+        .pointer_mut("/content/artifacts")
+        .and_then(Value::as_array_mut)
+        .context("export has no artifacts")?
+    {
+        if artifact["operation_id"]
+            .as_str()
+            .is_some_and(|id| projected.iter().any(|seen| seen == id))
+        {
+            artifact["artifact"] = Value::Null;
+        }
+    }
+    Ok(())
+}
+
 pub fn execute(
     client: &mut McpClient,
     name: &str,
-    run: &str,
     component: &str,
     id: &str,
     script: &str,
 ) -> Result<Value> {
-    submit(client, name, run, component, id, script)?;
+    submit(client, name, component, id, script)?;
     wait(client, id)
 }
 
 pub fn submit(
     client: &mut McpClient,
     name: &str,
-    run: &str,
     component: &str,
     id: &str,
     script: &str,
@@ -52,7 +87,6 @@ pub fn submit(
     submit_with_output(
         client,
         name,
-        run,
         component,
         id,
         script,
@@ -63,13 +97,12 @@ pub fn submit(
 fn submit_with_output(
     client: &mut McpClient,
     name: &str,
-    run: &str,
     component: &str,
     id: &str,
     script: &str,
     output: &Value,
 ) -> Result<Value> {
-    let request = json!({"name":name,"run_id":run,"component":component,"request_id":id,"script":script,"timeout_seconds":120,"output":output});
+    let request = json!({"name":name,"component":component,"request_id":id,"script":script,"timeout_seconds":120,"output":output});
     let accepted = client.call("cell_exec", request.clone())?;
     let retried = client.call("cell_exec", request)?;
     validate_retry(&accepted, &retried)?;
@@ -79,7 +112,7 @@ fn submit_with_output(
 pub(crate) fn validate_retry(accepted: &Value, retried: &Value) -> Result<()> {
     // Public native responses use compact operation identity. Runtime resource
     // names are deliberately absent; phase and document digest may advance.
-    for field in ["operation_id", "run_id", "kind", "sequence"] {
+    for field in ["operation_id", "kind", "sequence"] {
         ensure!(
             accepted.get(field).is_some() && accepted[field] == retried[field],
             "operation retry changed {field}: {accepted} {retried}"
@@ -115,29 +148,26 @@ pub fn json_content(content: &Value) -> Result<Value> {
 pub fn stdout(
     client: &mut McpClient,
     name: &str,
-    run: &str,
     component: &str,
     id: &str,
     script: &str,
 ) -> Result<String> {
-    Ok(expect::string(
-        &execute(client, name, run, component, id, script)?,
-        "/stdout",
-    )?
-    .trim()
-    .to_owned())
+    Ok(
+        expect::string(&execute(client, name, component, id, script)?, "/stdout")?
+            .trim()
+            .to_owned(),
+    )
 }
 
 pub fn json_output(
     client: &mut McpClient,
     name: &str,
-    run: &str,
     component: &str,
     id: &str,
     script: &str,
 ) -> Result<Value> {
     Ok(serde_json::from_str(&stdout(
-        client, name, run, component, id, script,
+        client, name, component, id, script,
     )?)?)
 }
 
@@ -146,16 +176,14 @@ pub fn json_output(
 pub struct Session<'a> {
     pub client: &'a mut McpClient,
     name: &'a str,
-    run: &'a str,
     pub operations: Vec<String>,
 }
 
 impl<'a> Session<'a> {
-    pub fn new(client: &'a mut McpClient, name: &'a str, run: &'a str) -> Self {
+    pub fn new(client: &'a mut McpClient, name: &'a str) -> Self {
         Self {
             client,
             name,
-            run,
             operations: Vec::new(),
         }
     }
@@ -180,15 +208,7 @@ impl<'a> Session<'a> {
             !self.operations.iter().any(|seen| seen == id),
             "duplicate scenario request: {id}"
         );
-        let result = submit_with_output(
-            self.client,
-            self.name,
-            self.run,
-            component,
-            id,
-            script,
-            output,
-        )?;
+        let result = submit_with_output(self.client, self.name, component, id, script, output)?;
         self.operations.push(id.to_owned());
         Ok(result)
     }
@@ -253,7 +273,6 @@ impl<'a> Session<'a> {
 pub fn bootstrap(
     client: &mut McpClient,
     name: &str,
-    run: &str,
     id: &str,
     chain: &str,
     mint: &str,
@@ -266,7 +285,7 @@ pub fn bootstrap(
         push_sat <= channel_sat && channel_sat < funding_sat,
         "invalid bootstrap amounts"
     );
-    let mut session = Session::new(client, name, run);
+    let mut session = Session::new(client, name);
     session.execute(chain, &format!("{id}-initialize"), &format!(
         "set -eu; {BITCOIN_ROOT} createwallet default >/dev/null 2>&1 || {BITCOIN} getwalletinfo >/dev/null; address=$({BITCOIN} getnewaddress); {BITCOIN} generatetoaddress 101 \"$address\" >/dev/null"
     ))?;
@@ -383,7 +402,7 @@ mod tests {
 
     #[test]
     fn retry_uses_public_identity_while_allowing_the_receipt_to_advance() {
-        let accepted = json!({"operation_id":"native", "run_id":"run", "kind":"component_exec_live", "sequence":1, "phase":"running", "operation_digest":"first"});
+        let accepted = json!({"operation_id":"native", "kind":"component_exec_live", "sequence":1, "phase":"running", "operation_digest":"first"});
         let mut completed = accepted.clone();
         completed["phase"] = json!("succeeded");
         completed["operation_digest"] = json!("second");

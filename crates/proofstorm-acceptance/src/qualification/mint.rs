@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use crate::{GateContext, cell, json as expect, native, postgres};
 
 const INSTANCE: &str = "qualification-mint";
-const RUN: &str = "qualification-payments";
 const WALLET_IDENTITY: &str = "set -eu; umask 077; identity_file=$(mktemp /wallet/.identity.XXXXXX); trap 'rm -f \"$identity_file\"' EXIT; cd /app; cashu -h http://mint:3338 -u sat -w wallet -t -y info --mnemonic >\"$identity_file\"; test -s \"$identity_file\"; sha256sum <\"$identity_file\"";
 const CLN: &str =
     "lightning-cli --notifications=none --lightning-dir=/home/cln/.lightning --network=regtest";
@@ -110,15 +109,10 @@ pub(super) fn run(context: &GateContext, selection: &MintRoundtrip) -> Result<()
     cell::apply(&mut client, &preview)?;
     let ready = cell::wait_ready_recorded(context, &mut client, INSTANCE)?;
     let namespace = expect::string(&ready, "/instance_namespace")?.to_owned();
-    client.call(
-        "run_start",
-        json!({"name":INSTANCE,"run_id":RUN,"request_id":"run"}),
-    )?;
     context.qualification_stage("funding")?;
     native::bootstrap(
         &mut client,
         INSTANCE,
-        RUN,
         "fund",
         "chain",
         "seed-lnd",
@@ -127,7 +121,7 @@ pub(super) fn run(context: &GateContext, selection: &MintRoundtrip) -> Result<()
         10_000_000,
         1_000_000,
     )?;
-    let mut native = native::Session::new(&mut client, INSTANCE, RUN);
+    let mut native = native::Session::new(&mut client, INSTANCE);
     let backend_command = if selection.lightning.implementation == "cln" {
         CLN
     } else {
@@ -189,11 +183,11 @@ pub(super) fn run(context: &GateContext, selection: &MintRoundtrip) -> Result<()
         postgres::verify_sentinel(true, &context.kubectl, &namespace, "qualification")?;
     }
     for component in ["mint", "wallet", "backend"] {
-        client.call("component_restart", json!({"name":INSTANCE,"run_id":RUN,"request_id":format!("restart-{component}"),"component":component}))?;
+        client.call("component_restart", json!({"name":INSTANCE,"request_id":format!("restart-{component}"),"component":component}))?;
         cell::wait_operation(&mut client, &format!("restart-{component}"), 80)?;
         cell::wait_ready(&mut client, INSTANCE)?;
     }
-    let mut native = native::Session::new(&mut client, INSTANCE, RUN);
+    let mut native = native::Session::new(&mut client, INSTANCE);
     ensure!(
         native.nutshell_balance("wallet", "mint", "persisted-balance")? == after_payment,
         "wallet balance changed through restart"
@@ -217,7 +211,6 @@ pub(super) fn run(context: &GateContext, selection: &MintRoundtrip) -> Result<()
     drop(native);
     context.qualification_stage("teardown")?;
     context.record("qualification-observations.json", &json!({"mint":selection.mint,"wallet":selection.wallet,"backend":selection.lightning,"storage":selection.storage,"issued_sat":2000,"recipient_paid_sat":200,"final_balance_sat":final_balance,"identities_preserved":true}))?;
-    client.call("run_finish", json!({"run_id":RUN,"request_id":"finish"}))?;
     client.call("cell_remove", json!({"name":INSTANCE}))?;
     cell::wait_closed(&mut client, INSTANCE)?;
     Ok(())

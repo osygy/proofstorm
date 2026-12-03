@@ -15,14 +15,12 @@ pub use candidate_profiles::{
 mod catalog;
 mod coverage;
 mod evidence;
-mod experiment;
 mod instance;
 mod model;
 mod network;
 mod operation;
 mod patch;
 mod publication;
-mod quote;
 pub mod release_policy;
 mod resources;
 mod runtime_settings;
@@ -75,9 +73,8 @@ pub use coverage::{
 };
 pub use evidence::{
     EVIDENCE_API_VERSION, EVIDENCE_MEDIA_TYPE, EvidenceAction, EvidenceArtifact, EvidenceBundle,
-    EvidenceBundleContent, EvidenceInstance,
+    EvidenceBundleContent, EvidenceCell,
 };
-pub use experiment::{Experiment, ExperimentPhase, Session, SessionPhase};
 pub use instance::{
     CellInstance, CellInstanceStatus, ComponentCondition, ComponentStatus, InstancePhase,
     InventoryEntry, MAX_COMPONENT_CONDITIONS, MAX_CONDITION_MESSAGE_BYTES, ProtocolObservation,
@@ -100,7 +97,6 @@ pub use publication::{
     ROLLOUT_DIGEST_VERSION, ResolvedLock, digest_json, publication_digest, resolve_effective_cell,
     resolve_lock,
 };
-pub use quote::{WalletQuoteDirection, WalletQuoteObservation, WalletQuoteObservationRole};
 pub use resources::{
     CellQuota, DEFAULT_CPU_REQUEST, DEFAULT_MEMORY_LIMIT, DEFAULT_MEMORY_REQUEST, Effective,
     NO_LIMIT, ResourceAmount, ResourcePolicy, Resources, quantity_value,
@@ -117,6 +113,7 @@ pub mod native;
 pub mod native_settings;
 pub mod workspace;
 
+pub mod board;
 pub mod whisper;
 
 pub mod mcp;

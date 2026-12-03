@@ -1,4 +1,4 @@
-//! Passive, bounded search over recorded operations across a cell's actors and runs.
+//! Passive, bounded search over recorded operations of every agent in a cell.
 use crate::{
     CallToolResult, ErrorData, MAX_AGENT_RESPONSE_BYTES, coded_invalid_request, developer_result,
     input_error::{self, Issue},
@@ -17,7 +17,7 @@ const MATCH_LIMIT: usize = 4;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActivitySearchRequest {
-    /// Cell name or canonical instance ID. Searches all actors and runs in it.
+    /// Cell name or canonical instance ID. Searches every agent's actions in it.
     pub name: String,
     /// Literal text in recorded JSON scalar values, including request and receipt output.
     /// Empty matches every operation that satisfies the filters.
@@ -39,10 +39,6 @@ pub struct ActivitySearchRequest {
     pub kind: Option<OperationKind>,
     #[serde(default)]
     pub principal_id: Option<String>,
-    #[serde(default)]
-    pub run_id: Option<String>,
-    #[serde(default)]
-    pub session_id: Option<String>,
     /// Inclusive operation acceptance time, in Unix seconds.
     #[serde(default)]
     pub accepted_after_unix: Option<i64>,
@@ -166,14 +162,6 @@ fn matches_filters(
             .principal_id
             .as_ref()
             .is_none_or(|v| op.principal_id == *v)
-        && request
-            .run_id
-            .as_ref()
-            .is_none_or(|v| op.experiment_id == *v)
-        && request
-            .session_id
-            .as_ref()
-            .is_none_or(|v| op.session_id == *v)
         && request
             .accepted_after_unix
             .is_none_or(|v| op.accepted_at_unix >= v)

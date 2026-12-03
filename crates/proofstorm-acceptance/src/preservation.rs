@@ -1,11 +1,12 @@
-//! Read-only Docker and configuration evidence. Benchmark runs report unrelated
-//! activity; other acceptance gates retain stricter preservation policies.
+//! Read-only Docker and configuration evidence. Proofstorm's own resources and
+//! the checked files must not change; other projects' Docker resources are only
+//! reported. Benchmark runs also report personal configuration.
 //! Image-cache growth is expected and not compared.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     process::{Command, Stdio},
@@ -13,11 +14,11 @@ use std::{
 };
 
 const LIFECYCLE_FIELDS: [&str; 4] = ["running", "restarting", "started", "restarts"];
-pub const ADDITIONS_POLICY: &str = "report-unowned-additions-v1";
+pub const POLICY: &str = "report-unrelated-docker-v1";
 pub mod shared;
 
 #[cfg(test)]
-mod additions_tests;
+mod run_tests;
 
 /// Normally two observations five seconds apart. A container already in Docker
 /// restart backoff gets a bounded chance to demonstrate a full restart cycle. No
@@ -55,9 +56,13 @@ pub fn baseline(
     unreachable!("unbounded iterator returns or reaches deadline")
 }
 
+/// Only Proofstorm's containers are compared, so only they are waited for.
 fn awaiting_restart(first: &Value, current: &Value) -> bool {
     first["containers"].as_object().is_some_and(|containers| {
         containers.iter().any(|(id, value)| {
+            if unowned(value).unwrap_or(false) {
+                return false;
+            }
             let next = &current["containers"][id];
             let count_changed = value["restarts"] != next["restarts"];
             let start_changed = value["started"] != next["started"];
@@ -223,41 +228,65 @@ pub fn verify_with_exclusions(before: &Value, after: &Value, excluded: &Value) -
     verify(&normalize(before, excluded)?, &normalize(after, excluded)?)
 }
 
-/// Report unrelated additions without exempting any preexisting resource.
+/// Proofstorm's own resources and the checked files must not change. Other
+/// projects' Docker containers, networks and volumes may start, stop, rebuild
+/// or disappear during a run: they are counted and reported, never compared.
 /// This grants no deletion authority; owned teardown still verifies its receipt.
 pub fn verify_run(before: &Value, after: &Value, excluded: &Value) -> Result<Value> {
+    verify_reporting(before, after, excluded, |_| false)
+}
+
+/// [`verify_run`], also reporting instead of comparing the files `reported` picks.
+fn verify_reporting(
+    before: &Value,
+    after: &Value,
+    excluded: &Value,
+    reported: impl Fn(&str) -> bool,
+) -> Result<Value> {
     ensure!(
         before["format_version"] == 2 && after["format_version"] == 2,
-        "addition policy requires ownership-aware preservation inventories"
+        "preservation requires ownership-aware inventories"
     );
-    let mut retained = after.clone();
-    let mut additions = serde_json::Map::new();
-    for kind in ["containers", "networks", "volumes"] {
+    let mut protected_before = before.clone();
+    let mut protected_after = after.clone();
+    let mut activity_before = json!({});
+    let mut activity_after = json!({});
+    for kind in ["containers", "networks", "volumes", "configuration_sha256"] {
         let old = before[kind]
             .as_object()
             .context("preservation inventory missing")?;
         let new = after[kind]
             .as_object()
             .context("preservation inventory missing")?;
-        let mut count = 0;
-        for (id, resource) in new {
-            if old.contains_key(id) {
-                continue;
+        activity_before[kind] = json!({});
+        activity_after[kind] = json!({});
+        for id in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
+            let unrelated = if kind == "configuration_sha256" {
+                reported(id)
+            } else {
+                // Either observation can protect an identity. Removing a label
+                // or changing a reserved name must never turn it into an exemption.
+                old.get(id).map(unowned).transpose()?.unwrap_or(true)
+                    && new.get(id).map(unowned).transpose()?.unwrap_or(true)
+            };
+            if unrelated {
+                for (protected, activity) in [
+                    (&mut protected_before, &mut activity_before),
+                    (&mut protected_after, &mut activity_after),
+                ] {
+                    if let Some(value) = protected[kind]
+                        .as_object_mut()
+                        .context("preservation inventory missing")?
+                        .remove(id)
+                    {
+                        activity[kind][id] = value;
+                    }
+                }
             }
-            ensure!(
-                unowned(resource)?,
-                "new {kind} may belong to Proofstorm; inspect private preservation snapshots"
-            );
-            retained[kind]
-                .as_object_mut()
-                .context("preservation inventory missing")?
-                .remove(id);
-            count += 1;
         }
-        additions.insert(kind.into(), json!(count));
     }
-    verify_with_exclusions(before, &retained, excluded)?;
-    Ok(Value::Object(additions))
+    verify_with_exclusions(&protected_before, &protected_after, excluded)?;
+    Ok(differences(&activity_before, &activity_after))
 }
 
 fn unowned(resource: &Value) -> Result<bool> {

@@ -1,4 +1,4 @@
-//! Transfer an immutable workspace snapshot into a run without taking ownership of the task.
+//! Transfer an immutable workspace snapshot into the cell's activity without taking ownership of the task.
 use super::Cells;
 use crate::Error;
 use k8s_openapi::api::core::v1::Pod;
@@ -7,7 +7,7 @@ use kube::{
     api::{AttachParams, ListParams},
 };
 use proofstorm_core::{
-    Capability, CellInstance, ExperimentPhase, digest_json,
+    Capability, CellInstance, digest_json,
     workspace::{
         WORKSPACE_RUNNER, WorkspaceRequest,
         control::ControlCall,
@@ -33,7 +33,6 @@ mod tests;
 pub struct WorkspaceCaptureRequest {
     pub name: String,
     pub component: String,
-    pub run_id: String,
     /// Reuse unchanged to retrieve the same capture. A new ID takes a new observation.
     pub request_id: String,
     pub selection: CaptureSelection,
@@ -49,10 +48,28 @@ impl WorkspaceCaptureRequest {
     }
 }
 
+/// What a capture returns: its place in the cell's activity and the recorded
+/// summary, which is also the capture action's result.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct WorkspaceCaptureReceipt {
+    /// The capture action's sequence in the cell's activity; its ID is `capture_id`.
+    pub sequence: u64,
+    #[serde(flatten)]
+    pub capture: CaptureSummary,
+}
+
+impl From<&proofstorm_store::RecordedCapture> for WorkspaceCaptureReceipt {
+    fn from((operation, evidence): &proofstorm_store::RecordedCapture) -> Self {
+        Self {
+            sequence: operation.sequence,
+            capture: evidence.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureSummary {
     pub capture_id: String,
-    pub run_id: String,
     pub digest: String,
     pub byte_length: u32,
     pub task_id: String,
@@ -61,12 +78,11 @@ pub struct WorkspaceCaptureReceipt {
     pub controller_record_count: usize,
 }
 
-impl From<&WorkspaceEvidence> for WorkspaceCaptureReceipt {
+impl From<&WorkspaceEvidence> for CaptureSummary {
     fn from(evidence: &WorkspaceEvidence) -> Self {
         let content = &evidence.content;
         Self {
             capture_id: content.capture_id.clone(),
-            run_id: content.run_id.clone(),
             digest: evidence.digest.clone(),
             byte_length: evidence.byte_length,
             task_id: content.snapshot.selection.task_id.clone(),
@@ -113,7 +129,7 @@ impl Cells {
         self.authorize(&[
             Capability::ComponentExecLive,
             Capability::ArtifactRead,
-            Capability::ExperimentRead,
+            Capability::ActivityRead,
         ])?;
         request.selection.validate().map_err(invalid)?;
         if request.request_id.is_empty() || request.request_id.len() > 256 {
@@ -145,12 +161,6 @@ impl Cells {
             &instance_id,
             Capability::ComponentExecLive,
         )?;
-        let run = self
-            .store
-            .experiment(&self.workspace, &self.principal, &request.run_id)?;
-        if run.phase != ExperimentPhase::Active || run.instance_id != instance.id {
-            return Err(invalid("select an open run belonging to this cell"));
-        }
         if !revision.cell.components.iter().any(|component| {
             component.id == request.component && component.implementation == "workspace"
         }) {
@@ -223,7 +233,6 @@ impl Cells {
         }
         let evidence = WorkspaceEvidence::new(WorkspaceEvidenceContent {
             capture_id: capture_id.clone(),
-            run_id: request.run_id.clone(),
             principal_id: self.principal.clone(),
             instance_id: instance.id,
             instance_key: instance.instance_key,
@@ -235,10 +244,12 @@ impl Cells {
             controller_actions: actions,
         })
         .map_err(invalid)?;
+        let encoding = |_| invalid("capture record encoding failed");
         let recorded = self.store.record_workspace_capture(
             &self.workspace,
             &self.principal,
-            &request_digest,
+            &serde_json::to_value(request).map_err(encoding)?,
+            &serde_json::to_value(CaptureSummary::from(&evidence)).map_err(encoding)?,
             &evidence,
         )?;
         // The local receipt is durable before the transfer copy is removed. A lost

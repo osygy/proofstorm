@@ -1,6 +1,6 @@
 //! Spark identities and an unpaid quote survive restarts of the whole payment stack.
 use super::{
-    GateContext, INSTANCE, LDK, McpClient, OPERATORS, RUN, Result, STACK, Value, balance, ensure,
+    GateContext, INSTANCE, LDK, McpClient, OPERATORS, Result, STACK, Value, balance, ensure,
     expect, funding, http, json, native, payments, quote_state, ssp_identity, stack,
 };
 
@@ -60,7 +60,6 @@ fn identities(
     let ssp = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "ssp",
         &format!("spark-{phase}-ssp-identity"),
         &ssp_identity(),
@@ -68,7 +67,6 @@ fn identities(
     let node = native::json_output(
         client,
         INSTANCE,
-        RUN,
         "ssp-node",
         &format!("spark-{phase}-ssp-node-id"),
         &format!("{LDK} get-node-info"),
@@ -134,7 +132,6 @@ fn unpaid_receive(client: &mut McpClient, hash: &str, phase: &str) -> Result<Opt
         &native::json_output(
             client,
             INSTANCE,
-            RUN,
             "ssp-node",
             &format!("spark-unpaid-receive-{phase}"),
             &format!("{LDK} {}", payments::LIST_PAYMENTS),

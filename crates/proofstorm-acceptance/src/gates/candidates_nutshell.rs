@@ -5,13 +5,11 @@ use serde_json::{Value, json};
 use crate::{GateContext, McpClient, cell, native};
 
 const NAME: &str = "cdk-wallet-instance";
-const RUN: &str = "cdk-wallet-experiment";
 const CASHU: &str = "cashu -h http://mint:3338 -u sat -w wallet -t -y";
 
 fn operation(client: &mut McpClient, id: &str, component: &str, args: Value) -> Result<Value> {
     let mut args = args;
     args["name"] = json!(NAME);
-    args["run_id"] = json!(RUN);
     args["request_id"] = json!(id);
     args["component"] = json!(component);
     client.call("cell_exec", args)?;
@@ -30,7 +28,7 @@ fn balance(client: &mut McpClient, id: &str, expected: u64) -> Result<Value> {
     let balance = native::observe_wallet(
         client,
         "nutshell-wallet",
-        &json!({"name":NAME,"run_id":RUN,"request_id":id,"wallet":"wallet-a","mint":"mint"}),
+        &json!({"name":NAME,"request_id":id,"wallet":"wallet-a","mint":"mint"}),
     )?;
     let receipt = cell::wait_succeeded(client, id)?;
     ensure!(
@@ -44,7 +42,6 @@ pub(super) fn exercise(context: &GateContext, client: &mut McpClient) -> Result<
     native::stdout(
         client,
         NAME,
-        RUN,
         "wallet-a",
         "nutshell-native-help",
         "cashu --help",
@@ -52,7 +49,6 @@ pub(super) fn exercise(context: &GateContext, client: &mut McpClient) -> Result<
     native::bootstrap(
         client,
         NAME,
-        RUN,
         "nutshell-bootstrap",
         "chain",
         "mint-lnd",
@@ -135,7 +131,7 @@ pub(super) fn exercise(context: &GateContext, client: &mut McpClient) -> Result<
     )?;
     client.call(
         "component_restart",
-        json!({"name":NAME,"run_id":RUN,"request_id":"nutshell-restart","component":"wallet-a"}),
+        json!({"name":NAME,"request_id":"nutshell-restart","component":"wallet-a"}),
     )?;
     cell::wait_succeeded(client, "nutshell-restart")?;
     cell::wait_ready(client, NAME)?;

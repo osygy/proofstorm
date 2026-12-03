@@ -8,6 +8,7 @@ pub use environment::{EnvironmentEntry, PendingObservationPage};
 mod export;
 pub use export::{CellExport, STILL_RUNNING_LIMIT};
 pub mod board;
+pub use board::BoardReader;
 mod onboarding;
 mod previews;
 mod workspace_evidence;

@@ -7,14 +7,16 @@ use crate::{
 };
 use proofstorm_core::{
     Capability, OperationKind,
-    board::{BoardFilter, BoardHeader, BoardPart, BoardPost, PartKind, validate_topic},
+    board::{
+        BoardFilter, BoardHeader, BoardPart, BoardPost, PartKind, read_record, validate_topic,
+    },
     digest_json,
 };
-use proofstorm_store::{LocalAction, Store};
+use proofstorm_store::{BoardReader, LocalAction, Store};
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Most posts one search reads.
 const SCAN_LIMIT: usize = 200;
@@ -288,7 +290,7 @@ impl Caller<'_> {
             .store
             .board_headers(
                 self.workspace,
-                self.principal,
+                BoardReader::Agent(self.principal),
                 &instance,
                 &filter,
                 request.before,
@@ -340,7 +342,7 @@ impl Caller<'_> {
                 .store
                 .board_posts(
                     self.workspace,
-                    self.principal,
+                    BoardReader::Agent(self.principal),
                     &instance,
                     &filter,
                     before,
@@ -395,7 +397,12 @@ impl Caller<'_> {
         let instance = self.cell(&request.name, Capability::BoardRead)?;
         let (header, post) = self
             .store
-            .board_post_read(self.workspace, self.principal, &instance, request.post)
+            .board_post_read(
+                self.workspace,
+                BoardReader::Agent(self.principal),
+                &instance,
+                request.post,
+            )
             .map_err(store_error)?;
         let part = part(&post, header.post, request.part.as_ref())?;
         let text = match &request.pointer {
@@ -468,7 +475,12 @@ impl Caller<'_> {
         let instance = self.cell(&request.name, Capability::BoardRead)?;
         let (header, post) = self
             .store
-            .board_post_read(self.workspace, self.principal, &instance, request.post)
+            .board_post_read(
+                self.workspace,
+                BoardReader::Agent(self.principal),
+                &instance,
+                request.post,
+            )
             .map_err(store_error)?;
         let bytes = part(&post, header.post, request.part.as_ref())?
             .text()
@@ -502,11 +514,7 @@ impl Caller<'_> {
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let request = json!({"tool": tool, "arguments": arguments});
-        let result = json!({"posts": posts
-            .iter()
-            .map(|header| json!({"post": header.post, "hash": header.hash}))
-            .collect::<Vec<_>>()});
+        let (request, result) = read_record(tool, arguments, posts);
         self.store
             .record_local_action(
                 self.workspace,
@@ -567,6 +575,7 @@ fn filter(
         after,
         thread,
         kind,
+        audience: None,
     })
 }
 

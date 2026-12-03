@@ -84,7 +84,14 @@ fn publish(store: &Store, author: &str, id: &str, post: &BoardPost) -> BoardHead
 
 fn numbers(store: &Store, reader: &str, filter: &BoardFilter) -> Vec<u64> {
     store
-        .board_headers("workspace", reader, "instance", filter, None, 200)
+        .board_headers(
+            "workspace",
+            BoardReader::Agent(reader),
+            "instance",
+            filter,
+            None,
+            200,
+        )
         .unwrap()
         .0
         .iter()
@@ -129,12 +136,12 @@ fn each_agent_reads_only_the_posts_shared_with_it() {
     assert_eq!(numbers(&store, "carol", &all), [2]);
 
     let (header, read) = store
-        .board_post_read("workspace", "bob", "instance", 3)
+        .board_post_read("workspace", BoardReader::Agent("bob"), "instance", 3)
         .unwrap();
     assert_eq!((header, read.title.as_str()), (listed, "For bob"));
     for (reader, number) in [("carol", 3), ("bob", 1), ("carol", 1), ("alice", 99)] {
         let error = store
-            .board_post_read("workspace", reader, "instance", number)
+            .board_post_read("workspace", BoardReader::Agent(reader), "instance", number)
             .unwrap_err();
         assert!(
             matches!(error, StoreError::NotFound { .. }),
@@ -144,7 +151,14 @@ fn each_agent_reads_only_the_posts_shared_with_it() {
     store.replace_grants("workspace", "carol", []).unwrap();
     assert!(
         store
-            .board_headers("workspace", "carol", "instance", &all, None, 10)
+            .board_headers(
+                "workspace",
+                BoardReader::Agent("carol"),
+                "instance",
+                &all,
+                None,
+                10
+            )
             .is_err()
     );
 }
@@ -216,7 +230,7 @@ fn a_listing_narrows_by_topic_folder_author_number_thread_and_part_kind() {
         store
             .board_headers(
                 "workspace",
-                "carol",
+                BoardReader::Agent("carol"),
                 "instance",
                 &BoardFilter::default(),
                 before,
@@ -236,7 +250,7 @@ fn a_listing_narrows_by_topic_folder_author_number_thread_and_part_kind() {
         let error = store
             .board_headers(
                 "workspace",
-                "carol",
+                BoardReader::Agent("carol"),
                 "instance",
                 &BoardFilter::default(),
                 None,
@@ -341,7 +355,12 @@ fn other_agents_see_that_a_post_happened_but_not_what_it_says() {
     assert!(!serde_json::to_string(&seen).unwrap().contains("Canary"));
     // Bob reads the post itself through the board, where it is shared.
     let (_, read) = store
-        .board_post_read("workspace", "bob", "instance", header.post)
+        .board_post_read(
+            "workspace",
+            BoardReader::Agent("bob"),
+            "instance",
+            header.post,
+        )
         .unwrap();
     assert_eq!(read.title, "Canary title");
 }
@@ -400,6 +419,155 @@ fn a_cell_export_holds_every_post_and_every_read_whole() {
     assert_eq!(
         header.hash,
         proofstorm_core::digest_json(&content.activity[0].request)
+    );
+}
+
+fn read(store: &Store, agent: &str, id: &str, tool: &str, posts: &[&BoardHeader]) {
+    let posts: Vec<BoardHeader> = posts.iter().map(|&header| header.clone()).collect();
+    let (request, result) = proofstorm_core::board::read_record(tool, &json!({}), &posts);
+    store
+        .record_local_action(
+            "workspace",
+            agent,
+            &LocalAction {
+                instance_id: "instance",
+                id,
+                kind: OperationKind::BoardRead,
+                capability: Capability::BoardRead,
+                request: &request,
+                result: &result,
+            },
+        )
+        .unwrap();
+}
+
+/// A board with an operator and three posts: alice's own, alice's to the
+/// cell, and bob's to alice.
+fn operator_board() -> (Store, [BoardHeader; 3]) {
+    let store = board();
+    store.put_principal("operator").unwrap();
+    for capability in [Capability::ActivityRead, Capability::ArtifactRead] {
+        store.grant("workspace", "operator", capability).unwrap();
+    }
+    let mine = publish(
+        &store,
+        "alice",
+        "mine",
+        &post("notes", "Only mine", &json!({}), None),
+    );
+    let cell = publish(
+        &store,
+        "alice",
+        "cell",
+        &post(
+            "mint/restart",
+            "For everyone",
+            &json!({"share": true}),
+            None,
+        ),
+    );
+    let listed = publish(
+        &store,
+        "bob",
+        "listed",
+        &post(
+            "mint/swap",
+            "For alice",
+            &json!({"share_with": ["alice"]}),
+            None,
+        ),
+    );
+    (store, [mine, cell, listed])
+}
+
+#[test]
+fn the_operator_sees_every_post_with_its_audience() {
+    let (store, [mine, cell, listed]) = operator_board();
+    let operator = BoardReader::Operator("operator");
+    let headers = |audience: Option<Audience>| {
+        store
+            .board_headers(
+                "workspace",
+                operator,
+                "instance",
+                &BoardFilter {
+                    audience,
+                    ..BoardFilter::default()
+                },
+                None,
+                200,
+            )
+            .unwrap()
+            .0
+            .iter()
+            .map(|header| header.post)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(headers(None), [listed.post, cell.post, mine.post]);
+    assert_eq!(headers(Some(Audience::OnlyAuthor)), [mine.post]);
+    assert_eq!(headers(Some(Audience::Cell)), [cell.post]);
+    assert_eq!(headers(Some(Audience::Listed)), [listed.post]);
+    let (header, whole) = store
+        .board_post_read("workspace", operator, "instance", mine.post)
+        .unwrap();
+    assert_eq!((header, whole.title.as_str()), (mine, "Only mine"));
+
+    let (total, topics) = store
+        .board_topics("workspace", operator, "instance", 1000)
+        .unwrap();
+    let topics: Vec<_> = topics.iter().map(|t| (t.topic.as_str(), t.posts)).collect();
+    assert_eq!(total, 3);
+    assert_eq!(
+        topics,
+        [("mint/restart", 1), ("mint/swap", 1), ("notes", 1)]
+    );
+    let (total, topics) = store
+        .board_topics("workspace", BoardReader::Agent("carol"), "instance", 1000)
+        .unwrap();
+    assert_eq!((total, topics.len()), (1, 1));
+
+    // The operator's view needs what an export needs; board.read is not enough.
+    store.put_principal("reader").unwrap();
+    store
+        .grant("workspace", "reader", Capability::BoardRead)
+        .unwrap();
+    assert!(
+        store
+            .board_topics("workspace", BoardReader::Operator("reader"), "instance", 10)
+            .is_err()
+    );
+}
+
+#[test]
+fn the_operator_sees_which_agents_read_a_posts_parts() {
+    let (store, [mine, cell, _]) = operator_board();
+    // Only reads of a post's parts count; a listing names posts it never opened.
+    read(&store, "bob", "read-1", "board_read", &[&cell]);
+    read(&store, "carol", "read-2", "board_list", &[&cell, &mine]);
+    read(&store, "alice", "read-3", "board_read", &[&cell]);
+    read(&store, "bob", "read-4", "board_copy", &[&cell]);
+    let mut readers: Vec<_> = store
+        .board_readers("workspace", "operator", "instance", cell.post)
+        .unwrap()
+        .into_iter()
+        .map(|reader| (reader.principal_id, reader.reads))
+        .collect();
+    readers.sort();
+    assert_eq!(readers, [("alice".to_owned(), 1), ("bob".to_owned(), 2)]);
+    assert!(
+        store
+            .board_readers("workspace", "operator", "instance", mine.post)
+            .unwrap()
+            .is_empty()
+    );
+    store.put_principal("reader").unwrap();
+    store
+        .grant("workspace", "reader", Capability::BoardRead)
+        .unwrap();
+    assert!(
+        store
+            .board_readers("workspace", "reader", "instance", cell.post)
+            .is_err()
     );
 }
 

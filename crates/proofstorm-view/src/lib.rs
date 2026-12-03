@@ -394,6 +394,8 @@ pub struct ObserverStatus {
     pub error: Option<String>,
 }
 
+mod board;
+pub use board::*;
 mod catalog;
 pub use catalog::*;
 mod directory;

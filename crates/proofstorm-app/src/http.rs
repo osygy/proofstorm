@@ -157,6 +157,8 @@ async fn handle(
                 cells.environment_read(&query, 24 * 1024).await,
             ))
         }
+        "/v1/board" => Ok(query_response(&request, |query| cells.board(query))),
+        "/v1/board/post" => Ok(query_response(&request, |query| cells.board_post(query))),
         "/v1/observer" => {
             if cells
                 .store
@@ -387,6 +389,17 @@ fn catalog_route(cells: &Cells, path: &str, query: &str) -> Response<Body> {
             crate::candidate::read(&cells.store, &cells.workspace, &cells.principal, &query)
         })),
     }
+}
+
+/// Parse the query string into `Q` and answer with what `read` returns.
+fn query_response<Q: serde::de::DeserializeOwned, T: serde::Serialize>(
+    request: &Request<Incoming>,
+    read: impl FnOnce(&Q) -> Result<T, crate::Error>,
+) -> Response<Body> {
+    serde_urlencoded::from_str::<Q>(request.uri().query().unwrap_or_default()).map_or_else(
+        |_| error(StatusCode::BAD_REQUEST, "invalid_query"),
+        |query| read_response(read(&query)),
+    )
 }
 
 fn read_response<T: serde::Serialize>(result: Result<T, crate::Error>) -> Response<Body> {

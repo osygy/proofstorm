@@ -86,6 +86,17 @@ pub enum Audience {
     Listed,
 }
 
+impl Audience {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OnlyAuthor => "only_author",
+            Self::Cell => "cell",
+            Self::Listed => "listed",
+        }
+    }
+}
+
 impl BoardPost {
     #[must_use]
     pub fn audience(&self) -> Audience {
@@ -267,6 +278,29 @@ pub struct BoardFilter {
     pub thread: Option<u64>,
     /// Only posts with a part of this kind.
     pub kind: Option<PartKind>,
+    /// Only posts shared this way.
+    pub audience: Option<Audience>,
+}
+
+/// Tools whose `board_read` records mean the agent read a post's parts, not
+/// only its header or a search excerpt.
+pub const PART_READS: [&str; 2] = ["board_read", "board_copy"];
+
+/// The request and result a `board_read` action records: the tool and its
+/// arguments, and the number and hash of each post it returned.
+#[must_use]
+pub fn read_record(
+    tool: &str,
+    arguments: &impl Serialize,
+    posts: &[BoardHeader],
+) -> (Value, Value) {
+    (
+        serde_json::json!({"tool": tool, "arguments": arguments}),
+        serde_json::json!({"posts": posts
+            .iter()
+            .map(|header| serde_json::json!({"post": header.post, "hash": header.hash}))
+            .collect::<Vec<_>>()}),
+    )
 }
 
 #[cfg(test)]

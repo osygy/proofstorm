@@ -1,5 +1,6 @@
 use super::*;
 use proofstorm_app::environment::{EnvironmentQuery, ObservationState};
+mod board;
 mod catalog;
 mod directory;
 mod prober;

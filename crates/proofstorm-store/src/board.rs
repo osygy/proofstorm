@@ -5,9 +5,10 @@
 use super::{Capability, CellOperation, Finished, Store, StoreError, operation_artifact, params};
 use proofstorm_core::{
     OperationKind,
-    board::{BoardFilter, BoardHeader, BoardPost, PartKind},
+    board::{Audience, BoardFilter, BoardHeader, BoardPost, PART_READS, PartKind},
     digest_json,
 };
+use proofstorm_view::{BoardReadBy, BoardTopic};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Most posts on one cell's board.
@@ -42,6 +43,44 @@ pub(super) fn initialize_schema(db: &Connection) -> Result<(), StoreError> {
 const VISIBLE: &str = "p.workspace_id=?3 AND p.instance_id=?1 AND (p.author=?2 OR p.share_all=1
     OR EXISTS(SELECT 1 FROM board_audience a WHERE a.workspace_id=p.workspace_id
               AND a.instance_id=p.instance_id AND a.post=p.post AND a.principal_id=?2))";
+/// Every post in cell `?1` of the workspace bound as `?3`.
+const EVERY: &str = "p.workspace_id=?3 AND p.instance_id=?1";
+
+/// Whose view of a board a read takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardReader<'a> {
+    /// An agent sees the posts in its audience. Needs `board.read`.
+    Agent(&'a str),
+    /// The operator sees every post, as `storm export` holds them, and needs
+    /// what an export needs. Only the operator's own transports read this way.
+    Operator(&'a str),
+}
+
+impl<'a> BoardReader<'a> {
+    const fn principal(self) -> &'a str {
+        match self {
+            Self::Agent(principal) | Self::Operator(principal) => principal,
+        }
+    }
+
+    /// Which posts this reader sees, as SQL over `board_posts p`.
+    const fn scope(self) -> &'static str {
+        match self {
+            Self::Agent(_) => VISIBLE,
+            Self::Operator(_) => EVERY,
+        }
+    }
+
+    fn authorize(self, store: &Store, workspace: &str) -> Result<(), StoreError> {
+        match self {
+            Self::Agent(principal) => store.authorize(workspace, principal, Capability::BoardRead),
+            Self::Operator(principal) => {
+                store.authorize(workspace, principal, Capability::ActivityRead)?;
+                store.authorize(workspace, principal, Capability::ArtifactRead)
+            }
+        }
+    }
+}
 
 /// A post number as SQLite stores it; larger than any sequence when too big.
 fn sql_number(number: Option<u64>) -> Option<i64> {
@@ -111,27 +150,20 @@ impl Store {
         Ok((operation, serde_json::from_str(&header)?))
     }
 
-    /// Headers of the posts `principal` may read on a cell's board, newest
+    /// Headers of the posts `reader` sees on a cell's board, newest
     /// first, below `before` when given. Also returns the number to continue
     /// below when there are more.
     pub fn board_headers(
         &self,
         workspace: &str,
-        principal: &str,
+        reader: BoardReader<'_>,
         instance_id: &str,
         filter: &BoardFilter,
         before: Option<u64>,
         limit: u32,
     ) -> Result<BoardPage<BoardHeader>, StoreError> {
-        let (posts, next) = self.board_page(
-            workspace,
-            principal,
-            instance_id,
-            filter,
-            before,
-            limit,
-            false,
-        )?;
+        let (posts, next) =
+            self.board_page(workspace, reader, instance_id, filter, before, limit, false)?;
         Ok((posts.into_iter().map(|(header, _)| header).collect(), next))
     }
 
@@ -139,21 +171,14 @@ impl Store {
     pub fn board_posts(
         &self,
         workspace: &str,
-        principal: &str,
+        reader: BoardReader<'_>,
         instance_id: &str,
         filter: &BoardFilter,
         before: Option<u64>,
         limit: u32,
     ) -> Result<BoardPage<(BoardHeader, BoardPost)>, StoreError> {
-        let (posts, next) = self.board_page(
-            workspace,
-            principal,
-            instance_id,
-            filter,
-            before,
-            limit,
-            true,
-        )?;
+        let (posts, next) =
+            self.board_page(workspace, reader, instance_id, filter, before, limit, true)?;
         let posts = posts
             .into_iter()
             .map(|(header, post)| {
@@ -173,14 +198,14 @@ impl Store {
     fn board_page(
         &self,
         workspace: &str,
-        principal: &str,
+        reader: BoardReader<'_>,
         instance_id: &str,
         filter: &BoardFilter,
         before: Option<u64>,
         limit: u32,
         bodies: bool,
     ) -> Result<BoardPage<(BoardHeader, Option<BoardPost>)>, StoreError> {
-        self.authorize(workspace, principal, Capability::BoardRead)?;
+        reader.authorize(self, workspace)?;
         if !(1..=200).contains(&limit) {
             return Err(refused(
                 "board_page_invalid",
@@ -189,14 +214,16 @@ impl Store {
         }
         let db = self.lock()?;
         let body = if bodies { "x.request_json" } else { "NULL" };
+        let scope = reader.scope();
         let sql = format!(
             "SELECT p.header_json, {body} FROM board_posts p
                JOIN actions x ON x.workspace_id=p.workspace_id AND x.id=p.action_id
-             WHERE {VISIBLE}
+             WHERE {scope}
                AND (?4 IS NULL OR p.post<?4) AND (?5 IS NULL OR p.post>?5)
                AND (?6 IS NULL OR p.topic=?6 OR substr(p.topic,1,length(?6)+1)=?6||'/')
                AND (?7 IS NULL OR p.author=?7) AND (?8 IS NULL OR p.thread=?8)
                AND (?9 IS NULL OR instr(p.kinds, ','||?9||',')>0)
+               AND (?11 IS NULL OR json_extract(p.header_json, '$.audience')=?11)
              ORDER BY p.post DESC LIMIT ?10"
         );
         let rows = db
@@ -204,7 +231,7 @@ impl Store {
             .query_map(
                 params![
                     instance_id,
-                    principal,
+                    reader.principal(),
                     workspace,
                     sql_number(before),
                     sql_number(filter.after),
@@ -212,7 +239,8 @@ impl Store {
                     filter.author,
                     sql_number(filter.thread),
                     filter.kind.map(PartKind::as_str),
-                    limit + 1
+                    limit + 1,
+                    filter.audience.map(Audience::as_str),
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )?
@@ -235,15 +263,15 @@ impl Store {
         Ok((posts, next))
     }
 
-    /// One post `principal` may read, whole. Any other post is not found.
+    /// One post `reader` may read, whole. Any other post is not found.
     pub fn board_post_read(
         &self,
         workspace: &str,
-        principal: &str,
+        reader: BoardReader<'_>,
         instance_id: &str,
         post: u64,
     ) -> Result<(BoardHeader, BoardPost), StoreError> {
-        self.authorize(workspace, principal, Capability::BoardRead)?;
+        reader.authorize(self, workspace)?;
         let not_found = || StoreError::NotFound {
             resource: "board post",
             id: post.to_string(),
@@ -255,9 +283,10 @@ impl Store {
                 &format!(
                     "SELECT p.header_json, x.request_json FROM board_posts p
                      JOIN actions x ON x.workspace_id=p.workspace_id AND x.id=p.action_id
-                     WHERE {VISIBLE} AND p.post=?4"
+                     WHERE {} AND p.post=?4",
+                    reader.scope()
                 ),
-                params![instance_id, principal, workspace, number],
+                params![instance_id, reader.principal(), workspace, number],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
@@ -266,6 +295,83 @@ impl Store {
             serde_json::from_str(&header)?,
             serde_json::from_str(&request)?,
         ))
+    }
+
+    /// How many posts `reader` sees on a cell's board, and how many under
+    /// each topic, by topic, at most `limit` topics.
+    pub fn board_topics(
+        &self,
+        workspace: &str,
+        reader: BoardReader<'_>,
+        instance_id: &str,
+        limit: u32,
+    ) -> Result<(u64, Vec<BoardTopic>), StoreError> {
+        reader.authorize(self, workspace)?;
+        let db = self.lock()?;
+        let scope = reader.scope();
+        let total: i64 = db.query_row(
+            &format!("SELECT COUNT(*) FROM board_posts p WHERE {scope}"),
+            params![instance_id, reader.principal(), workspace],
+            |row| row.get(0),
+        )?;
+        let topics = db
+            .prepare(&format!(
+                "SELECT p.topic, COUNT(*) FROM board_posts p WHERE {scope}
+                 GROUP BY p.topic ORDER BY p.topic LIMIT ?4"
+            ))?
+            .query_map(
+                params![instance_id, reader.principal(), workspace, limit],
+                |row| {
+                    Ok(BoardTopic {
+                        topic: row.get(0)?,
+                        posts: row.get::<_, i64>(1)?.unsigned_abs(),
+                    })
+                },
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok((total.unsigned_abs(), topics))
+    }
+
+    /// The agents that read post `post`'s parts (`board_read`, `board_copy`),
+    /// first reader first. Only the operator sees this: an agent never sees
+    /// another agent's reads.
+    pub fn board_readers(
+        &self,
+        workspace: &str,
+        operator: &str,
+        instance_id: &str,
+        post: u64,
+    ) -> Result<Vec<BoardReadBy>, StoreError> {
+        BoardReader::Operator(operator).authorize(self, workspace)?;
+        let tools = PART_READS.map(|tool| format!("'{tool}'")).join(",");
+        let db = self.lock()?;
+        let readers = db
+            .prepare(&format!(
+                "SELECT x.principal_id, COUNT(*), MIN(x.accepted_at), MAX(x.accepted_at)
+                 FROM actions x, json_each(x.artifact_json, '$.content.posts') j
+                 WHERE x.workspace_id=?1 AND x.instance_id=?2 AND x.kind_json=?3
+                   AND json_extract(x.request_json, '$.tool') IN ({tools})
+                   AND json_extract(j.value, '$.post')=?4
+                 GROUP BY x.principal_id ORDER BY MIN(x.accepted_at), x.principal_id"
+            ))?
+            .query_map(
+                params![
+                    workspace,
+                    instance_id,
+                    serde_json::to_string(&OperationKind::BoardRead)?,
+                    sql_number(Some(post))
+                ],
+                |row| {
+                    Ok(BoardReadBy {
+                        principal_id: row.get(0)?,
+                        reads: row.get::<_, i64>(1)?.unsigned_abs(),
+                        first_read_at_unix: row.get(2)?,
+                        last_read_at_unix: row.get(3)?,
+                    })
+                },
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(readers)
     }
 }
 

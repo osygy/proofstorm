@@ -232,7 +232,7 @@ fn every_list_search_and_read_is_recorded_with_the_posts_it_returned() {
     let hash = store
         .board_post_read(
             "alpha",
-            "reviewer",
+            proofstorm_store::BoardReader::Agent("reviewer"),
             "board-instance",
             number.as_u64().unwrap(),
         )

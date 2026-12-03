@@ -4,6 +4,7 @@
 )]
 //! Shared application behavior for developer and MCP clients.
 pub mod artifacts;
+pub mod board;
 pub mod bootstrap;
 mod command_name;
 pub mod config;

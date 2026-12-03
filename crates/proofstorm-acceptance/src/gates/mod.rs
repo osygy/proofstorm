@@ -24,7 +24,6 @@ pub mod cdk_postgres;
 pub mod cdk_wallet;
 pub mod cocod_wallet;
 pub mod connections;
-pub mod cross_cell_scheduler;
 pub mod cross_implementation_wallet;
 pub mod dynamic_cell;
 pub mod failed_melt;
@@ -98,7 +97,6 @@ pub const NAMES: &[&str] = &[
     "nutshell-cln",
     "nutshell-postgres",
     "cdk-postgres",
-    "cross-cell-scheduler",
     "cdk-ldk",
     "ldk-server-processor",
     "bark-processor",
@@ -212,7 +210,6 @@ pub fn run(name: &str, context: &GateContext) -> Result<()> {
         "nutshell-cln" => nutshell_cln::run(context),
         "nutshell-postgres" => nutshell_postgres::run(context),
         "cdk-postgres" => cdk_postgres::run(context),
-        "cross-cell-scheduler" => cross_cell_scheduler::run(context),
         "cdk-ldk" => cdk_ldk::run(context, crate::postgres::enabled()),
         "ldk-server-processor" => ldk_server::run(context),
         "bark-processor" => bark::run(context),

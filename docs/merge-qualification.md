@@ -7,6 +7,24 @@ Every main SHA keeps its own run; only obsolete PR runs are cancelled. A failed
 qualification therefore also prevents the existing release-promotion validator
 from accepting that `Checks` run.
 
+GitHub sometimes cancels a job because no hosted runner took it, lately the
+macOS arm64 jobs. Such a job shows as cancelled with no runner and no steps,
+annotated "The job was not acquired by Runner of type hosted even after multiple
+attempts", and Merge qualification then fails. The `Rerun jobs without a runner`
+workflow (`scripts/rerun-unacquired.sh`) looks at each failed `Checks` run as it
+finishes, and sweeps the last day's failed runs every half hour. It reruns the
+failed jobs only when every job that did not pass, apart from Merge
+qualification, is one of those. A job that ran and failed is never rerun, so
+that run waits for a person. It also leaves fork runs, superseded pull request
+runs, runs that already have six attempts, and runs cancelled by hand, which
+lack that annotation. The gates do not change: Merge qualification still needs
+every one of its jobs to pass. To see what it would decide without rerunning
+anything:
+
+```sh
+bash scripts/rerun-unacquired.sh --dry-run osygy/proofstorm RUN_ID
+```
+
 The planner reads both platform catalogs. It enumerates preferred and supported
 versions and the experimental LDK, Bark and Spark processor relationships exposed by CDK. Plans
 record exact image sources, component versions, storage/authentication choices,

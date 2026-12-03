@@ -82,7 +82,8 @@ artifact per platform must match the run and its source SHA:
 Artifacts expire after 14 days; diagnostics after 7. **Re-run failed jobs** is
 enough after a lost runner or flake: jobs that passed keep their artifacts and
 show as passed in the new attempt, and a job that re-runs replaces its own
-artifact. The same holds for native qualification, whose receipts must match the
+artifact. A job that never got a runner is rerun this way automatically (see
+`docs/merge-qualification.md`). The same holds for native qualification, whose receipts must match the
 plan they were run from. Qualification's build and image artifacts expire after
 2 days, so re-run within that window or re-run all jobs. A missing Mac result
 never silently becomes a Linux-only release.

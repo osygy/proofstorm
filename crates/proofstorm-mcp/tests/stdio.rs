@@ -482,6 +482,7 @@ fn default_surface_exposes_the_complete_registry_without_manual_coordination() {
         .to_owned();
     assert!(instructions.contains("cell_up"));
     assert!(instructions.contains("{{name}}") && !instructions.contains("rivate transfer"));
+    assert!(instructions.contains("board_post") && instructions.contains("board_copy"));
 }
 
 fn assert_selectors_advertised(listed: &serde_json::Value) {

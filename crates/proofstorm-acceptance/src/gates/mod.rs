@@ -8,6 +8,7 @@ use crate::GateContext;
 pub mod agents;
 mod authentication;
 pub mod bark;
+pub mod board;
 mod candidate_bundle;
 mod candidate_isolation;
 mod candidate_source;
@@ -91,6 +92,7 @@ pub const NAMES: &[&str] = &[
     "cdk-wallet",
     "cocod-wallet",
     "whispers",
+    "board",
     "cocod-projection",
     "cdk-wallet-fees",
     "slice4",
@@ -203,6 +205,7 @@ pub fn run(name: &str, context: &GateContext) -> Result<()> {
         "cdk-cln" => cdk_cln::run(context),
         "cdk-wallet" => cdk_wallet::run(context),
         "whispers" => cocod_wallet::run_whispers(context),
+        "board" => board::run(context),
         "cocod-wallet" => cocod_wallet::run(context),
         "cocod-projection" => cocod_wallet::run_projection(context),
         "cdk-wallet-fees" => cdk_wallet::run_with_fee(context, 100),

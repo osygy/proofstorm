@@ -67,6 +67,9 @@ spec:
                       identityProvider:
                         nullable: true
                         type: string
+                      kind:
+                        nullable: true
+                        type: string
                       method:
                         enum:
                         - list
@@ -97,7 +100,13 @@ spec:
                             - lnd_invoice
                             type: string
                         type: object
+                      owner:
+                        nullable: true
+                        type: string
                       partitionOperationId:
+                        nullable: true
+                        type: string
+                      query:
                         nullable: true
                         type: string
                       raw:

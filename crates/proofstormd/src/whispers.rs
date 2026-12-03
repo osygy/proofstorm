@@ -9,7 +9,9 @@ use proofstorm_core::{
     whisper::{self, MAX_ARGUMENT_BYTES, Placement, WhisperInput, WhisperSave, WhisperShape},
 };
 use proofstorm_kube::{ComponentExecLiveAction, NativeExecutionRef};
-use proofstorm_transfer::{Audience, WhisperError, WhisperLimits, Whispers};
+use proofstorm_transfer::{
+    Audience, WhisperError, WhisperFilter, WhisperLimits, WhisperRecord, Whispers,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -318,12 +320,25 @@ const ANSWER_BYTES: usize = 12 * 1024;
 /// Most whispers one list page returns, however small they are.
 const LIST_PAGE: u32 = 200;
 
+/// How much one search reads: whispers, and value bytes decoded. A search that
+/// stops early names where the next call goes on, even after a page with no
+/// matches.
+#[derive(Debug, Clone, Copy)]
+struct Budget {
+    records: usize,
+    bytes: usize,
+}
+const SEARCH: Budget = Budget {
+    records: 1000,
+    bytes: 16 * 1024 * 1024,
+};
+/// Longest text a search looks for.
+const MAX_QUERY_CHARS: usize = 200;
+
 /// One list page from one more than a page of records: it stops at
 /// `LIST_PAGE` records or before its JSON passes `ANSWER_BYTES`, and names
 /// where the next page starts when more remain.
-fn list_page(
-    found: Vec<proofstorm_transfer::WhisperRecord>,
-) -> (Vec<proofstorm_transfer::WhisperRecord>, Option<String>) {
+fn list_page(found: Vec<WhisperRecord>) -> (Vec<WhisperRecord>, Option<String>) {
     let total = found.len();
     let mut page = Vec::new();
     let mut size = 64;
@@ -345,6 +360,106 @@ fn list_page(
 
 fn json_size(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |encoded| encoded.len())
+}
+
+/// What `whisper_peek` decodes from a value: kind, size, hash, amounts,
+/// networks, expiry, and a cashu token's mint, unit and locks.
+fn decoded(kind: &str, value: &[u8]) -> Value {
+    let mut facts = whisper::describe(value);
+    if kind == "cashu_token" {
+        facts["token"] = token_facts(value);
+    }
+    facts
+}
+
+/// Every scalar under `value`, by dotted path (array items by index).
+fn flatten(path: &str, value: &Value, fields: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                flatten(&format!("{path}.{key}"), value, fields);
+            }
+        }
+        Value::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                flatten(&format!("{path}.{index}"), value, fields);
+            }
+        }
+        Value::Null => {}
+        scalar => fields.push((path.to_owned(), scalar.clone())),
+    }
+}
+
+/// The fields of a whisper that contain `query`, ignoring case: its name,
+/// owner, kind, hash, who it is shared with, and its decoded facts. Never the
+/// value, nor the first and last characters a peek shows of it: a search over
+/// a value is a way to guess it.
+fn matched(record: &WhisperRecord, facts: &Value, query: &str) -> serde_json::Map<String, Value> {
+    let mut fields = vec![
+        ("name".to_owned(), json!(record.name)),
+        ("owner".to_owned(), json!(record.owner)),
+        ("kind".to_owned(), json!(record.kind)),
+        ("sha256".to_owned(), json!(record.sha256)),
+    ];
+    flatten("shared_with", &json!(record.shared_with), &mut fields);
+    for (key, value) in facts.as_object().into_iter().flatten() {
+        if !["kind", "bytes", "sha256", "starts_with", "ends_with"].contains(&key.as_str()) {
+            flatten(key, value, &mut fields);
+        }
+    }
+    let query = query.to_lowercase();
+    fields
+        .into_iter()
+        .filter(|(_, value)| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+                .to_lowercase()
+                .contains(&query)
+        })
+        .collect()
+}
+
+/// One page of the whispers `query` finds, each with the fields it was found
+/// in under `matched`. Values are decoded where they are kept and never leave.
+fn search(
+    store: &Whispers,
+    principal: &str,
+    filter: &WhisperFilter<'_>,
+    after: &str,
+    query: &str,
+    budget: Budget,
+) -> Result<Value, WhisperError> {
+    let mut page = Vec::new();
+    let mut size = 64;
+    let (mut read, mut bytes) = (0, 0);
+    let mut last = None;
+    let mut more = false;
+    store.scan(principal, filter, after, |record, value| {
+        if read == budget.records || (read > 0 && bytes + value.len() > budget.bytes) {
+            more = true;
+            return false;
+        }
+        let found = matched(&record, &decoded(&record.kind, value), query);
+        if !found.is_empty() {
+            let mut entry = json!(record);
+            entry["matched"] = Value::Object(found);
+            let entry_size = json_size(&entry) + 1;
+            if page.len() == LIST_PAGE as usize
+                || (size + entry_size > ANSWER_BYTES && !page.is_empty())
+            {
+                more = true;
+                return false;
+            }
+            size += entry_size;
+            page.push(entry);
+        }
+        read += 1;
+        bytes += value.len();
+        last = Some(record.name);
+        true
+    })?;
+    Ok(json!({"whispers": page, "next_after": if more { last } else { None }}))
 }
 
 /// Answer a list, peek or delete from the vault. No component runs.
@@ -432,12 +547,23 @@ fn answer(
     };
     match request.method {
         WhisperMethod::List => {
+            let filter = WhisperFilter {
+                kind: request.kind.as_deref(),
+                owner: request.owner.as_deref(),
+            };
+            let after = request.after.as_deref().unwrap_or("");
+            if let Some(query) = request.query.as_deref() {
+                if query.trim().is_empty() || query.chars().count() > MAX_QUERY_CHARS {
+                    return Err(refuse(
+                        "whisper_query_invalid",
+                        format!("query is 1 to {MAX_QUERY_CHARS} characters of text to find"),
+                    ));
+                }
+                return search(&store, principal, &filter, after, query, SEARCH)
+                    .map_err(|_| unavailable());
+            }
             let found = store
-                .list(
-                    principal,
-                    request.after.as_deref().unwrap_or(""),
-                    LIST_PAGE + 1,
-                )
+                .list(principal, &filter, after, LIST_PAGE + 1)
                 .map_err(|_| unavailable())?;
             let (page, next) = list_page(found);
             Ok(json!({"whispers": page, "next_after": next}))
@@ -450,11 +576,7 @@ fn answer(
                 Err(WhisperError::NotFound(_)) => return Err(not_found(&store, name)),
                 Err(_) => return Err(unavailable()),
             };
-            let mut facts = whisper::describe(&value);
-            if record.kind == "cashu_token" {
-                facts["token"] = token_facts(&value);
-            }
-            let mut content = json!({"whisper": record, "facts": facts});
+            let mut content = json!({"whisper": record, "facts": decoded(&record.kind, &value)});
             if request.raw {
                 let text = std::str::from_utf8(&value).map_err(|_| {
                     refuse(
@@ -580,8 +702,9 @@ mod tests {
 
     #[test]
     fn list_pages_fit_the_answer_size_and_say_where_to_continue() {
-        let record = |i: usize| proofstorm_transfer::WhisperRecord {
+        let record = |i: usize| WhisperRecord {
             name: format!("page-whisper-{i:04}"),
+            owner: "seat-07".into(),
             mine: true,
             shared: false,
             shared_with: Vec::new(),
@@ -607,5 +730,132 @@ mod tests {
     #[test]
     fn token_facts_decode_without_secrets() {
         assert_eq!(token_facts(b"cashuBnotatoken"), json!({"decoded": false}));
+    }
+
+    /// A vault holding alice's cell-wide token and private address, and bob's
+    /// note shared with alice.
+    fn vault() -> (tempfile::TempDir, Whispers) {
+        // NUT-00's test vector: 1 sat from http://localhost:3338, memo "Thank you".
+        const TOKEN: &str = "cashuBpGF0gaJhaUgArSaMTR9YJmFwgaNhYQFhc3hAOWE2ZGJiODQ3YmQyMzJiYTc2ZGIwZGYxOTcyMTZiMjlkM2I4Y2MxNDU1M2NkMjc4MjdmYzFjYzk0MmZlZGI0ZWFjWCEDhhhUP_trhpXfStS6vN6So0qWvc2X3O4NfM-Y1HISZ5JhZGlUaGFuayB5b3VhbXVodHRwOi8vbG9jYWxob3N0OjMzMzhhdWNzYXQ=";
+        const ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Whispers::open(
+            &root.path().join("cell"),
+            "workspace",
+            "cell",
+            WhisperLimits::default(),
+        )
+        .unwrap();
+        let to_alice = Audience::Agents(BTreeSet::from(["alice".to_owned()]));
+        for (owner, name, audience, kind, value) in [
+            ("alice", "tok", Audience::Cell, "cashu_token", TOKEN),
+            ("alice", "addr", Audience::Owner, "bitcoin_address", ADDRESS),
+            (
+                "bob",
+                "note",
+                to_alice,
+                "text",
+                "the recovery words are here",
+            ),
+        ] {
+            store
+                .save(owner, name, &audience, kind, "op", value.as_bytes())
+                .unwrap();
+        }
+        (root, store)
+    }
+
+    /// Each hit's name and the fields it was found in.
+    fn hits(found: &Value) -> Vec<(String, Value)> {
+        found["whispers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| {
+                (
+                    hit["name"].as_str().unwrap().to_owned(),
+                    hit["matched"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn hit(name: &str, matched: Value) -> (String, Value) {
+        (name.to_owned(), matched)
+    }
+
+    #[test]
+    fn searches_find_names_and_decoded_facts_never_values() {
+        let (_root, store) = vault();
+        let all = WhisperFilter::default();
+        let find = |principal: &str, filter: &WhisperFilter<'_>, query: &str| {
+            hits(&search(&store, principal, filter, "", query, SEARCH).unwrap())
+        };
+        // Decoded facts, ignoring case: a token's mint and memo, an address's network.
+        assert_eq!(
+            find("alice", &all, "LOCALHOST:3338"),
+            [hit("tok", json!({"token.mint": "http://localhost:3338"}))]
+        );
+        assert_eq!(
+            find("alice", &all, "thank you"),
+            [hit("tok", json!({"token.memo": "Thank you"}))]
+        );
+        assert_eq!(
+            find("alice", &all, "regtest"),
+            [hit("addr", json!({"address.network": "regtest"}))]
+        );
+        // Owners and audiences; only whispers the caller can use.
+        assert_eq!(
+            find("bob", &all, "alice"),
+            [
+                hit("note", json!({"shared_with.0": "alice"})),
+                hit("tok", json!({"owner": "alice"}))
+            ]
+        );
+        assert!(
+            find("bob", &all, "regtest").is_empty(),
+            "addr is alice's own"
+        );
+        let text = WhisperFilter {
+            kind: Some("text"),
+            owner: None,
+        };
+        assert_eq!(find("alice", &text, "alice").len(), 1);
+        // Never values, nor the characters a peek shows of them.
+        for value in ["recovery", "cashuB", "pGF0gaJh", "NzYXQ=", "bcrt1q", "t080"] {
+            assert!(find("alice", &all, value).is_empty(), "{value} matched");
+        }
+    }
+
+    #[test]
+    fn searches_read_a_bounded_number_and_say_where_to_go_on() {
+        let (_root, store) = vault();
+        let all = WhisperFilter::default();
+        let one = Budget {
+            records: 1,
+            bytes: usize::MAX,
+        };
+        let mut cursors = Vec::new();
+        let mut after = String::new();
+        loop {
+            let found = search(&store, "alice", &all, &after, "nothing", one).unwrap();
+            assert!(hits(&found).is_empty());
+            let Some(next) = found["next_after"].as_str() else {
+                break;
+            };
+            after = next.to_owned();
+            cursors.push(after.clone());
+        }
+        assert_eq!(cursors, ["addr", "note"], "empty pages go on; tok is last");
+        let small = Budget {
+            records: 1000,
+            bytes: 1,
+        };
+        let found = search(&store, "alice", &all, "", "a", small).unwrap();
+        assert_eq!(
+            (hits(&found).len(), found["next_after"].clone()),
+            (1, json!("addr")),
+            "the first value is always read, the byte budget stops the next"
+        );
     }
 }

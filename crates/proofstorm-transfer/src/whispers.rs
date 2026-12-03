@@ -66,6 +66,8 @@ pub const MAX_AUDIENCE: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WhisperRecord {
     pub name: String,
+    /// The agent that saved it.
+    pub owner: String,
     pub mine: bool,
     pub shared: bool,
     /// The agents it is shared with by name; empty when it is the whole cell's
@@ -79,6 +81,13 @@ pub struct WhisperRecord {
     pub saved_by_operation: String,
     pub uses: u64,
     pub revealed: bool,
+}
+
+/// Which whispers a listing keeps besides visibility: `None` keeps all.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WhisperFilter<'a> {
+    pub kind: Option<&'a str>,
+    pub owner: Option<&'a str>,
 }
 
 pub struct Whispers {
@@ -98,6 +107,9 @@ const VISIBLE: &str = "(owner=?1 OR (shared=1 AND (
                 WHERE a.owner=whispers.owner AND a.name=whispers.name)
     OR EXISTS (SELECT 1 FROM whisper_audience a
                WHERE a.owner=whispers.owner AND a.name=whispers.name AND a.principal=?1))))";
+
+/// Rows after name `?2` that match a [`WhisperFilter`] in `?3` (kind) and `?4` (owner).
+const AFTER: &str = "name>?2 AND (?3 IS NULL OR kind=?3) AND (?4 IS NULL OR owner=?4)";
 
 /// SQLite stores integers as i64; every count and size here is non-negative.
 fn unsigned(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
@@ -153,9 +165,11 @@ fn record(principal: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<WhisperR
         .map(|names| names.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
     shared_with.sort();
+    let owner: String = row.get(1)?;
     Ok(WhisperRecord {
         name: row.get(0)?,
-        mine: row.get::<_, String>(1)? == principal,
+        mine: owner == principal,
+        owner,
         shared: row.get(2)?,
         shared_with,
         kind: row.get(3)?,
@@ -399,22 +413,63 @@ impl Whispers {
             .map_err(storage)
     }
 
-    /// Whispers the caller can use, by name, after `after`.
-    pub fn list(&self, principal: &str, after: &str, limit: u32) -> Result<Vec<WhisperRecord>> {
+    /// Whispers the caller can use that `filter` keeps, by name, after `after`.
+    pub fn list(
+        &self,
+        principal: &str,
+        filter: &WhisperFilter<'_>,
+        after: &str,
+        limit: u32,
+    ) -> Result<Vec<WhisperRecord>> {
         let mut statement = self
             .db
             .prepare(&format!(
-                "SELECT {COLUMNS} FROM whispers WHERE {VISIBLE} AND name>?2
-                 ORDER BY name, owner=?1 DESC LIMIT ?3"
+                "SELECT {COLUMNS} FROM whispers WHERE {VISIBLE} AND {AFTER}
+                 ORDER BY name, owner=?1 DESC LIMIT ?5"
             ))
             .map_err(storage)?;
         statement
-            .query_map(params![principal, after, limit], |row| {
-                record(principal, row)
-            })
+            .query_map(
+                params![principal, after, filter.kind, filter.owner, limit],
+                |row| record(principal, row),
+            )
             .map_err(storage)?
             .collect::<std::result::Result<_, _>>()
             .map_err(storage)
+    }
+
+    /// The same whispers as [`Whispers::list`], each lent with its value to
+    /// `visit` until it returns false: a search reads values where they are
+    /// kept, one at a time. Reading changes nothing.
+    pub fn scan(
+        &self,
+        principal: &str,
+        filter: &WhisperFilter<'_>,
+        after: &str,
+        mut visit: impl FnMut(WhisperRecord, &[u8]) -> bool,
+    ) -> Result<()> {
+        let mut statement = self
+            .db
+            .prepare(&format!(
+                "SELECT {COLUMNS}, body FROM whispers WHERE {VISIBLE} AND {AFTER}
+                 ORDER BY name, owner=?1 DESC"
+            ))
+            .map_err(storage)?;
+        let mut rows = statement
+            .query(params![principal, after, filter.kind, filter.owner])
+            .map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let found = record(principal, row).map_err(storage)?;
+            let value = row
+                .get_ref(11)
+                .map_err(storage)?
+                .as_blob()
+                .map_err(storage)?;
+            if !visit(found, value) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// One whisper and its value. `reveal` records that the agent saw the raw value.
@@ -527,6 +582,12 @@ impl Whispers {
 mod tests {
     use super::*;
 
+    /// Everything `principal` can use, first page.
+    fn listing(w: &Whispers, principal: &str) -> Vec<WhisperRecord> {
+        w.list(principal, &WhisperFilter::default(), "", 10)
+            .unwrap()
+    }
+
     fn store(limits: WhisperLimits) -> (tempfile::TempDir, Whispers) {
         let root = tempfile::tempdir().unwrap();
         let whispers =
@@ -570,7 +631,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            names(w.list("bob", "", 10).unwrap()),
+            names(listing(&w, "bob")),
             [("inv".to_owned(), false), ("tok".to_owned(), true)]
         );
         let values = w
@@ -582,14 +643,10 @@ mod tests {
             w.resolve("carol", &BTreeSet::from(["tok".into(), "zzz".into()])),
             Err(WhisperError::NotFound(vec!["tok".into(), "zzz".into()]))
         );
-        assert_eq!(
-            w.list("alice", "", 10).unwrap()[0].uses,
-            0,
-            "resolving is a read"
-        );
+        assert_eq!(listing(&w, "alice")[0].uses, 0, "resolving is a read");
         w.used("bob", &BTreeSet::from(["tok".into(), "inv".into()]))
             .unwrap();
-        let alice = w.list("alice", "", 10).unwrap();
+        let alice = listing(&w, "alice");
         assert_eq!((alice[0].name.as_str(), alice[0].uses), ("inv", 1));
         assert_eq!(
             (alice[1].name.as_str(), alice[1].uses),
@@ -648,7 +705,7 @@ mod tests {
             w.resolve("carol", &one("tok")),
             Err(WhisperError::NotFound(vec!["tok".into()]))
         );
-        assert!(w.list("carol", "", 10).unwrap().is_empty());
+        assert!(listing(&w, "carol").is_empty());
         assert!(w.closest("carol", "tok").unwrap().is_empty());
         assert_eq!(
             w.read("carol", "tok", true),
@@ -663,19 +720,15 @@ mod tests {
             w.delete("bob", "tok"),
             Err(WhisperError::NotOwner("tok".into()))
         );
-        let listed = w.list("bob", "", 10).unwrap();
+        let listed = listing(&w, "bob");
         assert_eq!(
             (listed.len(), listed[0].mine, listed[0].shared_with.clone()),
             (1, false, vec!["bob".to_owned()])
         );
         w.used("carol", &one("tok")).unwrap();
-        assert_eq!(
-            w.list("alice", "", 10).unwrap()[0].uses,
-            0,
-            "carol used nothing"
-        );
+        assert_eq!(listing(&w, "alice")[0].uses, 0, "carol used nothing");
         w.used("bob", &one("tok")).unwrap();
-        assert_eq!(w.list("alice", "", 10).unwrap()[0].uses, 1);
+        assert_eq!(listing(&w, "alice")[0].uses, 1);
 
         // A name shared with some agents is still unique in the cell.
         assert_eq!(
@@ -766,5 +819,100 @@ mod tests {
         assert_eq!(value, b"1234567");
         assert!(seen.revealed && seen.mine);
         assert_eq!(w.closest("a", "xx").unwrap(), ["x", "z"]);
+    }
+
+    #[test]
+    fn listings_filter_by_kind_and_owner_and_scans_lend_values_in_order() {
+        let (_root, mut w) = store(WhisperLimits::default());
+        w.save(
+            "alice",
+            "a-tok",
+            &Audience::Cell,
+            "cashu_token",
+            "op-1",
+            b"t1",
+        )
+        .unwrap();
+        w.save("alice", "b-inv", &Audience::Owner, "bolt11", "op-2", b"i1")
+            .unwrap();
+        w.save(
+            "bob",
+            "c-tok",
+            &Audience::Cell,
+            "cashu_token",
+            "op-3",
+            b"t2",
+        )
+        .unwrap();
+        w.save(
+            "bob",
+            "d-tok",
+            &Audience::Owner,
+            "cashu_token",
+            "op-4",
+            b"t3",
+        )
+        .unwrap();
+        let names = |filter: WhisperFilter<'_>| {
+            w.list("alice", &filter, "", 10)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.name, r.owner))
+                .collect::<Vec<_>>()
+        };
+        let pair = |name: &str, owner: &str| (name.to_owned(), owner.to_owned());
+        assert_eq!(
+            names(WhisperFilter::default()),
+            [
+                pair("a-tok", "alice"),
+                pair("b-inv", "alice"),
+                pair("c-tok", "bob")
+            ],
+            "bob's own d-tok stays his"
+        );
+        let tokens = WhisperFilter {
+            kind: Some("cashu_token"),
+            owner: None,
+        };
+        assert_eq!(
+            names(tokens),
+            [pair("a-tok", "alice"), pair("c-tok", "bob")]
+        );
+        let bobs = WhisperFilter {
+            kind: None,
+            owner: Some("bob"),
+        };
+        assert_eq!(names(bobs), [pair("c-tok", "bob")]);
+
+        let mut seen = Vec::new();
+        w.scan(
+            "alice",
+            &WhisperFilter::default(),
+            "a-tok",
+            |record, value| {
+                seen.push((record.name, value.to_vec()));
+                seen.is_empty()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            seen,
+            [("b-inv".to_owned(), b"i1".to_vec())],
+            "after a-tok, stopping when told"
+        );
+        let mut all = Vec::new();
+        w.scan("alice", &tokens, "", |record, value| {
+            all.push((record.name, value.to_vec()));
+            true
+        })
+        .unwrap();
+        assert_eq!(
+            all,
+            [
+                ("a-tok".to_owned(), b"t1".to_vec()),
+                ("c-tok".to_owned(), b"t2".to_vec())
+            ]
+        );
+        assert_eq!(listing(&w, "alice")[0].uses, 0, "scanning is a read");
     }
 }

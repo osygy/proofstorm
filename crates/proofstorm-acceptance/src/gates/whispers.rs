@@ -1,6 +1,7 @@
 //! Whispers on a live cell: a large value kept across a controller restart,
 //! refusals before anything runs, and real Lightning and Cashu moves where no
-//! value is ever retyped or returned. Every saved gate file is checked for leaks.
+//! value is ever retyped or returned; searches find decoded facts, never values.
+//! Every saved gate file is checked for leaks.
 use super::cocod_wallet::{balance, coco, native, operation, private, restart, start_session};
 use crate::{GateContext, McpClient, cell};
 use anyhow::{Result, bail};
@@ -75,6 +76,60 @@ fn listed<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
         .as_array()
         .and_then(|items| items.iter().find(|item| item["name"] == name))
         .ok_or_else(|| anyhow::anyhow!("whisper {name} not listed: {list}"))
+}
+
+/// `whisper_list`'s query finds the facts a peek decodes, through the cell
+/// action's schema and the controller, and never a value or its peeked ends.
+fn searches(client: &mut McpClient, directory: &Path) -> Result<()> {
+    let tokens = tool(
+        client,
+        directory,
+        "search-mint",
+        "whisper_list",
+        json!({"kind":"cashu_token","query":"MINT:3338"}),
+    )?;
+    for name in ["out", "back"] {
+        let item = listed(&tokens, name)?;
+        if !item["matched"]["token.mint"]
+            .as_str()
+            .is_some_and(|mint| mint.contains("mint:3338"))
+        {
+            bail!("search did not find {name}'s mint: {item}");
+        }
+    }
+    if listed(&tokens, "inv").is_ok() {
+        bail!("the kind filter kept an invoice: {tokens}");
+    }
+    let invoices = tool(
+        client,
+        directory,
+        "search-invoice",
+        "whisper_list",
+        json!({"kind":"bolt11","query":"5000000"}),
+    )?;
+    let inv = listed(&invoices, "inv")?;
+    if inv["matched"]["invoice.amount_msat"] != 5_000_000 {
+        bail!("search did not find the invoice amount: {inv}");
+    }
+    for (id, query) in [
+        ("search-value", "custody-canary"),
+        ("search-ends", "cashuB"),
+    ] {
+        let found = tool(
+            client,
+            directory,
+            id,
+            "whisper_list",
+            json!({"query": query}),
+        )?;
+        if found["whispers"]
+            .as_array()
+            .is_none_or(|items| !items.is_empty())
+        {
+            bail!("a search for {query:?} reached a whisper value: {found}");
+        }
+    }
+    Ok(())
 }
 
 fn restart_controller(context: &GateContext, directory: &Path) -> Result<()> {
@@ -379,6 +434,7 @@ pub fn exercise(
             bail!("whisper {name} use record differs: {item}");
         }
     }
+    searches(client, directory)?;
     // No saved gate file holds a whisper value: the canary, a token body past
     // its peeked first characters, or the invoice past its network prefix.
     for entry in std::fs::read_dir(directory)? {

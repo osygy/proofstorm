@@ -149,6 +149,20 @@ pub struct WhisperListRequest {
     /// Continue after this whisper name: the previous page's `next_after`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// Only this kind: `cashu_token`, `bolt11`, `bolt12`, `bitcoin_address`,
+    /// `pubkey`, `hex32`, `text` or `binary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Only whispers this agent saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Text to find, ignoring case, in each whisper's name, owner, kind, hash,
+    /// who it is shared with, and the facts `whisper_peek` decodes (a token's
+    /// mint, unit and amount; an invoice's amount, network and expiry; an
+    /// address's network). Never in values. Each hit lists the fields it was
+    /// found in under `matched`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1441,7 +1455,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "whisper_list",
-        description = "List the whispers you can use in a cell: your own and those shared with you (with the whole cell, or with you by name), with kind, size, hash, who it is shared with, uses and whether a raw peek revealed them. Never their values. Pass next_after as after for the next page."
+        description = "List the whispers you can use in a cell: your own and those shared with you (with the whole cell, or with you by name), with owner, kind, size, hash, who it is shared with, uses and whether a raw peek revealed them. Never their values. Filter by kind or owner. query finds text in names, owners and the facts whisper_peek decodes (a token's mint or amount, an invoice's network), never in values; it reads at most 1000 whispers per call. Pass next_after as after for the next page, even after an empty one."
     )]
     async fn proofstorm_whisper_list(
         &self,
@@ -1454,6 +1468,9 @@ impl ProofstormMcp {
                 whisper_name: None,
                 raw: false,
                 after: request.after,
+                kind: request.kind,
+                owner: request.owner,
+                query: request.query,
             },
         )
         .await
@@ -1474,6 +1491,9 @@ impl ProofstormMcp {
                 whisper_name: Some(request.whisper),
                 raw: request.raw,
                 after: None,
+                kind: None,
+                owner: None,
+                query: None,
             },
         )
         .await
@@ -1494,6 +1514,9 @@ impl ProofstormMcp {
                 whisper_name: Some(request.whisper),
                 raw: false,
                 after: None,
+                kind: None,
+                owner: None,
+                query: None,
             },
         )
         .await

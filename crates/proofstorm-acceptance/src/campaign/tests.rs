@@ -95,11 +95,11 @@ fn addition_receipt(plan: &Plan, entry: &Entry, model: bool, mode: &str) {
     save(&work.join("preservation-after.json"), &after).unwrap();
     let path = work.join("acceptance.json");
     let mut acceptance = read(&path).unwrap();
-    acceptance["preservation_policy"] = json!(crate::preservation::ADDITIONS_POLICY);
-    acceptance["preservation_additions"] = json!({"containers":1,"networks":0,"volumes":0});
+    acceptance["preservation_policy"] = json!(crate::preservation::POLICY);
+    acceptance["shared_host_activity"] = json!({"containers":{"added":1,"removed":0,"changed":0}});
     match mode {
         "cleanup-failed" => acceptance["cleanup"] = json!("failed"),
-        "wrong-count" => acceptance["preservation_additions"]["containers"] = json!(0),
+        "wrong-count" => acceptance["shared_host_activity"]["containers"]["added"] = json!(0),
         "unknown-policy" => acceptance["preservation_policy"] = json!("unknown"),
         "legacy" => {
             acceptance
@@ -226,9 +226,12 @@ fn shared_host_activity_is_rechecked_and_does_not_relax_cleanup_or_ownership() {
                     "wrong-count" => {
                         acceptance["shared_host_activity"]["containers"]["removed"] = json!(0);
                     }
+                    // Receipts without a policy compare everything.
                     "legacy" => {
-                        acceptance["preservation_policy"] =
-                            json!(crate::preservation::ADDITIONS_POLICY);
+                        acceptance
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("preservation_policy");
                     }
                     _ => {}
                 }

@@ -4,43 +4,61 @@ fn resource(name: &str) -> Value {
     json!({"name":name,"owner":null,"cluster":"","created":"original","driver":"local"})
 }
 
+fn container(name: &str, owner: Option<&str>, cluster: &str) -> Value {
+    json!({"name":name,"owner":owner,"cluster":cluster,"running":true,"restarting":false,"started":"original","restarts":1,"mounts":[],"networks":{}})
+}
+
+/// A Proofstorm installation already running (like the dev runtime), beside
+/// another project's containers, network and volume.
 fn inventory() -> Value {
+    let owned = |name: &str| json!({"name":name,"owner":"live","cluster":"proofstorm-live","created":"original","driver":"local"});
     json!({"format_version":2,
-        "containers":{"existing":{"name":"/existing","owner":null,"cluster":"","running":true,"started":"original","restarts":1,"mounts":[],"networks":{}}},
-        "networks":{"network-id":resource("existing-network")},
-        "volumes":{"existing-volume":resource("existing-volume")},
+        "containers":{
+            "live":container("/k3d-proofstorm-live-server", Some("live"), "proofstorm-live"),
+            "orchard":container("/orchard", None, "")},
+        "networks":{"live-net":owned("k3d-proofstorm-live"),"orchard-net":resource("orchard-net")},
+        "volumes":{"live-volume":owned("k3d-proofstorm-live-images"),"orchard-data":resource("orchard-data")},
         "configuration_sha256":{"config":"original"}})
 }
 
 #[test]
-fn unrelated_additions_are_counted_without_changing_either_inventory() {
+fn other_projects_can_restart_rebuild_or_vanish_and_are_only_reported() {
     let before = inventory();
     let mut after = before.clone();
-    for kind in ["containers", "networks", "volumes"] {
-        after[kind]["new"] = resource("other-compose-service");
-    }
+    after["containers"]["orchard"]["restarts"] = json!(2);
+    after["containers"]["orchard"]["started"] = json!("later");
+    after["containers"]["new"] = container("/orchard-wallet", None, "");
+    after["networks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("orchard-net");
+    after["volumes"]["orchard-data"]["created"] = json!("recreated");
     let retained = after.clone();
     assert_eq!(
         verify_run(&before, &after, &json!({})).unwrap(),
-        json!({"containers":1,"networks":1,"volumes":1})
+        json!({
+        "containers":{"added":1,"removed":0,"changed":1},
+        "networks":{"added":0,"removed":1,"changed":0},
+        "volumes":{"added":0,"removed":0,"changed":1}})
     );
     assert_eq!(after, retained);
     assert!(verify_with_exclusions(&before, &after, &json!({})).is_err());
-    // Additions while collecting the baseline are also allowed and retained.
-    assert_eq!(exclusions(&before, &after, None).unwrap(), json!({}));
+    // The same activity while collecting the baseline is allowed too.
+    exclusions(&before, &after, None).unwrap();
+    assert_eq!(verify_run(&before, &before, &json!({})).unwrap(), json!({}));
 }
 
 #[test]
-fn unrelated_additions_never_hide_existing_changes_removal_or_replacement() {
+fn proofstorm_resources_and_checked_files_stay_strict() {
     let before = inventory();
     for pointer in [
-        "/containers/existing/running",
-        "/containers/existing/mounts",
-        "/containers/existing/networks",
-        "/containers/existing/owner",
-        "/networks/network-id/owner",
-        "/networks/network-id/created",
-        "/volumes/existing-volume/created",
+        "/containers/live/running",
+        "/containers/live/mounts",
+        "/containers/live/networks",
+        "/containers/live/owner",
+        "/networks/live-net/owner",
+        "/networks/live-net/created",
+        "/volumes/live-volume/created",
         "/configuration_sha256/config",
     ] {
         let mut after = before.clone();
@@ -52,9 +70,9 @@ fn unrelated_additions_never_hide_existing_changes_removal_or_replacement() {
         );
     }
     for (kind, id) in [
-        ("containers", "existing"),
-        ("networks", "network-id"),
-        ("volumes", "existing-volume"),
+        ("containers", "live"),
+        ("networks", "live-net"),
+        ("volumes", "live-volume"),
     ] {
         let mut after = before.clone();
         let original = after[kind].as_object_mut().unwrap().remove(id).unwrap();
@@ -62,6 +80,11 @@ fn unrelated_additions_never_hide_existing_changes_removal_or_replacement() {
         after[kind]["replacement"] = original;
         assert!(verify_run(&before, &after, &json!({})).is_err());
     }
+    // Dropping the label or the reserved name never turns a Proofstorm
+    // resource into another project's.
+    let mut after = before.clone();
+    after["containers"]["live"] = container("/renamed", None, "");
+    assert!(verify_run(&before, &after, &json!({})).is_err());
 }
 
 #[test]
@@ -108,15 +131,24 @@ fn missing_or_invalid_ownership_cannot_mean_unrelated() {
 fn lifecycle_exclusions_still_require_prior_observation() {
     let first = inventory();
     let mut before = first.clone();
-    before["containers"]["existing"]["restarts"] = json!(2);
+    before["containers"]["live"]["restarts"] = json!(2);
     let excluded = exclusions(&first, &before, None).unwrap();
     let mut after = before.clone();
-    after["containers"]["existing"]["restarts"] = json!(3);
+    after["containers"]["live"]["restarts"] = json!(3);
     after["volumes"]["new"] = resource("other-volume");
     assert!(verify_run(&before, &after, &json!({})).is_err());
     verify_run(&before, &after, &excluded).unwrap();
-    after["containers"]["existing"]["running"] = json!(false);
+    after["containers"]["live"]["running"] = json!(false);
     assert!(verify_run(&before, &after, &excluded).is_err());
+}
+
+#[test]
+fn only_proofstorm_containers_hold_up_the_baseline() {
+    let mut first = inventory();
+    first["containers"]["orchard"]["restarting"] = json!(true);
+    assert!(!awaiting_restart(&first, &first));
+    first["containers"]["live"]["restarting"] = json!(true);
+    assert!(awaiting_restart(&first, &first));
 }
 
 #[test]
@@ -136,7 +168,7 @@ fn live_ownership_inventory_matches_the_docker_inspect_schema() {
     let observed = snapshot(None).unwrap();
     assert_eq!(
         verify_run(&observed, &observed, &json!({})).unwrap(),
-        json!({"containers":0,"networks":0,"volumes":0})
+        json!({})
     );
     for kind in ["containers", "networks", "volumes"] {
         for resource in observed[kind].as_object().unwrap().values() {

@@ -105,7 +105,8 @@ installer or update channel.
 
 Each live case owns a disposable installation. Its fixture must instantiate all
 planned component versions. The runner checks teardown and compares preexisting
-resources before and after execution. Failures and preservation drift are not
+Proofstorm resources and checked files before and after execution; other
+projects' Docker resources are only reported. Failures and preservation drift are not
 waived. The verifier requires exactly one successful receipt per required case,
 bound to the commit, catalog, plan, architecture, workflow run and attempt.
 Failed, missing, duplicate, skipped or stale evidence cannot qualify a merge.

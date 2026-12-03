@@ -122,28 +122,23 @@ fn verify_preservation(work: &Path, acceptance: &Value) -> Result<()> {
     let before = regular_read(&work.join("preservation-before.json"))?;
     let after = regular_read(&work.join("preservation-after.json"))?;
     let excluded = &acceptance["preservation_exclusions"];
-    match acceptance["preservation_policy"].as_str() {
+    let activity = match acceptance["preservation_policy"].as_str() {
         Some(crate::preservation::shared::POLICY) => {
-            let activity = crate::preservation::shared::verify(&before, &after, excluded)?;
-            ensure!(
-                acceptance["shared_host_activity"] == activity,
-                "shared host activity report differs from observed inventory"
-            );
-            Ok(())
+            crate::preservation::shared::verify(&before, &after, excluded)?
         }
-        Some(crate::preservation::ADDITIONS_POLICY) => {
-            let additions = crate::preservation::verify_run(&before, &after, excluded)?;
-            ensure!(
-                acceptance["preservation_additions"] == additions,
-                "preservation addition report differs from observed inventory"
-            );
-            Ok(())
+        Some(crate::preservation::POLICY) => {
+            crate::preservation::verify_run(&before, &after, excluded)?
         }
         None if acceptance["preservation_policy"].is_null() => {
-            crate::preservation::verify_with_exclusions(&before, &after, excluded)
+            return crate::preservation::verify_with_exclusions(&before, &after, excluded);
         }
         _ => anyhow::bail!("unknown preservation policy"),
-    }
+    };
+    ensure!(
+        acceptance["shared_host_activity"] == activity,
+        "shared host activity report differs from observed inventory"
+    );
+    Ok(())
 }
 
 fn safe_setup_failure(work: &Path, acceptance: &Value) -> Result<()> {

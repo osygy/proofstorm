@@ -150,9 +150,11 @@ can affect elapsed time through resource contention; timing stays end-to-end,
 with no invented correction or automatic score penalty for background activity.
 Frozen source, binaries and task contracts still cannot change mid-campaign.
 
-Non-benchmark acceptance gates keep the stricter `report-unowned-additions-v1`
-policy. Historical receipts retain their original policies and grades; they are
-not silently reclassified under the shared-host policy.
+Other acceptance gates use `report-unrelated-docker-v1`: the same Docker rule
+(other projects' resources are reported, Proofstorm's stay strict), but personal
+configuration is compared, Claude Code's by its MCP server maps. Historical
+receipts retain their original policies and grades; they are not silently
+reclassified under the shared-host policy.
 
 ## Pinned tool transfers
 

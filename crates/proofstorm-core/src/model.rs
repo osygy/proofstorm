@@ -46,6 +46,12 @@ pub enum Capability {
     // Read a cell's activity: every agent's recorded actions, in sequence.
     #[serde(rename = "activity.read")]
     ActivityRead,
+    // Post on a cell's board, to the audience the post names.
+    #[serde(rename = "board.post")]
+    BoardPost,
+    // List, search and read the posts on a cell's board shared with you.
+    #[serde(rename = "board.read")]
+    BoardRead,
     #[serde(rename = "cell.operate")]
     CellOperate,
     #[serde(rename = "action.cancel")]

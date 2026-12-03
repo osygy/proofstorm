@@ -17,6 +17,8 @@
         "cell.close",
         "cell.connect",
         "activity.read",
+        "board.post",
+        "board.read",
         "cell.operate",
         "action.cancel",
         "topology.inspect",

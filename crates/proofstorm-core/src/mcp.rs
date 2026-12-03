@@ -91,6 +91,10 @@ pub const TOOLS: &[PublicTool] = &[
     tool!("whisper_list", true, [ComponentExecLive, ArtifactRead]),
     tool!("whisper_peek", true, [ComponentExecLive, ArtifactRead]),
     tool!("whisper_delete", true, [ComponentExecLive, ArtifactRead]),
+    tool!("board_post", false, [BoardPost]),
+    tool!("board_list", false, [BoardRead]),
+    tool!("board_search", false, [BoardRead]),
+    tool!("board_read", false, [BoardRead]),
     tool!("cell_sync", true, [CellStatus, ArtifactRead, ActivityRead]),
     tool!(
         "activity_search",

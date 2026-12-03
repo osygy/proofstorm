@@ -247,6 +247,8 @@ impl Store {
         }
         for table in [
             "workspace_evidence",
+            "board_audience",
+            "board_posts",
             "actions",
             "cell_updates",
             "cell_update_state",

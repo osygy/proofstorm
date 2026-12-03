@@ -7,6 +7,7 @@ mod environment;
 pub use environment::{EnvironmentEntry, PendingObservationPage};
 mod export;
 pub use export::{CellExport, STILL_RUNNING_LIMIT};
+pub mod board;
 mod onboarding;
 mod previews;
 mod workspace_evidence;
@@ -136,13 +137,15 @@ pub enum StoreError {
     },
     #[error("this store is from an earlier release; run storm setup --recreate")]
     EarlierRelease,
+    #[error("{code}: {message}")]
+    Board { code: &'static str, message: String },
 }
 
 impl StoreError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::CellUpdate { code, .. } => code,
+            Self::CellUpdate { code, .. } | Self::Board { code, .. } => code,
             Self::Io(_)
             | Self::Database(_)
             | Self::Serialization(_)
@@ -332,6 +335,7 @@ impl Store {
         updates::initialize_schema(&connection)?;
         previews::initialize_schema(&connection)?;
         workspace_evidence::initialize_schema(&connection)?;
+        board::initialize_schema(&connection)?;
         lifecycle::initialize_schema(&connection)?;
         connection_ports::initialize_schema(&connection)?;
         Ok(Self {

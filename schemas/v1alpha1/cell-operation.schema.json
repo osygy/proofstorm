@@ -61,7 +61,9 @@
         "authentication_conformance",
         "authentication_protected_spend",
         "authentication_replay",
-        "workspace_capture"
+        "workspace_capture",
+        "board_post",
+        "board_read"
       ],
       "type": "string"
     },

@@ -113,6 +113,7 @@ pub mod native;
 pub mod native_settings;
 pub mod workspace;
 
+pub mod board;
 pub mod whisper;
 
 pub mod mcp;

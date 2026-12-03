@@ -1,5 +1,7 @@
 #[cfg(test)]
 use proofstorm_core::default_catalog;
+#[cfg(test)]
+mod board_tests;
 mod directories;
 #[cfg(test)]
 mod surface_tests;
@@ -21,6 +23,8 @@ pub use cell_input::{AddLinkInput, AuthoredCellSpec, CellFile, CellInput};
 mod cell_search;
 pub use cell_search::{CellSearchRequest, CellSearchResult, CellSearchSection};
 mod activity_search;
+mod board;
+pub use board::{BoardListRequest, BoardPostRequest, BoardReadRequest, BoardSearchRequest};
 mod cell_inspect;
 mod cell_sync;
 pub use cell_inspect::CellInspectRequest;
@@ -706,6 +710,14 @@ impl ProofstormMcp {
             .map_err(store_error)
     }
 
+    fn board(&self) -> board::Caller<'_> {
+        board::Caller {
+            store: &self.store,
+            workspace: &self.workspace,
+            principal: &self.principal,
+        }
+    }
+
     fn authorize_all(&self, capabilities: &[Capability]) -> Result<(), ErrorData> {
         for capability in capabilities {
             self.authorize(*capability)?;
@@ -1383,7 +1395,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "component_logs",
-        description = "Read current/previous logs, selecting a blocking initializer first. Reports log availability and serving pods. Works while unready; run/session attribution is automatic"
+        description = "Read current/previous logs, selecting a blocking initializer first. Reports log availability and serving pods. Works while unready; the read is recorded in the cell's activity as yours"
     )]
     async fn proofstorm_component_logs(
         &self,
@@ -1486,6 +1498,50 @@ impl ProofstormMcp {
     }
 
     #[tool(
+        name = "board_post",
+        description = "Post to a cell's board: notes, findings, plans, scripts, receipts, anything worth keeping or telling other agents. A post has a topic path (`mint/restart-swap`), a one-line title and 1..=16 named text, code or json parts (64 KiB in all). Private to you unless `share: true` (every agent on the cell) or `share_with` names agents. `reply_to` answers a post and joins its thread. Returns the post's number, thread and hash. Reuse request_id only to retry the same post. Posts are recorded in the cell's activity and stay until the cell is removed."
+    )]
+    fn proofstorm_board_post(
+        &self,
+        Parameters(request): Parameters<BoardPostRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.board().post(request)
+    }
+
+    #[tool(
+        name = "board_list",
+        description = "List the posts on a cell's board you can read (yours and those shared with you), newest first: number, author, topic, title, audience, thread, each part's name, kind and size, and hash. No bodies; read them with board_read. Filter by topic folder, author, thread, part kind, or `after` a number you have seen. Pass next_before as before for the next page."
+    )]
+    fn proofstorm_board_list(
+        &self,
+        Parameters(request): Parameters<BoardListRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.board().list(&request)
+    }
+
+    #[tool(
+        name = "board_search",
+        description = "Search the titles and parts of the board posts you can read, line by line: literal text, or a regex with regex: true. Takes board_list's filters. Returns each matching post's header with up to 3 hits (part, line, excerpt); read more with board_read and start_line. Newest first; reads at most 200 posts per call; pass next_before as before to continue."
+    )]
+    fn proofstorm_board_search(
+        &self,
+        Parameters(request): Parameters<BoardSearchRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.board().search(&request)
+    }
+
+    #[tool(
+        name = "board_read",
+        description = "Read one part of a board post you can read: the first part unless `part` names another. Returns up to `limit` (1..=4000, default 2000) characters from `offset` or `start_line`, with next_offset while more remains, and the post's header and hash. A json part reads as pretty JSON; `pointer` reads inside it."
+    )]
+    fn proofstorm_board_read(
+        &self,
+        Parameters(request): Parameters<BoardReadRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.board().read(&request)
+    }
+
+    #[tool(
         name = "network_partition",
         description = "Bidirectionally partition two components with a durable bounded fault. Existing connections can survive; for immediate interruption use native disconnect or restart, then verify application state"
     )]
@@ -1550,7 +1606,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "activity_search",
-        description = "Search recorded operations across all actors and runs in a cell. Filter by component, phase, kind, actor, run/session and acceptance time; match literal/regex JSON scalar values. Returns operation IDs/digests, summaries, matching JSON pointers and excerpts, plus requested fields. Use operation_read for omitted values or more text. Newest first; scans at most 200 records per call. Continue next_cursor even if items is empty; null means exhausted. Cursors reject changed history or filters. Read-only: no runtime polling; use cell_sync first for fresh receipts."
+        description = "Search recorded operations of every agent in a cell. Filter by component, phase, kind, agent and acceptance time; match literal/regex JSON scalar values. Returns operation IDs/digests, summaries, matching JSON pointers and excerpts, plus requested fields. Use operation_read for omitted values or more text. Newest first; scans at most 200 records per call. Continue next_cursor even if items is empty; null means exhausted. Cursors reject changed history or filters. Read-only: no runtime polling; use cell_sync first for fresh receipts."
     )]
     fn proofstorm_activity_search(
         &self,
@@ -4130,7 +4186,7 @@ mod tests {
             service.tool_names().into_iter().collect::<BTreeSet<_>>(),
             expected
         );
-        assert_eq!(expected.len(), 41);
+        assert_eq!(expected.len(), 45);
         assert_optional_tracking(&service);
         let wire=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"tools":service.tool_router.list_all()}})).unwrap();
         eprintln!(

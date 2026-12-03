@@ -40,6 +40,8 @@ pub const fn action_title(kind: OperationKind) -> &'static str {
         OperationKind::AuthenticationProtectedSpend => "Test authenticated spend",
         OperationKind::AuthenticationReplay => "Test authentication replay",
         OperationKind::WorkspaceCapture => "Capture workspace",
+        OperationKind::BoardPost => "Post to board",
+        OperationKind::BoardRead => "Read board",
     }
 }
 #[must_use]
@@ -96,6 +98,10 @@ pub fn tool_title(name: &str) -> Option<&'static str> {
         "whisper_list" => "List whispers",
         "whisper_peek" => "Peek at a whisper",
         "whisper_delete" => "Delete a whisper",
+        "board_post" => "Post to the board",
+        "board_list" => "List board posts",
+        "board_search" => "Search the board",
+        "board_read" => "Read a board post",
         "cell_sync" => "Collect results",
         "activity_search" => "Search recorded activity",
         "operation_read" => "Read recorded result",

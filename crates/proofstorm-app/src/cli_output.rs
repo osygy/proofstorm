@@ -284,6 +284,36 @@ fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or("unknown")
 }
 
+/// Says so when other machines can reach the GUI, and what they get. Agent
+/// launch and connections need localhost, which a single LAN address lacks.
+fn shared(value: &Value) -> String {
+    let Some(listen) = value["listen"]
+        .as_str()
+        .and_then(|listen| listen.parse::<std::net::SocketAddr>().ok())
+    else {
+        return String::new();
+    };
+    if listen.ip().is_loopback() {
+        String::new()
+    } else if listen.ip().is_unspecified() {
+        format!(
+            "Listening on {listen}: other machines can view it; agent launch and connections work only here, at localhost.\n"
+        )
+    } else {
+        format!(
+            "Listening on {listen} only: every browser gets the viewer. For agent launch and connections here, listen on {} instead.\n",
+            std::net::SocketAddr::new(
+                if listen.is_ipv4() {
+                    std::net::Ipv4Addr::UNSPECIFIED.into()
+                } else {
+                    std::net::Ipv6Addr::UNSPECIFIED.into()
+                },
+                listen.port()
+            )
+        )
+    }
+}
+
 fn config_summary(value: &Value, bin: &str) -> String {
     use std::fmt::Write;
     let mut text = String::new();
@@ -327,21 +357,23 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
         "setup" if value["ready"] == true || value["prepared"] == true => {
             setup_summary(value, bin, finish)
         }
-        "gui" if value["sign_in_link"] == true => format!("{}\n", field(value, "url")),
+        "gui" if value["link"] == true => format!("{}\n", field(value, "url")),
         "gui" => format!(
-            "GUI {}: {}\nStop the GUI: {bin} gui stop\n",
+            "GUI {}: {}\n{}Stop the GUI: {bin} gui stop\n",
             match value["browser"].as_str() {
                 Some("existing_tab_focused") => "focused",
                 Some("opened_default_browser") => "opened",
                 _ => "ready",
             },
-            field(value, "url")
+            field(value, "url"),
+            shared(value)
         ),
         "gui-status" => {
             let mut text = format!("GUI {}.\n", field(value, "state"));
             if let Some(url) = value["url"].as_str() {
                 let _ = writeln!(text, "{url}");
             }
+            text.push_str(&shared(value));
             text
         }
         "stop" => format!(
@@ -865,16 +897,39 @@ mod tests {
         assert!(preview.contains("changes applied: false") && preview.contains("/bin/mcp"));
     }
     #[test]
-    fn gui_link_prints_only_the_requested_sign_in_url() {
-        let link = "http://127.0.0.1:1234/#session=example&project=%2Ftmp";
+    fn gui_link_prints_only_the_link_and_says_when_others_can_view() {
+        let link = "http://127.0.0.1:7867/#project=%2Ftmp";
         assert_eq!(
-            human("gui", &serde_json::json!({"sign_in_link":true,"url":link})),
+            human("gui", &serde_json::json!({"link":true,"url":link})),
             format!("{link}\n")
         );
-        let ordinary = human(
+        let local = human(
             "gui",
-            &serde_json::json!({"url":"http://127.0.0.1:1234","browser":"opened_default_browser"}),
+            &serde_json::json!({"url":"http://127.0.0.1:7867","listen":"127.0.0.1:7867","browser":"opened_default_browser"}),
         );
-        assert!(!ordinary.contains("session="));
+        assert!(
+            local.starts_with("GUI opened: http://127.0.0.1:7867\n")
+                && !local.contains("Listening")
+        );
+        let shared = human(
+            "gui-status",
+            &serde_json::json!({"state":"running","url":"http://127.0.0.1:7867","listen":"0.0.0.0:7867"}),
+        );
+        assert!(shared.contains("Listening on 0.0.0.0:7867: other machines can view it"));
+        let both = human(
+            "gui-status",
+            &serde_json::json!({"state":"running","url":"http://[::1]:7867","listen":"[::]:7867"}),
+        );
+        assert!(both.contains("Listening on [::]:7867: other machines can view it"));
+        // One LAN address has no localhost, so nothing runs actions there.
+        let lan = human(
+            "gui-status",
+            &serde_json::json!({"state":"running","url":"http://192.168.1.20:7867","listen":"192.168.1.20:7867"}),
+        );
+        assert!(
+            lan.contains("Listening on 192.168.1.20:7867 only: every browser gets the viewer")
+                && lan.contains("listen on 0.0.0.0:7867 instead"),
+            "{lan}"
+        );
     }
 }

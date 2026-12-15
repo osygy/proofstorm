@@ -299,17 +299,45 @@ pub(crate) fn check_verified_runtime(
     healthy(installation, &controller)
 }
 
+/// Cells an earlier release saved, which this release can't read.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the saved cells are from an earlier release, and this release can't read them; run {0} setup --recreate, which deletes all cells"
+)]
+pub struct EarlierCells(&'static str);
+
+/// Doctor's code for [`EarlierCells`]. An update reads it from the next
+/// release's doctor, so it never changes; the wording may.
+pub const EARLIER_RELEASE: &str = "earlier_release";
+
+/// Whether this release can read the cells saved in `home`, and whether a
+/// store exists yet. Setup and doctor share it, and update reads doctor's
+/// answer (PS-72, PS-73); it never creates or changes the store.
+pub fn store_readable(home: &Path) -> Result<bool> {
+    match proofstorm_store::Store::check(home.join(crate::installation::DATABASE)) {
+        Err(proofstorm_store::StoreError::EarlierRelease) => {
+            Err(EarlierCells(crate::command_name()).into())
+        }
+        exists => Ok(exists?),
+    }
+}
+
 /// Read-only checks, including before an installation exists. No grants or state writes.
 #[must_use]
 pub fn doctor(home: &Path) -> Value {
     let mut checks = Vec::new();
     let mut check = |name: &str, result: Result<Value>| match result {
         Ok(details) => checks.push(json!({"name":name,"ok":true,"details":details})),
-        // The chain keeps what happened apart from why, for people.
-        Err(error) => checks.push(
-            json!({"name":name,"ok":false,"message":format!("{error:#}"),
-            "chain":error.chain().map(ToString::to_string).collect::<Vec<_>>()}),
-        ),
+        // The chain keeps what happened apart from why, for people; a code
+        // is for programs.
+        Err(error) => {
+            let mut failed = json!({"name":name,"ok":false,"message":format!("{error:#}"),
+                "chain":error.chain().map(ToString::to_string).collect::<Vec<_>>()});
+            if error.is::<EarlierCells>() {
+                failed["code"] = EARLIER_RELEASE.into();
+            }
+            checks.push(failed);
+        }
     };
     check("docker", preflight(home));
     check("controller_compatibility", selected_controller(home));
@@ -327,6 +355,10 @@ pub fn doctor(home: &Path) -> Value {
             }
             Ok(json!({"checksums_verified":true}))
         })(),
+    );
+    check(
+        "store",
+        store_readable(home).map(|exists| json!({"exists":exists})),
     );
     check(
         "runtime",
@@ -388,6 +420,9 @@ pub fn setup_with_progress(
             "controller is development-only; local tests require --allow-development"
         );
     }
+    // Refuse before any step, so a new controller never lands on cells this
+    // release can't read (PS-73).
+    store_readable(home)?;
     progress(Plan(&setup_steps(prepare_only, prefetch_all)));
     progress(Step("Docker"));
     progress(Detail("Checking Docker"));

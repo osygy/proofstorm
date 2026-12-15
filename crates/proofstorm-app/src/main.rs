@@ -62,7 +62,8 @@ async fn run() -> Result<()> {
         Command::Status { .. } => ("status", Some("Reading cell status")),
         Command::Environment { .. } => ("environment", Some("Reading cells")),
         Command::OpsList { .. } => ("ops-list", None),
-        Command::Exec { .. } => ("exec", Some("Running cell command")),
+        // Exec starts its own progress after printing the request ID (PS-71).
+        Command::Exec { .. } => ("exec", None),
         Command::Result { .. } => ("result", Some("Reading operation result")),
         Command::Sync { .. } => ("sync", Some("Syncing cell activity")),
         Command::Export { .. } => ("export", Some("Exporting cell activity")),
@@ -270,8 +271,11 @@ async fn run() -> Result<()> {
             "the managed GUI uses only the installation's private runtime; remove overrides"
         );
         return match &command {
-            Command::GuiStart { allow_development } => output.show(
-                &proofstorm_app::gui::start_service(home, *allow_development, &|report| {
+            Command::GuiStart {
+                allow_development,
+                listen,
+            } => output.show(
+                &proofstorm_app::gui::start_service(home, *allow_development, *listen, &|report| {
                     output.report(report);
                 })
                 .await?,

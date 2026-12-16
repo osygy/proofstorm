@@ -3,9 +3,10 @@
 # Linked against Debian's shared libraries, unlike upstream's static depends build.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
 # libevent: 30.x and 31.x require it; newer releases ignore it. git: development
-# builds name their commit in the version string.
+# builds name their commit in the version string. No Python: upstream's build
+# only uses it for the tests, which are off.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential cmake pkgconf python3 git ca-certificates \
+        build-essential cmake pkgconf git ca-certificates \
         libboost-dev libevent-dev libsqlite3-dev libzmq3-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

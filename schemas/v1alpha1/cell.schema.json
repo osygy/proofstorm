@@ -56,7 +56,8 @@
         "snapshot.create",
         "snapshot.restore",
         "mint.quote_payment_override",
-        "mint.native_config_override"
+        "mint.native_config_override",
+        "bitcoin.native_config_override"
       ],
       "type": "string"
     },

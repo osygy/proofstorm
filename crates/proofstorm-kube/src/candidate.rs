@@ -173,9 +173,11 @@ pub fn render_candidate_build_job(
         .provenance
         .as_ref()
         .map_or(String::new(), |p| format!(" --opt platform={}", p.platform));
+    // Recipes read the frozen commit from PROOFSTORM_COMMIT, not from .git,
+    // which a source's .dockerignore may leave out of the build context.
     let build_command = format!(
-        "buildctl-daemonless.sh build --frontend dockerfile.v0 --local context=/workspace --local dockerfile=/workspace --opt 'filename={}' --output 'type=image,name={destination},push=true,registry.insecure=true' --metadata-file /tmp/build-metadata.json && digest=$(sed -n 's/.*\"containerimage.digest\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' /tmp/build-metadata.json) && test -n \"$digest\" && printf '{{\"digest\":\"%s\"}}' \"$digest\" > /dev/termination-log",
-        build.spec.dockerfile
+        "buildctl-daemonless.sh build --frontend dockerfile.v0 --local context=/workspace --local dockerfile=/workspace --opt 'filename={}' --opt 'build-arg:PROOFSTORM_COMMIT={}' --output 'type=image,name={destination},push=true,registry.insecure=true' --metadata-file /tmp/build-metadata.json && digest=$(sed -n 's/.*\"containerimage.digest\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' /tmp/build-metadata.json) && test -n \"$digest\" && printf '{{\"digest\":\"%s\"}}' \"$digest\" > /dev/termination-log",
+        build.spec.dockerfile, build.spec.commit_sha
     );
     let build_command = build_command.replacen(
         "build --frontend",
@@ -314,12 +316,8 @@ mod tests {
         for entry in proofstorm_core::default_catalog()
             .entries
             .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.kind,
-                    proofstorm_core::ComponentKind::Mint | proofstorm_core::ComponentKind::Wallet
-                )
-            })
+            // Every implementation with a build profile, whatever its kind.
+            .filter(|entry| proofstorm_core::candidate_build_profile(&entry.id).is_some())
         {
             for platform in ["linux/arm64", "linux/amd64"] {
                 let mut profile = proofstorm_core::candidate_build_profile(&entry.id).unwrap();
@@ -371,12 +369,12 @@ mod tests {
                     "test \"$(git rev-parse HEAD)\" = '{}'",
                     "a".repeat(40)
                 )));
-                assert!(
-                    pod["containers"][0]["command"][2]
-                        .as_str()
-                        .unwrap()
-                        .contains(&format!("--opt platform={platform}"))
-                );
+                let command = pod["containers"][0]["command"][2].as_str().unwrap();
+                assert!(command.contains(&format!("--opt platform={platform}")));
+                assert!(command.contains(&format!(
+                    "--opt 'build-arg:PROOFSTORM_COMMIT={}'",
+                    "a".repeat(40)
+                )));
                 assert_eq!(pod["containers"][0]["image"], BUILDKIT_IMAGE);
                 assert_eq!(
                     job["spec"]["activeDeadlineSeconds"],

@@ -1,6 +1,6 @@
 {
   "api_version": "proofstorm/configuration-coverage/v1alpha1",
-  "catalog_digest": "sha256:9c29655e842d771266d8433ac34ed5654ff2da202eb9f2cb6ac3699a57ab0213",
+  "catalog_digest": "sha256:4d497a244bded2c48b521f47ce4ed32a47c896613dcd72423438236dbc66958b",
   "entries": [
     {
       "implementation": "bark-server",
@@ -105,7 +105,7 @@
       "release_channel": "stable",
       "support_lifecycle": "supported",
       "config_version": "bitcoin-core/31/v1",
-      "config_schema_digest": "sha256:d19fe8e6cc1d5db4c63dddbfe8db1c49753987cd7478fcb87460288a7f08d741",
+      "config_schema_digest": "sha256:87f722290b6855a6d80cde85c3c03530330f8311fa331d483f2583eb62a63850",
       "image": "proofstorm-registry.localhost:5000/bitcoin-core@sha256:48495824207a5d7945ff91a450a218a7131165ccb3eda5dfd309fc37f219e716",
       "fields": {
         "data_directory": {
@@ -119,6 +119,10 @@
         "fallback_fee": {
           "classification": "agent_authorable",
           "required": true
+        },
+        "native_args": {
+          "classification": "agent_authorable",
+          "required": false
         },
         "network": {
           "classification": "runtime_policy",
@@ -177,7 +181,7 @@
       "release_channel": "stable",
       "support_lifecycle": "deprecated",
       "config_version": "bitcoin-core/31/v1",
-      "config_schema_digest": "sha256:d19fe8e6cc1d5db4c63dddbfe8db1c49753987cd7478fcb87460288a7f08d741",
+      "config_schema_digest": "sha256:87f722290b6855a6d80cde85c3c03530330f8311fa331d483f2583eb62a63850",
       "image": "proofstorm-registry.localhost:5000/bitcoin-core@sha256:b3faffac8d3414faf57df61889c354d15fb2851782c2002251ea8df5be358ad6",
       "fields": {
         "data_directory": {
@@ -191,6 +195,10 @@
         "fallback_fee": {
           "classification": "agent_authorable",
           "required": true
+        },
+        "native_args": {
+          "classification": "agent_authorable",
+          "required": false
         },
         "network": {
           "classification": "runtime_policy",
@@ -249,7 +257,7 @@
       "release_channel": "stable",
       "support_lifecycle": "supported",
       "config_version": "bitcoin-core/31/v1",
-      "config_schema_digest": "sha256:d19fe8e6cc1d5db4c63dddbfe8db1c49753987cd7478fcb87460288a7f08d741",
+      "config_schema_digest": "sha256:87f722290b6855a6d80cde85c3c03530330f8311fa331d483f2583eb62a63850",
       "image": "proofstorm-registry.localhost:5000/bitcoin-core@sha256:b008a393be3afecf54354c7fe982ee04760501746636bff7bc8465aca89937a0",
       "fields": {
         "data_directory": {
@@ -263,6 +271,10 @@
         "fallback_fee": {
           "classification": "agent_authorable",
           "required": true
+        },
+        "native_args": {
+          "classification": "agent_authorable",
+          "required": false
         },
         "network": {
           "classification": "runtime_policy",
@@ -321,7 +333,7 @@
       "release_channel": "stable",
       "support_lifecycle": "preferred",
       "config_version": "bitcoin-core/31/v1",
-      "config_schema_digest": "sha256:d19fe8e6cc1d5db4c63dddbfe8db1c49753987cd7478fcb87460288a7f08d741",
+      "config_schema_digest": "sha256:87f722290b6855a6d80cde85c3c03530330f8311fa331d483f2583eb62a63850",
       "image": "proofstorm-registry.localhost:5000/bitcoin-core@sha256:cfec5b592dfea4af2b3e715649c95ca07885d219b651e4a7844ba52750deb331",
       "fields": {
         "data_directory": {
@@ -335,6 +347,10 @@
         "fallback_fee": {
           "classification": "agent_authorable",
           "required": true
+        },
+        "native_args": {
+          "classification": "agent_authorable",
+          "required": false
         },
         "network": {
           "classification": "runtime_policy",

@@ -432,7 +432,7 @@
       },
       "relevant_links": [],
       "revision_digest": "sha256:b2-golden-revision",
-      "rollout_digest": "sha256:1113fac6b43e71211cd4a1b52d96c8258cf8132cd9f9dad8dc65d938eb28e561",
+      "rollout_digest": "sha256:10df4c3b88fd61e677af88440fc9fd525507090556dfd415ecb7c0f4bff26dfc",
       "storage": [
         {
           "claim_name": "data-chain-a-0"
@@ -603,7 +603,7 @@
       },
       "relevant_links": [],
       "revision_digest": "sha256:b2-golden-revision",
-      "rollout_digest": "sha256:1113fac6b43e71211cd4a1b52d96c8258cf8132cd9f9dad8dc65d938eb28e561",
+      "rollout_digest": "sha256:10df4c3b88fd61e677af88440fc9fd525507090556dfd415ecb7c0f4bff26dfc",
       "storage": [
         {
           "claim_name": "data-chain-b-0"
@@ -2702,7 +2702,7 @@
           "template": {
             "metadata": {
               "annotations": {
-                "proofstorm.dev/rollout-digest": "sha256:1113fac6b43e71211cd4a1b52d96c8258cf8132cd9f9dad8dc65d938eb28e561"
+                "proofstorm.dev/rollout-digest": "sha256:10df4c3b88fd61e677af88440fc9fd525507090556dfd415ecb7c0f4bff26dfc"
               },
               "labels": {
                 "app.kubernetes.io/managed-by": "proofstormd",
@@ -2855,7 +2855,7 @@
           "template": {
             "metadata": {
               "annotations": {
-                "proofstorm.dev/rollout-digest": "sha256:1113fac6b43e71211cd4a1b52d96c8258cf8132cd9f9dad8dc65d938eb28e561"
+                "proofstorm.dev/rollout-digest": "sha256:10df4c3b88fd61e677af88440fc9fd525507090556dfd415ecb7c0f4bff26dfc"
               },
               "labels": {
                 "app.kubernetes.io/managed-by": "proofstormd",

@@ -133,6 +133,10 @@ pub enum Capability {
     // modelling or verifying them (native_env, native_toml).
     #[serde(rename = "mint.native_config_override")]
     MintNativeConfigOverride,
+    // Cell policy opt-in for extra Bitcoin Core arguments Proofstorm passes
+    // through without modelling or verifying them (native_args).
+    #[serde(rename = "bitcoin.native_config_override")]
+    BitcoinNativeConfigOverride,
 }
 
 #[derive(

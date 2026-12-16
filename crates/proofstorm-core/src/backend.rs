@@ -397,6 +397,9 @@ pub struct BitcoinCoreConfig {
     /// `-rpcmaxconnections` on Bitcoin Core 32+; zero keeps the upstream default.
     #[serde(default)]
     pub rpc_max_connections: u64,
+    /// Policy-gated extra `bitcoind` arguments; see `native_settings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1079,6 +1082,7 @@ impl EffectiveComponentConfig {
                 rpc_max_connections: required_config_value(component, "rpc_max_connections")?
                     .as_u64()
                     .ok_or_else(|| typed_config_error(component, "rpc_max_connections"))?,
+                native_args: optional_config_object(component, "native_args")?,
             })),
             "lnd" => Ok(Self::Lnd(LndConfig {
                 alias: string("alias")?,
@@ -1235,6 +1239,9 @@ impl ComponentBackendContract {
                     name,
                     "field is derived or owned by Proofstorm and cannot be supplied by an agent",
                 ));
+            }
+            if crate::native_settings::is_unset(&component.implementation, name, value) {
+                continue;
             }
             validate_config_value(component, name, value, field)?;
         }

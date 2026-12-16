@@ -50,6 +50,13 @@
           "format": "double",
           "type": "number"
         },
+        "native_args": {
+          "description": "Policy-gated extra `bitcoind` arguments; see `native_settings`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "rpc_max_connections": {
           "default": 0,
           "description": "`-rpcmaxconnections` on Bitcoin Core 32+; zero keeps the upstream default.",

@@ -1927,6 +1927,7 @@ fn catalog_runtime_endpoints(implementation: &str, amd64: bool) -> Vec<CatalogRu
             ],
             &[
                 "live bitcoin-cli requires -regtest -rpcconnect=127.0.0.1 -rpcport=18443 -rpcuser=proofstorm -rpcpassword=proofstorm-regtest-only",
+                "native_args appends extra bitcoind arguments for settings Proofstorm does not model, such as -testactivationheight=name@height to activate a soft fork under test. It requires bitcoin.native_config_override in policy.allow, refuses options Proofstorm sets or relies on and the *notify options (they run shell commands), stops the node at startup with bitcoind's own error for an option the build does not know, and is listed in the lock as unverified.",
             ],
         )],
         "lnd" => vec![runtime_endpoint(
@@ -2292,7 +2293,7 @@ pub fn validate_catalog_component<'a>(
 
 /// Older Bitcoin Core releases refuse to start on an unknown
 /// `-rpcmaxconnections`, so only 32 and newer accept a non-zero value.
-/// Candidate builds have no release number and are not checked.
+/// A candidate build is checked against the release it was built on.
 fn validate_bitcoin_release_settings(
     component: &ComponentSpec,
     entry: &CatalogEntry,
@@ -2305,15 +2306,19 @@ fn validate_bitcoin_release_settings(
         .get("rpc_max_connections")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
-    let major = entry
-        .version
+    let release = entry
+        .source
+        .as_ref()
+        .and_then(|source| source.base_version.as_deref())
+        .unwrap_or(&entry.version);
+    let major = release
         .split('.')
         .next()
         .and_then(|major| major.parse::<u32>().ok());
     match major {
         Some(major) if requested > 0 && major < 32 => Err(format!(
-            "component {:?} sets rpc_max_connections, which Bitcoin Core {} does not support; it needs Bitcoin Core 32 or newer, or leave it at 0",
-            component.id, entry.version
+            "component {:?} sets rpc_max_connections, which Bitcoin Core {release} does not support; it needs Bitcoin Core 32 or newer, or leave it at 0",
+            component.id
         )),
         _ => Ok(()),
     }

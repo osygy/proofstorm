@@ -315,17 +315,16 @@ async fn candidate_legacy_replay_keeps_exact_record_without_fabricating_provenan
 #[tokio::test]
 async fn candidate_profiles_admit_every_current_baseline_and_preserve_replays() {
     let store = store();
-    let cashu = default_catalog()
+    let profiled = default_catalog()
         .entries
         .iter()
-        .filter(|e| matches!(e.kind, ComponentKind::Mint | ComponentKind::Wallet))
         .filter(|e| {
             proofstorm_core::candidate_build_profile(&e.id)
                 .is_some_and(|profile| profile.baseline == e.version)
         })
         .collect::<Vec<_>>();
-    assert_eq!(cashu.len(), 5);
-    for entry in cashu {
+    assert_eq!(profiled.len(), 7);
+    for entry in profiled {
         let request = request(&entry.id, &format!("{}-source", entry.id));
         let candidate = admit(&store, "workspace", "agent", &request).await.unwrap();
         let provenance = candidate.provenance.as_ref().unwrap();
@@ -362,7 +361,7 @@ async fn candidate_profiles_admit_every_current_baseline_and_preserve_replays() 
             .iter()
             .filter(|e| e.source.is_some())
             .count(),
-        5
+        7
     );
     let page = crate::catalog::list(
         &catalog,

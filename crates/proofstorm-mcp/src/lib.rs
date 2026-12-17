@@ -1128,7 +1128,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "candidate_build",
-        description = "Build a durable candidate mint or wallet from a public GitHub PR, release tag or full commit SHA (a commit may be in a public fork: set source.repository), or from a local git bundle of private commits on public history (source.type bundle); then wait. Uses container toolchains and inherits an unverified baseline contract. On success, copy a returned catalog_entries selector into a cell_plan component; catalog_entry is the requested preset"
+        description = "Build a durable candidate mint, wallet or node (Bitcoin Core, LND) from a public GitHub PR, release tag or full commit SHA (a commit may be in another public repository with the official history: set source.repository), or from a local git bundle of private commits on public history (source.type bundle); then wait. Uses container toolchains and inherits an unverified baseline contract. On success, copy a returned catalog_entries selector into a cell_plan component; catalog_entry is the requested preset"
     )]
     async fn proofstorm_candidate_build(
         &self,

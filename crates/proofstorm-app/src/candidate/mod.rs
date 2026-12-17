@@ -28,6 +28,7 @@ pub struct CandidateBuildRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<CandidateInput>,
     pub implementation: String,
+    /// Built-in release whose family the commit belongs to (default: the profile baseline); the candidate inherits its version rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

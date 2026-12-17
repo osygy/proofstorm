@@ -257,6 +257,7 @@ spec:
                 - snapshot.restore
                 - mint.quote_payment_override
                 - mint.native_config_override
+                - bitcoin.native_config_override
                 type: string
               cellName:
                 type: string

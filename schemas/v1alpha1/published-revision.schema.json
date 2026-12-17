@@ -232,6 +232,13 @@
     "CandidateSource": {
       "additionalProperties": false,
       "properties": {
+        "base_version": {
+          "description": "The built-in release the candidate was built on; its version rules\napply to the candidate. Older locks have none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "candidate_id": {
           "type": "string"
         },
@@ -319,7 +326,8 @@
         "snapshot.create",
         "snapshot.restore",
         "mint.quote_payment_override",
-        "mint.native_config_override"
+        "mint.native_config_override",
+        "bitcoin.native_config_override"
       ],
       "type": "string"
     },

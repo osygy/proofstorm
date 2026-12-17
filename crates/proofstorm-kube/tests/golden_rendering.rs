@@ -2417,7 +2417,7 @@ fn every_rendered_mint_setting_is_reserved_from_native_overrides() {
 }
 
 /// Compile one backend's golden cell with optional native overrides.
-fn mint_plan_with_overrides(
+fn plan_with_overrides(
     backend: &str,
     overrides: Option<Value>,
 ) -> proofstorm_core::ComponentPlanContract {
@@ -2430,9 +2430,11 @@ fn mint_plan_with_overrides(
             .unwrap()
             .config
             .insert(field.into(), overrides);
-        spec.policy
-            .allow
-            .insert(Capability::MintNativeConfigOverride);
+        spec.policy.allow.insert(if backend == "bitcoin-core" {
+            Capability::BitcoinNativeConfigOverride
+        } else {
+            Capability::MintNativeConfigOverride
+        });
     }
     let lock = resolve_lock(&spec, default_catalog()).unwrap();
     compile_component_plans(INSTANCE_KEY, REVISION_DIGEST, &spec, &lock)
@@ -2451,13 +2453,13 @@ fn cdk_native_toml_adds_keys_to_the_rendered_config_without_replacing_any() {
             .unwrap()["config.toml"]
             .clone()
     };
-    let baseline = config(&mint_plan_with_overrides("cdk", None));
+    let baseline = config(&plan_with_overrides("cdk", None));
     // An empty overlay leaves the document, and so the applied digest, unchanged.
     assert_eq!(
-        config(&mint_plan_with_overrides("cdk", Some(json!({})))),
+        config(&plan_with_overrides("cdk", Some(json!({})))),
         baseline
     );
-    let merged = config(&mint_plan_with_overrides(
+    let merged = config(&plan_with_overrides(
         "cdk",
         Some(json!({
             "info": {"new_flag": true, "quote_ttl": {"new_ttl": 5}},
@@ -2477,7 +2479,7 @@ fn cdk_native_toml_adds_keys_to_the_rendered_config_without_replacing_any() {
         assert!(merged.lines().any(|merged| merged == line), "lost {line:?}");
     }
     // Validation refuses keys Proofstorm sets; rendering refuses them again.
-    let mut plan = mint_plan_with_overrides("cdk", None);
+    let mut plan = plan_with_overrides("cdk", None);
     let proofstorm_core::EffectiveComponentConfig::Cdk(cdk) = &mut plan.effective_config else {
         panic!("CDK plan");
     };
@@ -2487,10 +2489,80 @@ fn cdk_native_toml_adds_keys_to_the_rendered_config_without_replacing_any() {
     assert!(refused.contains("info.url is already set"), "{refused}");
 }
 
+/// Every argument the adapter passes bitcoind is reserved from `native_args`,
+/// and `native_args` follow them unchanged.
+#[test]
+fn bitcoin_native_args_follow_the_arguments_proofstorm_sets() {
+    let args = |plan: &proofstorm_core::ComponentPlanContract| {
+        let rendered =
+            serde_json::to_value(&render_bitcoin_component(plan).unwrap().stateful_sets[0])
+                .unwrap();
+        rendered["spec"]["template"]["spec"]["containers"][0]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let baseline = args(&plan_with_overrides("bitcoin-core", None));
+    for argument in &baseline {
+        let option = proofstorm_core::native_settings::bitcoin_option(argument).unwrap();
+        assert!(
+            proofstorm_core::native_settings::reserved("bitcoin-core", option).is_some(),
+            "bitcoin-core renders {argument:?}, which native_args could replace; reserve it in native_settings.rs"
+        );
+    }
+    let extra = [
+        "-testactivationheight=p2mr@1",
+        "-testactivationheight=hashcover@1",
+    ];
+    let overridden = args(&plan_with_overrides("bitcoin-core", Some(json!(extra))));
+    assert_eq!(overridden[..baseline.len()], baseline[..]);
+    assert_eq!(overridden[baseline.len()..], extra);
+
+    // The Service advertises p2p on bitcoind's default regtest port, which
+    // the adapter does not pass.
+    let rendered = render_bitcoin_component(&plan_with_overrides("bitcoin-core", None)).unwrap();
+    let service = serde_json::to_value(&rendered.services[0]).unwrap();
+    assert!(
+        service["spec"]["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|port| port["port"] == 18_444),
+        "{service}"
+    );
+
+    // Validation refuses options Proofstorm sets or relies on, and those that
+    // run shell commands; rendering refuses them again.
+    for argument in [
+        "-regtest.rpcport=1",
+        "-port=18445",
+        "-bind=127.0.0.1",
+        "-nolisten",
+        "-daemon",
+        "-printtoconsole=0",
+        "-conf=/tmp/bitcoin.conf",
+        "-blocksdir=/tmp",
+        "-disablewallet",
+        "-blocknotify=touch /tmp/block",
+    ] {
+        let mut plan = plan_with_overrides("bitcoin-core", None);
+        let proofstorm_core::EffectiveComponentConfig::BitcoinCore(bitcoin) =
+            &mut plan.effective_config
+        else {
+            panic!("Bitcoin Core plan");
+        };
+        bitcoin.native_args.push(argument.into());
+        let refused = render_bitcoin_component(&plan).unwrap_err().to_string();
+        assert!(refused.contains(argument), "{refused}");
+    }
+}
+
 #[test]
 fn nutshell_native_env_reaches_the_mint_environment() {
     // Planning already refused names the pinned release does not read.
-    let plan = mint_plan_with_overrides(
+    let plan = plan_with_overrides(
         "nutshell",
         Some(json!({"MINT_WATCHDOG_IGNORE_MISMATCH": "TRUE", "DEBUG": "TRUE"})),
     );
@@ -2499,7 +2571,7 @@ fn nutshell_native_env_reaches_the_mint_environment() {
     assert_eq!(environment["MINT_WATCHDOG_IGNORE_MISMATCH"], "TRUE");
     assert_eq!(environment["DEBUG"], "TRUE");
 
-    let mut plan = mint_plan_with_overrides("nutshell", None);
+    let mut plan = plan_with_overrides("nutshell", None);
     let proofstorm_core::EffectiveComponentConfig::Nutshell(nutshell) = &mut plan.effective_config
     else {
         panic!("Nutshell plan");

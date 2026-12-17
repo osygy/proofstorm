@@ -10,7 +10,7 @@ mod candidate;
 mod candidate_profiles;
 pub use candidate_profiles::{
     CANDIDATE_BUILD_MAX_CPU_MILLICORES, CANDIDATE_BUILD_MAX_DEADLINE_SECONDS,
-    CandidateBuildProfile, candidate_build_profile,
+    CandidateBuildProfile, candidate_build_profile, candidate_repository_root,
 };
 mod catalog;
 mod coverage;

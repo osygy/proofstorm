@@ -7,7 +7,30 @@ use crate::{GateContext, McpClient, cell, gate::CONTROL_NAMESPACE, json as expec
 pub(super) const CDK: &str = "d3dec24c784e8fec1fd65f853241c7a2261c7abd";
 pub(super) const COCO: &str = "44e5101cbea370132af6e68f88e01b47e39431c4";
 const NUTSHELL: &str = "18539020b4fa473ad8ad440e210720d2aaf8401a";
+/// The commit of Bitcoin Core's `v32.1` tag, the profile's baseline.
+const BITCOIN: &str = "f0de87f040621468b956f01f526a43a010310501";
+/// The commit of LND's `v0.21.8-beta` tag, the profile's baseline.
+const LND: &str = "59dd7908b33710b511c960d848ecb24c47916c3a";
+/// Upstream's release build tags (`make/release_flags.mk`), which the
+/// released image reports too.
+const LND_RELEASE_TAGS: &[&str] = &[
+    "autopilotrpc",
+    "signrpc",
+    "walletrpc",
+    "chainrpc",
+    "invoicesrpc",
+    "watchtowerrpc",
+    "neutrinorpc",
+    "monitoring",
+    "peersrpc",
+    "kvdb_postgres",
+    "kvdb_etcd",
+    "kvdb_sqlite",
+];
 const COCO_PR: &str = "https://github.com/cashubtc/coco/pull/460";
+/// Moves BIP34 from regtest's height 1 to 2: visible in `getdeploymentinfo`
+/// and harmless to the mint and Lightning nodes on top.
+const BITCOIN_ARG: &str = "-testactivationheight=bip34@2";
 
 pub(super) fn pod_image(context: &GateContext, namespace: &str, image: &str) -> Result<()> {
     let pods = context
@@ -310,12 +333,13 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
     } else {
         ("cdk-wallet-instance", super::cdk_wallet::document(0))
     };
-    let component = if matches!(implementation, "cdk" | "nutshell") {
-        3
-    } else {
-        4
+    let (component, component_id) = match implementation {
+        "bitcoin-core" => (0, "chain"),
+        // The payer stays a released LND, so payments cross candidate and release.
+        "lnd" => (1, "mint-lnd"),
+        "cdk" | "nutshell" => (3, "mint"),
+        _ => (4, "wallet-a"),
     };
-    let component_id = if component == 3 { "mint" } else { "wallet-a" };
     document["components"][component]["version"] = receipt["catalog_entry"]["version"].clone();
     if implementation == "nutshell" {
         document["components"][component]["implementation"] = json!(implementation);
@@ -323,6 +347,12 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
     } else if implementation == "nutshell-wallet" {
         document["components"][component]["implementation"] = json!(implementation);
         document["components"][component]["config_version"] = json!("nutshell-wallet/0.20/v1");
+    } else if implementation == "bitcoin-core" {
+        document["components"][component]["config"]["native_args"] = json!([BITCOIN_ARG]);
+        let allow = document["policy"]["allow"]
+            .as_array_mut()
+            .context("cell policy has no allow list")?;
+        allow.push(json!("bitcoin.native_config_override"));
     }
     let prefix = format!("candidate-{implementation}");
     let preview = client.call(
@@ -339,6 +369,12 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
         lock["image"] == receipt["image"] && lock["source"]["commit_sha"] == receipt["commit_sha"],
         "saved plan lost candidate image/source: {lock}"
     );
+    if implementation == "bitcoin-core" {
+        ensure!(
+            lock["unverified_native_overrides"] == json!(["-testactivationheight"]),
+            "lock does not list the extra argument as unverified: {lock}"
+        );
+    }
     let accepted = cell::apply(client, &preview)?;
     let result = (|| -> Result<()> {
         let ready = cell::wait_ready(client, name)?;
@@ -358,6 +394,11 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
             "ready cell did not deploy the exact candidate image"
         );
         context.record(&format!("{prefix}-pods.json"), &pods)?;
+        if implementation == "bitcoin-core" {
+            bitcoin_version(context, namespace, receipt)?;
+        } else if implementation == "lnd" {
+            lnd_version(context, namespace, receipt)?;
+        }
         let directory = context.work().join(format!("{prefix}-payment"));
         std::fs::create_dir(&directory)?;
         if coco {
@@ -409,6 +450,94 @@ fn wallet_cell(context: &GateContext, client: &mut McpClient, receipt: &Value) -
     Ok(())
 }
 
+/// The chain runs the candidate's binary: release-branch sources report only
+/// the base release's version, so the image records its commit beside it.
+/// The extra argument from `native_args` reached the daemon.
+fn bitcoin_version(context: &GateContext, namespace: &str, receipt: &Value) -> Result<()> {
+    let exec = |command: &[&str]| {
+        let mut args = vec!["exec", "-n", namespace, "chain-0", "-c", "component", "--"];
+        args.extend_from_slice(command);
+        context.kubectl.try_run(&args)
+    };
+    let version = exec(&["bitcoind", "-version"])?;
+    let revision = exec(&["cat", "/usr/local/share/bitcoin-core-revision"])?;
+    let deployments = exec(&[
+        "bitcoin-cli",
+        "-regtest",
+        "-rpcuser=proofstorm",
+        "-rpcpassword=proofstorm-regtest-only",
+        "getdeploymentinfo",
+    ])?;
+    context.record(
+        "candidate-bitcoin-core-version.json",
+        &json!({"version":version, "revision":revision, "deployments":deployments}),
+    )?;
+    ensure!(deployments.0, "getdeploymentinfo failed: {}", deployments.1);
+    let bip34 = serde_json::from_str::<Value>(&deployments.1)?["deployments"]["bip34"].clone();
+    ensure!(
+        bip34["height"] == 2,
+        "{BITCOIN_ARG} did not reach the daemon: bip34 is {bip34}"
+    );
+    let commit = expect::string(receipt, "/commit_sha")?;
+    let release = format!("v{}", proofstorm_core::BITCOIN_VERSION);
+    ensure!(
+        version.0
+            && version
+                .1
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains(&release)),
+        "candidate bitcoind does not report {release}: {}",
+        version.1
+    );
+    ensure!(
+        revision.0 && revision.1.trim() == commit,
+        "candidate image does not record commit {commit}: {}",
+        revision.1
+    );
+    Ok(())
+}
+
+/// The mint's LND runs the candidate's binary: its version names the base
+/// release and the frozen commit, built with upstream's release tags.
+fn lnd_version(context: &GateContext, namespace: &str, receipt: &Value) -> Result<()> {
+    let version = context.kubectl.try_run(&[
+        "exec",
+        "-n",
+        namespace,
+        "mint-lnd-0",
+        "-c",
+        "component",
+        "--",
+        "lncli",
+        "--lnddir=/home/lnd/.lnd",
+        "--network=regtest",
+        "version",
+    ])?;
+    context.record("candidate-lnd-version.json", &json!({"version":version}))?;
+    ensure!(version.0, "lncli version failed: {}", version.1);
+    let lnd = serde_json::from_str::<Value>(&version.1)?["lnd"].clone();
+    let commit = expect::string(receipt, "/commit_sha")?;
+    ensure!(
+        lnd["commit"] == commit
+            && lnd["version"]
+                .as_str()
+                .is_some_and(|version| version.starts_with(proofstorm_core::LND_VERSION)),
+        "candidate lnd does not report {} at {commit}: {lnd}",
+        proofstorm_core::LND_VERSION
+    );
+    let tags = expect::array(&lnd, "/build_tags")?;
+    let missing = LND_RELEASE_TAGS
+        .iter()
+        .filter(|tag| !tags.iter().any(|built| built == **tag))
+        .collect::<Vec<_>>();
+    ensure!(
+        missing.is_empty(),
+        "candidate lnd lacks release build tags {missing:?}: {lnd}"
+    );
+    Ok(())
+}
+
 fn build(context: &GateContext, client: &mut McpClient, implementation: &str) -> Result<Value> {
     if implementation == "cocod-wallet" {
         source_cases(context, client)?;
@@ -416,13 +545,18 @@ fn build(context: &GateContext, client: &mut McpClient, implementation: &str) ->
     let sha = match implementation {
         "cocod-wallet" => COCO,
         "nutshell" | "nutshell-wallet" => NUTSHELL,
+        "bitcoin-core" => BITCOIN,
+        "lnd" => LND,
         _ => CDK,
     };
     let id = format!("acceptance-{implementation}");
-    let source = if implementation == "nutshell-wallet" {
-        json!({"type":"tag","tag":"0.21.0"})
-    } else {
-        json!({"type":"commit","sha":sha})
+    let source = match implementation {
+        "nutshell-wallet" => json!({"type":"tag","tag":"0.21.0"}),
+        "bitcoin-core" => {
+            json!({"type":"tag","tag":format!("v{}", proofstorm_core::BITCOIN_VERSION)})
+        }
+        "lnd" => json!({"type":"tag","tag":format!("v{}", proofstorm_core::LND_VERSION)}),
+        _ => json!({"type":"commit","sha":sha}),
     };
     let request =
         json!({"candidate_id":id,"implementation":implementation,"request_id":id,"source":source});
@@ -468,7 +602,13 @@ pub fn run(context: &GateContext, implementation: &str) -> Result<()> {
     let receipt = build(context, &mut client, implementation)?;
     let payment = matches!(
         implementation,
-        "cocod-wallet" | "cdk-cli-wallet" | "nutshell-wallet" | "cdk" | "nutshell"
+        "cocod-wallet"
+            | "cdk-cli-wallet"
+            | "nutshell-wallet"
+            | "cdk"
+            | "nutshell"
+            | "bitcoin-core"
+            | "lnd"
     );
     if payment {
         wallet_cell(context, &mut client, &receipt)?;

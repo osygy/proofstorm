@@ -40,87 +40,219 @@ impl CandidateBuildProfile {
     }
 }
 
+/// Everything that differs between source-buildable implementations. Adding an
+/// implementation is one more arm in [`source`].
+struct Source {
+    id: &'static str,
+    version: u32,
+    repository: &'static str,
+    baseline: &'static str,
+    dockerfile: &'static str,
+    features: &'static [CatalogFeature],
+    catalog_implementations: &'static [&'static str],
+    prepare: String,
+    notes: &'static [&'static str],
+    cpu_limit_millicores: u32,
+    deadline_seconds: u32,
+}
+
+/// The recipe file a profile writes into the frozen workspace.
+const RECIPE: &str = "Proofstorm.candidate.Dockerfile";
+// A cold ARM64 release build of the baseline CDK CLI exceeded the original
+// two-core, 30-minute budget. Keep that budget in saved v1 records; new Rust
+// profiles receive more CPU and a longer deadline without raising memory.
+const SMALL_CPU: u32 = 2000;
+const SMALL_DEADLINE: u32 = 1800;
+
+fn write_recipe(recipe: &str) -> String {
+    format!(
+        "cat > /workspace/{RECIPE} <<'PROOFSTORM_RECIPE_EOF'\n{recipe}\nPROOFSTORM_RECIPE_EOF\n"
+    )
+}
+
+// Nutshell imports the Spark backend unconditionally, so some Breez SDK must
+// install. PyPI deleted every 0.17.x release that 0.21.0-era locks pin.
+fn nutshell_prepare() -> String {
+    format!(
+        "sed -i '/RUN poetry install --without dev --no-root/i {NUTSHELL_BREEZ_STEP}' /workspace/Dockerfile\ncat >> /workspace/Dockerfile <<'PROOFSTORM_MANAGEMENT_EOF'\n{}\nPROOFSTORM_MANAGEMENT_EOF\n",
+        include_str!("candidate_profiles/nutshell-management-v1.Dockerfile")
+    )
+}
+
+const NUTSHELL_NOTE: &str = "Keeps the source's locked breez-sdk-spark while PyPI still publishes it. Otherwise removes it from the Poetry lock and installs 0.18.0, the oldest published release, and says so in the build log; Proofstorm does not use the Spark backend. Installs source console commands and checks cashu/mint-cli help.";
+
+fn source(implementation: &str) -> Option<Source> {
+    use CatalogFeature::{MintManagementRpc, NativeCliEntrypoints};
+    Some(match implementation {
+        "cdk" => Source {
+            id: "cdk-mint-source",
+            version: 11,
+            repository: "cashubtc/cdk",
+            baseline: crate::CDK_VERSION,
+            dockerfile: RECIPE,
+            features: &[MintManagementRpc],
+            catalog_implementations: &CDK_MINT_IMPLEMENTATIONS,
+            prepare: write_recipe(include_str!("candidate_profiles/cdk-mint-v2.Dockerfile")),
+            notes: &[
+                "Builds cdk-mintd and cdk-mint-cli in one Cargo command from the frozen workspace and lockfiles, as static musl binaries with the workspace's release-static profile like CDK's release binaries (LTO off and 16 codegen units to fit the 4 GiB build limit), on the Alpine runtime of its published image. Enables LDK, PostgreSQL and Prometheus alongside the default backends; cell links and configuration select linked and embedded backends. Compiles with the Rust version pinned in CDK's rust-toolchain.toml, installed without its extra targets in Proofstorm's pinned Rust image instead of CDK's Nix toolchain, with two Cargo jobs within the 4 GiB build limit. Checks both commands and wget before publishing.",
+            ],
+            cpu_limit_millicores: CANDIDATE_BUILD_MAX_CPU_MILLICORES,
+            deadline_seconds: CANDIDATE_BUILD_MAX_DEADLINE_SECONDS,
+        },
+        "cdk-cli-wallet" => Source {
+            id: "cdk-cli-wallet-source",
+            version: 4,
+            repository: "cashubtc/cdk",
+            baseline: crate::CDK_VERSION,
+            dockerfile: RECIPE,
+            features: &[NativeCliEntrypoints],
+            catalog_implementations: &[],
+            prepare: write_recipe(include_str!("candidate_profiles/cdk-wallet-v2.Dockerfile")),
+            notes: &[
+                "Compiles the native wallet from the frozen source with its lockfile; checks command version and help. Compiles with the Rust version pinned in the source's rust-toolchain.toml, without its extra targets, and two Cargo jobs within the 4 GiB build limit. Build success does not establish runtime compatibility.",
+            ],
+            cpu_limit_millicores: CANDIDATE_BUILD_MAX_CPU_MILLICORES,
+            deadline_seconds: CANDIDATE_BUILD_MAX_DEADLINE_SECONDS,
+        },
+        "cocod-wallet" => Source {
+            id: "cocod-wallet-source",
+            version: 1,
+            repository: "cashubtc/coco",
+            baseline: "0.0.17-dev.44e5101c",
+            dockerfile: RECIPE,
+            features: &[NativeCliEntrypoints],
+            catalog_implementations: &[],
+            prepare: write_recipe(include_str!("candidate_profiles/coco-wallet-v1.Dockerfile")),
+            notes: &[
+                "Compiles the native wallet from the frozen source with its lockfile; checks command version and help. Build success does not establish runtime compatibility.",
+            ],
+            cpu_limit_millicores: SMALL_CPU,
+            deadline_seconds: SMALL_DEADLINE,
+        },
+        "nutshell" | "nutshell-wallet" => Source {
+            id: if implementation == "nutshell" {
+                "nutshell-source"
+            } else {
+                "nutshell-wallet-source"
+            },
+            version: 3,
+            repository: "cashubtc/nutshell",
+            baseline: "0.21.0",
+            dockerfile: "Dockerfile",
+            features: if implementation == "nutshell" {
+                &[MintManagementRpc, NativeCliEntrypoints]
+            } else {
+                &[NativeCliEntrypoints]
+            },
+            catalog_implementations: &[],
+            prepare: nutshell_prepare(),
+            notes: &[NUTSHELL_NOTE],
+            cpu_limit_millicores: SMALL_CPU,
+            deadline_seconds: SMALL_DEADLINE,
+        },
+        _ => return node_source(implementation),
+    })
+}
+
+/// Bitcoin and Lightning nodes.
+fn node_source(implementation: &str) -> Option<Source> {
+    Some(match implementation {
+        "bitcoin-core" => Source {
+            id: "bitcoin-core-source",
+            version: 1,
+            repository: "bitcoin/bitcoin",
+            baseline: crate::BITCOIN_VERSION,
+            dockerfile: RECIPE,
+            features: &[],
+            catalog_implementations: &[],
+            prepare: write_recipe(include_str!(
+                "candidate_profiles/bitcoin-core-v1.Dockerfile"
+            )),
+            notes: &[
+                "Builds bitcoind and bitcoin-cli from the frozen source with upstream's CMake build (Release; wallet and ZMQ on; GUI, tests, bench, fuzz, IPC and the other tools off) and two compile jobs within the 4 GiB build limit. Runs on Debian trixie, linked against its shared libraries instead of upstream's static depends build, so the binary is not the released one. Release-branch sources report only their release version, so the image records the built commit in /usr/local/share/bitcoin-core-revision. Checks both commands before publishing. Build success does not establish runtime compatibility.",
+            ],
+            cpu_limit_millicores: CANDIDATE_BUILD_MAX_CPU_MILLICORES,
+            deadline_seconds: CANDIDATE_BUILD_MAX_DEADLINE_SECONDS,
+        },
+        "lnd" => Source {
+            id: "lnd-source",
+            version: 1,
+            repository: "lightningnetwork/lnd",
+            baseline: crate::LND_VERSION,
+            dockerfile: RECIPE,
+            features: &[],
+            catalog_implementations: &[],
+            prepare: write_recipe(include_str!("candidate_profiles/lnd-v1.Dockerfile")),
+            notes: &[
+                "Builds lnd and lncli from the frozen source with upstream's make release-install: static binaries with upstream's release build tags and the Go version the Makefile names (GO_VERSION), or a newer one when go.mod requires it, downloaded unless the builder has it. The frozen commit is passed in as the version's commit. Runs on Alpine with the packages upstream's release image carries. Not byte-identical to the released binary. Checks both commands before publishing. Build success does not establish runtime compatibility.",
+            ],
+            cpu_limit_millicores: SMALL_CPU,
+            deadline_seconds: SMALL_DEADLINE,
+        },
+        _ => return None,
+    })
+}
+
+/// The first commit on an official repository's mainline
+/// (`git rev-list --first-parent HEAD | tail -1`). A candidate commit from any
+/// other repository must descend from it. Each was confirmed with GitHub's
+/// compare call on 2026-12-15.
+#[must_use]
+pub fn candidate_repository_root(repository: &str) -> Option<&'static str> {
+    match repository {
+        "bitcoin/bitcoin" => Some("4405b78d6059e536c36974088a8ed4d9f0f29898"),
+        "cashubtc/cdk" => Some("25c3620ecc92cca12e89d5f8d61f44af37fbaee3"),
+        "cashubtc/coco" => Some("8e5dc195f75e7c479507ad6a0a327458151761b0"),
+        "cashubtc/nutshell" => Some("213968eca7a4db51f7458a8bf609e6f897d3a066"),
+        "lightningnetwork/lnd" => Some("85e1c7b91cb97bc161817ebeeab41b7bca87c4d5"),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub fn candidate_build_profile(implementation: &str) -> Option<CandidateBuildProfile> {
-    let (repository, baseline, dockerfile) = match implementation {
-        "cdk" | "cdk-cli-wallet" => (
-            "cashubtc/cdk",
-            crate::CDK_VERSION,
-            "Proofstorm.candidate.Dockerfile",
-        ),
-        "nutshell" | "nutshell-wallet" => ("cashubtc/nutshell", "0.21.0", "Dockerfile"),
-        "cocod-wallet" => (
-            "cashubtc/coco",
-            "0.0.17-dev.44e5101c",
-            "Proofstorm.candidate.Dockerfile",
-        ),
-        _ => return None,
-    };
-    let mut features = BTreeSet::new();
-    if matches!(implementation, "cdk" | "nutshell") {
-        features.insert(CatalogFeature::MintManagementRpc);
-    }
-    if matches!(
-        implementation,
-        "nutshell" | "nutshell-wallet" | "cdk-cli-wallet" | "cocod-wallet"
-    ) {
-        features.insert(CatalogFeature::NativeCliEntrypoints);
-    }
-    let (prepare, notes) = match implementation {
-        "cdk-cli-wallet" | "cocod-wallet" => {
-            let (recipe, toolchain) = if implementation == "cdk-cli-wallet" { (include_str!("candidate_profiles/cdk-wallet-v2.Dockerfile"), " Compiles with the Rust version pinned in the source's rust-toolchain.toml, without its extra targets, and two Cargo jobs within the 4 GiB build limit.") } else { (include_str!("candidate_profiles/coco-wallet-v1.Dockerfile"), "") };
-            (format!("cat > /workspace/{dockerfile} <<'PROOFSTORM_RECIPE_EOF'\n{recipe}\nPROOFSTORM_RECIPE_EOF\n"), vec![format!("Compiles the native wallet from the frozen source with its lockfile; checks command version and help.{toolchain} Build success does not establish runtime compatibility.")])
-        }
-        // Nutshell imports the Spark backend unconditionally, so some Breez SDK
-        // must install. PyPI deleted every 0.17.x release that 0.21.0-era locks pin.
-        "nutshell" | "nutshell-wallet" => (format!("sed -i '/RUN poetry install --without dev --no-root/i {NUTSHELL_BREEZ_STEP}' /workspace/Dockerfile\ncat >> /workspace/Dockerfile <<'PROOFSTORM_MANAGEMENT_EOF'\n{}\nPROOFSTORM_MANAGEMENT_EOF\n", include_str!("candidate_profiles/nutshell-management-v1.Dockerfile")), vec!["Keeps the source's locked breez-sdk-spark while PyPI still publishes it. Otherwise removes it from the Poetry lock and installs 0.18.0, the oldest published release, and says so in the build log; Proofstorm does not use the Spark backend. Installs source console commands and checks cashu/mint-cli help.".into()]),
-        _ => (format!("cat > /workspace/{dockerfile} <<'PROOFSTORM_RECIPE_EOF'\n{}\nPROOFSTORM_RECIPE_EOF\n", include_str!("candidate_profiles/cdk-mint-v2.Dockerfile")), vec!["Builds cdk-mintd and cdk-mint-cli in one Cargo command from the frozen workspace and lockfiles, as static musl binaries with the workspace's release-static profile like CDK's release binaries (LTO off and 16 codegen units to fit the 4 GiB build limit), on the Alpine runtime of its published image. Enables LDK, PostgreSQL and Prometheus alongside the default backends; cell links and configuration select linked and embedded backends. Compiles with the Rust version pinned in CDK's rust-toolchain.toml, installed without its extra targets in Proofstorm's pinned Rust image instead of CDK's Nix toolchain, with two Cargo jobs within the 4 GiB build limit. Checks both commands and wget before publishing.".into()]),
-    };
-    // A cold ARM64 release build of the baseline CDK CLI exceeded the original
-    // two-core, 30-minute budget. Keep that budget in saved v1 records; new Rust
-    // profiles receive more CPU and a longer deadline without raising memory.
-    let rust_build = repository == "cashubtc/cdk";
+    let source = source(implementation)?;
     Some(CandidateBuildProfile {
-        cpu_limit_millicores: if rust_build {
-            CANDIDATE_BUILD_MAX_CPU_MILLICORES
-        } else {
-            2000
-        },
-        memory_limit_mib: 4096,
-        deadline_seconds: if rust_build {
-            CANDIDATE_BUILD_MAX_DEADLINE_SECONDS
-        } else {
-            1800
-        },
-        id: if CDK_MINT_IMPLEMENTATIONS.contains(&implementation) {
-            "cdk-mint-source".into()
-        } else {
-            format!("{implementation}-source")
-        },
-        catalog_implementations: if CDK_MINT_IMPLEMENTATIONS.contains(&implementation) {
-            CDK_MINT_IMPLEMENTATIONS.map(str::to_owned).into()
-        } else {
-            BTreeSet::new()
-        },
-        version: match implementation {
-            "cdk" => 11,
-            "cdk-cli-wallet" => 4,
-            "nutshell" | "nutshell-wallet" => 3,
-            _ => 1,
-        },
-        repository: repository.into(),
-        baseline: baseline.into(),
-        dockerfile: dockerfile.into(),
+        id: source.id.into(),
+        version: source.version,
+        repository: source.repository.into(),
+        baseline: source.baseline.into(),
+        dockerfile: source.dockerfile.into(),
         platforms: BTreeSet::from(["linux/amd64".into(), "linux/arm64".into()]),
-        features,
-        notes,
-        prepare,
+        features: source.features.iter().copied().collect(),
+        catalog_implementations: source
+            .catalog_implementations
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect(),
+        notes: source.notes.iter().map(|note| (*note).to_owned()).collect(),
+        prepare: source.prepare,
+        cpu_limit_millicores: source.cpu_limit_millicores,
+        memory_limit_mib: 4096,
+        deadline_seconds: source.deadline_seconds,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_profile_repository_has_a_root_commit() {
+        for entry in &crate::default_catalog().entries {
+            if let Some(profile) = candidate_build_profile(&entry.id) {
+                let root = candidate_repository_root(&profile.repository);
+                assert!(
+                    root.is_some_and(
+                        |sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    ),
+                    "{} has no root commit for {}",
+                    entry.id,
+                    profile.repository
+                );
+            }
+        }
+    }
 
     #[test]
     fn nutshell_breez_step_is_sed_safe_and_replaces_only_unpublished_locks() {

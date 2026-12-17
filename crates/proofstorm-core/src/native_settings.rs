@@ -1,11 +1,15 @@
-//! Native config overrides: mint settings Proofstorm does not model.
+//! Native config overrides: settings Proofstorm does not model.
 //!
 //! A Nutshell mint takes extra environment variables (`native_env`). A CDK
 //! mint takes extra `config.toml` keys (`native_toml`), not environment
 //! variables, because cdk-mintd lets the environment override its config file.
-//! Only keys Proofstorm neither sets nor manages are accepted, the cell must
-//! opt in with `mint.native_config_override`, and the lock lists the
-//! overrides as unverified. A Nutshell name must also be a setting its pinned
+//! A Bitcoin Core node takes extra `bitcoind` arguments (`native_args`).
+//! Only keys Proofstorm neither sets nor manages are accepted (for Bitcoin
+//! Core, also none it relies on and none that run shell commands), the cell
+//! must opt in (`mint.native_config_override` for mints,
+//! `bitcoin.native_config_override` for Bitcoin Core), and the lock lists the
+//! overrides as unverified. An empty list or table sets nothing and is
+//! treated as absent. A Nutshell name must also be a setting its pinned
 //! release reads; candidate builds are not checked.
 use std::collections::BTreeMap;
 
@@ -18,6 +22,8 @@ use crate::{
 };
 
 const MAX_TOML_BYTES: usize = 8192;
+const MAX_ARGS: usize = 64;
+const MAX_ARG_BYTES: usize = 256;
 
 /// Nutshell settings Proofstorm sets or manages, with the config field each
 /// comes from ("" for a constant). Nutshell reads names ignoring case. A
@@ -158,41 +164,135 @@ const CDK_TOML: &[(&str, &str)] = &[
     ("signatory", "mint_mnemonic"),
 ];
 
-/// How one mint implementation takes overrides.
+/// Bitcoin Core options Proofstorm sets or relies on, by name as `bitcoind`
+/// reads it (see [`bitcoin_option`]), with the config field each comes from:
+/// "" for a constant, [`RELIES_ON`] for a `bitcoind` default the node's
+/// service, storage or logs depend on, [`RUNS_COMMAND`] for an option that
+/// runs a shell command. The chain flags are reserved because the node runs
+/// regtest. A trailing `*` reserves every name with that prefix, a leading
+/// `*` every name with that suffix. Pattern entries come last, so an exact
+/// name wins.
+const BITCOIN_ARGS: &[(&str, &str)] = &[
+    ("bind", RELIES_ON),
+    ("blocksdir", RELIES_ON),
+    ("chain", ""),
+    ("conf", RELIES_ON),
+    ("daemon", RELIES_ON),
+    ("daemonwait", RELIES_ON),
+    ("datadir", ""),
+    ("debug", ""),
+    ("disablewallet", RELIES_ON),
+    ("fallbackfee", "fallback_fee"),
+    ("listen", RELIES_ON),
+    ("port", RELIES_ON),
+    ("printtoconsole", RELIES_ON),
+    ("regtest", ""),
+    ("rpcmaxconnections", "rpc_max_connections"),
+    ("server", ""),
+    ("signet", ""),
+    ("testnet", ""),
+    ("testnet4", ""),
+    ("txindex", "txindex"),
+    ("walletdir", RELIES_ON),
+    ("rpc*", ""),
+    ("zmq*", ""),
+    ("*notify", RUNS_COMMAND),
+];
+
+/// Marks a reserved option Proofstorm leaves at `bitcoind`'s default.
+const RELIES_ON: &str = "<default>";
+/// Marks a reserved option that runs a shell command in the container.
+const RUNS_COMMAND: &str = "<command>";
+
+/// How an implementation's overrides are written.
+#[derive(PartialEq, Eq)]
+enum Form {
+    /// Environment names, matched ignoring case.
+    Env,
+    /// Dotted TOML paths.
+    Toml,
+    /// Command-line arguments, matched by option name.
+    Args,
+}
+
+/// How one implementation takes overrides.
 struct Overrides {
     field: &'static str,
-    /// Environment names, matched ignoring case; otherwise dotted TOML paths.
-    env: bool,
+    form: Form,
     reserved: &'static [(&'static str, &'static str)],
+    capability: Capability,
     description: &'static str,
 }
 
 const NUTSHELL: Overrides = Overrides {
     field: "native_env",
-    env: true,
+    form: Form::Env,
     reserved: NUTSHELL_ENV,
+    capability: Capability::MintNativeConfigOverride,
     description: "Extra Nutshell environment variables for settings Proofstorm does not model, passed unchanged and marked unverified. Requires mint.native_config_override in policy.allow; names Proofstorm sets are refused.",
 };
 
 const CDK: Overrides = Overrides {
     field: "native_toml",
-    env: false,
+    form: Form::Toml,
     reserved: CDK_TOML,
+    capability: Capability::MintNativeConfigOverride,
     description: "Extra cdk-mintd config.toml keys and tables for settings Proofstorm does not model, merged into the rendered file and marked unverified. Requires mint.native_config_override in policy.allow; keys and tables Proofstorm sets are refused.",
+};
+
+const BITCOIN: Overrides = Overrides {
+    field: "native_args",
+    form: Form::Args,
+    reserved: BITCOIN_ARGS,
+    capability: Capability::BitcoinNativeConfigOverride,
+    description: "Extra bitcoind arguments for settings Proofstorm does not model, such as -testactivationheight=name@height, appended unchanged and marked unverified. Requires bitcoin.native_config_override in policy.allow. Refused: options Proofstorm sets or relies on (bind, blocksdir, chain, conf, daemon, daemonwait, datadir, debug, disablewallet, fallbackfee, listen, port, printtoconsole, regtest, server, signet, testnet, testnet4, txindex, walletdir, rpc*, zmq*) and the *notify options, which run shell commands.",
 };
 
 fn overrides(implementation: &str) -> Option<&'static Overrides> {
     match implementation {
         "nutshell" => Some(&NUTSHELL),
         "cdk" => Some(&CDK),
+        "bitcoin-core" => Some(&BITCOIN),
         _ => None,
     }
+}
+
+/// The option a `bitcoind` argument sets, read as `bitcoind` reads it: one or
+/// two leading dashes, the name up to `=`, without a `section.` prefix (such
+/// as `regtest.`) or a negating `no`. `None` for anything else, including
+/// names `bitcoind` would not accept (they are lowercase letters and digits).
+#[must_use]
+pub fn bitcoin_option(argument: &str) -> Option<&str> {
+    let rest = argument
+        .strip_prefix("--")
+        .or_else(|| argument.strip_prefix('-'))?;
+    let key = rest.split_once('=').map_or(rest, |(key, _)| key);
+    let key = key.split_once('.').map_or(key, |(_, name)| name);
+    let name = key.strip_prefix("no").unwrap_or(key);
+    let valid = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    valid.then_some(name)
 }
 
 /// The override field for one implementation.
 #[must_use]
 pub fn field(implementation: &str) -> Option<&'static str> {
     overrides(implementation).map(|overrides| overrides.field)
+}
+
+/// Whether `value` is an empty override list or table, which sets nothing
+/// and is treated as absent.
+fn is_empty(value: &Value) -> bool {
+    value.as_array().is_some_and(Vec::is_empty)
+        || value.as_object().is_some_and(serde_json::Map::is_empty)
+}
+
+/// Whether config field `name` is the implementation's override field and
+/// sets nothing; it is then treated as absent.
+pub(crate) fn is_unset(implementation: &str, name: &str, value: &Value) -> bool {
+    field(implementation) == Some(name) && is_empty(value)
 }
 
 /// The authorable, optional config field declared by the backend contract.
@@ -204,7 +304,11 @@ pub(crate) fn config_field(implementation: &str) -> Option<(String, ConfigFieldC
             required: false,
             ..crate::backend::managed_field(
                 overrides.description,
-                ConfigValueKind::Object,
+                if overrides.form == Form::Args {
+                    ConfigValueKind::StringSet
+                } else {
+                    ConfigValueKind::Object
+                },
                 ConfigSettingClass::AgentAuthorable,
             )
         },
@@ -212,21 +316,30 @@ pub(crate) fn config_field(implementation: &str) -> Option<(String, ConfigFieldC
 }
 
 /// The config field Proofstorm sets `key` from ("" for a constant), or
-/// `None` when an override may use it. CDK keys are dotted paths.
+/// `None` when an override may use it. CDK keys are dotted paths; Bitcoin
+/// Core keys are option names from [`bitcoin_option`].
 #[must_use]
 pub fn reserved(implementation: &str, key: &str) -> Option<&'static str> {
     let overrides = overrides(implementation)?;
     let upper = key.to_ascii_uppercase();
-    let matches = |(name, _): &&(&str, &str)| {
-        if overrides.env {
-            upper == *name || (name.ends_with('_') && upper.starts_with(name))
-        } else {
+    let matches = |(name, _): &&(&str, &str)| match overrides.form {
+        Form::Env => upper == *name || (name.ends_with('_') && upper.starts_with(name)),
+        Form::Toml => {
             let inside = |outer: &str, inner: &str| {
                 inner
                     .strip_prefix(outer)
                     .is_some_and(|rest| rest.starts_with('.'))
             };
             key == *name || inside(name, key) || inside(key, name)
+        }
+        Form::Args => {
+            if let Some(prefix) = name.strip_suffix('*') {
+                key.starts_with(prefix)
+            } else if let Some(suffix) = name.strip_prefix('*') {
+                key.ends_with(suffix)
+            } else {
+                key == *name
+            }
         }
     };
     overrides
@@ -281,16 +394,33 @@ pub(crate) fn validate_release_names(
     ))
 }
 
-/// The override keys a component sets: env names, or dotted TOML leaf paths.
+/// The override keys a component sets: env names, dotted TOML leaf paths, or
+/// `-option` names. Values stay out: they may hold secrets.
 #[must_use]
 pub fn override_keys(component: &ComponentSpec) -> Vec<String> {
-    let Some(value) = field(&component.implementation).and_then(|f| component.config.get(f)) else {
+    let Some(overrides) = overrides(&component.implementation) else {
+        return vec![];
+    };
+    let Some(value) = component.config.get(overrides.field) else {
         return vec![];
     };
     let mut keys = Vec::new();
-    leaf_paths(value, &mut Vec::new(), &mut keys);
+    if overrides.form == Form::Args {
+        keys.extend(
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(bitcoin_option)
+                .map(|option| format!("-{option}")),
+        );
+    } else {
+        leaf_paths(value, &mut Vec::new(), &mut keys);
+    }
     // Map order depends on serde_json features; the lock must not.
     keys.sort();
+    keys.dedup();
     keys
 }
 
@@ -309,28 +439,46 @@ fn leaf_paths<'a>(value: &'a Value, path: &mut Vec<&'a str>, paths: &mut Vec<Str
 
 /// Plan-time checks: opt-in, shape, and keys Proofstorm sets.
 pub(crate) fn validate(cell: &CellSpec, issues: &mut Vec<ValidationIssue>) {
-    let allowed = cell
-        .policy
-        .allow
-        .contains(&Capability::MintNativeConfigOverride);
     for (index, component) in cell.components.iter().enumerate() {
         let Some(overrides) = overrides(&component.implementation) else {
             continue;
         };
-        let Some(value) = component.config.get(overrides.field) else {
+        let Some(value) = component
+            .config
+            .get(overrides.field)
+            .filter(|v| !is_empty(v))
+        else {
             continue;
         };
         let path = format!("/components/{index}/config/{}", overrides.field);
-        if !allowed {
+        if !cell.policy.allow.contains(&overrides.capability) {
+            let capability = serde_json::to_value(overrides.capability)
+                .expect("capabilities serialize as strings");
             crate::validation::issue(
                 issues,
                 "native_config_override_not_allowed",
                 &path,
-                "passes settings Proofstorm does not verify; add \"mint.native_config_override\" to policy.allow to enable it",
+                format!(
+                    "passes settings Proofstorm does not verify; add {capability} to policy.allow to enable it"
+                ),
             );
         }
         if let Err(message) = shape(overrides, value) {
             crate::validation::issue(issues, "native_config_override_invalid", path, message);
+            continue;
+        }
+        if overrides.form == Form::Args {
+            for (position, argument) in value.as_array().into_iter().flatten().enumerate() {
+                let option = argument.as_str().and_then(bitcoin_option).unwrap_or("");
+                if let Some(source) = reserved(&component.implementation, option) {
+                    crate::validation::issue(
+                        issues,
+                        "native_config_override_managed",
+                        format!("{path}/{position}"),
+                        managed_message(source),
+                    );
+                }
+            }
             continue;
         }
         for key in override_keys(component) {
@@ -359,26 +507,34 @@ pub(crate) fn validate(cell: &CellSpec, issues: &mut Vec<ValidationIssue>) {
                 .map(|segment| segment.replace('~', "~0").replace('/', "~1"))
                 .collect::<Vec<_>>()
                 .join("/");
-            let message = if source.is_empty() {
-                "Proofstorm sets this".into()
-            } else {
-                format!("Proofstorm sets this from /config/{source}")
-            };
             crate::validation::issue(
                 issues,
                 "native_config_override_managed",
                 format!("{path}/{pointer}"),
-                message,
+                managed_message(source),
             );
         }
     }
 }
 
+fn managed_message(source: &str) -> String {
+    match source {
+        "" => "Proofstorm sets this".into(),
+        RELIES_ON => "Proofstorm relies on bitcoind's default for this".into(),
+        RUNS_COMMAND => "runs a shell command, which native_args does not allow".into(),
+        field => format!("Proofstorm sets this from /config/{field}"),
+    }
+}
+
 fn shape(overrides: &Overrides, value: &Value) -> Result<(), String> {
-    if overrides.env {
-        let env = BTreeMap::<String, String>::deserialize(value)
-            .map_err(|_| "expected an object of string values".to_owned())?;
-        return crate::workspace::validate_env(&env).map_err(Into::into);
+    match overrides.form {
+        Form::Env => {
+            let env = BTreeMap::<String, String>::deserialize(value)
+                .map_err(|_| "expected an object of string values".to_owned())?;
+            return crate::workspace::validate_env(&env).map_err(Into::into);
+        }
+        Form::Args => return args_shape(value),
+        Form::Toml => {}
     }
     let Some(table) = value.as_object() else {
         return Err("expected an object of TOML keys".into());
@@ -388,6 +544,27 @@ fn shape(overrides: &Overrides, value: &Value) -> Result<(), String> {
     }
     if value.to_string().len() > MAX_TOML_BYTES {
         return Err(format!("exceeds {MAX_TOML_BYTES} bytes as JSON"));
+    }
+    Ok(())
+}
+
+fn args_shape(value: &Value) -> Result<(), String> {
+    let arguments = Vec::<String>::deserialize(value)
+        .map_err(|_| "expected an array of argument strings".to_owned())?;
+    if arguments.len() > MAX_ARGS {
+        return Err(format!("at most {MAX_ARGS} arguments"));
+    }
+    for (position, argument) in arguments.iter().enumerate() {
+        if argument.len() > MAX_ARG_BYTES || argument.chars().any(char::is_control) {
+            return Err(format!(
+                "argument {position} must be at most {MAX_ARG_BYTES} bytes without control characters"
+            ));
+        }
+        if bitcoin_option(argument).is_none() {
+            return Err(format!(
+                "argument {position} must be -name or -name=value, with a name of lowercase letters and digits"
+            ));
+        }
     }
     Ok(())
 }
@@ -433,6 +610,252 @@ mod tests {
     }
 
     const ALLOW: &str = "mint.native_config_override";
+    const ALLOW_BITCOIN: &str = "bitcoin.native_config_override";
+
+    fn bitcoin(native_args: &Value, allow: &Value) -> crate::CellSpec {
+        serde_json::from_value(json!({
+            "api_version": crate::API_VERSION,
+            "name": "native-args",
+            "components": [{"id": "chain", "kind": "bitcoin", "implementation": "bitcoin-core", "config_version": "bitcoin-core/31/v1", "control": "target", "config": {"native_args": native_args}}],
+            "links": [],
+            "policy": {"allow": allow, "limits": {"max_components": 64, "max_links": 256, "max_config_bytes": 65536}}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn bitcoin_arguments_need_their_own_policy_entry() {
+        let args = json!([
+            "-testactivationheight=p2mr@1",
+            "-testactivationheight=hashcover@1"
+        ]);
+        let refused = issues(&bitcoin(&args, &json!([ALLOW])));
+        assert_eq!(
+            refused,
+            [(
+                "native_config_override_not_allowed".to_owned(),
+                "/components/0/config/native_args".to_owned(),
+                "passes settings Proofstorm does not verify; add \"bitcoin.native_config_override\" to policy.allow to enable it".to_owned()
+            )]
+        );
+        assert!(issues(&bitcoin(&args, &json!([ALLOW_BITCOIN]))).is_empty());
+        // The mint opt-in still names its own capability.
+        let env = json!({"native_env": {"DEBUG": "TRUE"}});
+        let mint = issues(&cell(&env, &json!({}), &json!([ALLOW_BITCOIN])));
+        assert!(
+            mint[0].2.contains("\"mint.native_config_override\""),
+            "{mint:?}"
+        );
+    }
+
+    #[test]
+    fn bitcoin_options_proofstorm_sets_are_refused_in_every_spelling() {
+        let refused = issues(&bitcoin(
+            &json!([
+                "-testactivationheight=p2mr@1",
+                "--txindex=0",
+                "-notxindex",
+                "-regtest.rpcport=1",
+                "-rpcthreads=8",
+                "-zmqpubhashblock=tcp://0.0.0.0:1",
+                "-signet",
+                "-chain=main",
+                "-fallbackfee=0.1",
+                "-rpcmaxconnections=4",
+                "-acceptnonstdtxn=1"
+            ]),
+            &json!([ALLOW_BITCOIN]),
+        ));
+        assert_eq!(
+            refused
+                .iter()
+                .map(|(_, path, message)| (path.as_str(), message.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "/components/0/config/native_args/1",
+                    "Proofstorm sets this from /config/txindex"
+                ),
+                (
+                    "/components/0/config/native_args/2",
+                    "Proofstorm sets this from /config/txindex"
+                ),
+                ("/components/0/config/native_args/3", "Proofstorm sets this"),
+                ("/components/0/config/native_args/4", "Proofstorm sets this"),
+                ("/components/0/config/native_args/5", "Proofstorm sets this"),
+                ("/components/0/config/native_args/6", "Proofstorm sets this"),
+                ("/components/0/config/native_args/7", "Proofstorm sets this"),
+                (
+                    "/components/0/config/native_args/8",
+                    "Proofstorm sets this from /config/fallback_fee"
+                ),
+                (
+                    "/components/0/config/native_args/9",
+                    "Proofstorm sets this from /config/rpc_max_connections"
+                ),
+            ]
+        );
+    }
+
+    /// The node's service, storage and logs depend on bitcoind defaults that
+    /// Proofstorm does not pass; options that run shell commands are closed.
+    #[test]
+    fn bitcoin_options_the_node_relies_on_or_that_run_commands_are_refused() {
+        const DEFAULT: &str = "Proofstorm relies on bitcoind's default for this";
+        const COMMAND: &str = "runs a shell command, which native_args does not allow";
+        for (argument, message) in [
+            ("-port=18445", DEFAULT),
+            ("-bind=127.0.0.1", DEFAULT),
+            ("-nolisten", DEFAULT),
+            ("-listen=0", DEFAULT),
+            ("-daemon", DEFAULT),
+            ("-daemonwait=1", DEFAULT),
+            ("-disablewallet", DEFAULT),
+            ("-printtoconsole=0", DEFAULT),
+            ("-conf=/tmp/bitcoin.conf", DEFAULT),
+            ("-blocksdir=/tmp", DEFAULT),
+            ("-walletdir=/tmp", DEFAULT),
+            ("-blocknotify=touch /tmp/block", COMMAND),
+            ("-regtest.walletnotify=touch /tmp/tx", COMMAND),
+            ("-alertnotify=x", COMMAND),
+            ("-startupnotify=x", COMMAND),
+            ("-shutdownnotify=x", COMMAND),
+        ] {
+            let refused = issues(&bitcoin(&json!([argument]), &json!([ALLOW_BITCOIN])));
+            assert_eq!(
+                refused,
+                [(
+                    "native_config_override_managed".to_owned(),
+                    "/components/0/config/native_args/0".to_owned(),
+                    message.to_owned()
+                )],
+                "{argument}"
+            );
+        }
+        // Neighbouring names stay open.
+        let open = json!([
+            "-whitebind=127.0.0.1:18500",
+            "-listenonion=0",
+            "-debuglogfile=x.log"
+        ]);
+        assert!(issues(&bitcoin(&open, &json!([ALLOW_BITCOIN]))).is_empty());
+    }
+
+    #[test]
+    fn the_bitcoin_field_description_lists_every_refused_option() {
+        let description = super::BITCOIN.description;
+        let (_, rest) = description.split_once("relies on (").unwrap();
+        let (list, rest) = rest.split_once(')').unwrap();
+        let mut listed = list.split(", ").collect::<std::collections::BTreeSet<_>>();
+        assert!(rest.contains("the *notify options"), "{description}");
+        listed.insert("*notify");
+        for name in &listed {
+            assert!(
+                super::BITCOIN_ARGS
+                    .iter()
+                    .any(|(reserved, _)| reserved == name),
+                "{name} is listed but not reserved"
+            );
+        }
+        for (name, _) in super::BITCOIN_ARGS {
+            let covered = listed.contains(name)
+                || listed.iter().any(|pattern| {
+                    pattern
+                        .strip_suffix('*')
+                        .is_some_and(|prefix| name.starts_with(prefix))
+                });
+            assert!(covered, "{name} is reserved but not listed");
+        }
+    }
+
+    /// `native_args: []` sets nothing, like `native_toml: {}`: no opt-in, no
+    /// shape error, nothing listed as unverified.
+    #[test]
+    fn empty_overrides_are_treated_as_absent() {
+        let chain = bitcoin(&json!([]), &json!([]));
+        assert!(issues(&chain).is_empty());
+        assert!(crate::validate_component_config(&chain.components[0]).is_ok());
+        assert!(super::override_keys(&chain.components[0]).is_empty());
+        let mints = cell(
+            &json!({"native_env": {}}),
+            &json!({"native_toml": {}}),
+            &json!([]),
+        );
+        assert!(issues(&mints).is_empty());
+        for mint in &mints.components {
+            assert!(
+                crate::validate_component_config(mint).is_ok(),
+                "{}",
+                mint.id
+            );
+            assert!(super::override_keys(mint).is_empty(), "{}", mint.id);
+        }
+        // A non-empty list still needs the opt-in.
+        assert_eq!(
+            issues(&bitcoin(&json!(["-acceptnonstdtxn=1"]), &json!([]))).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn bitcoin_arguments_must_be_options_bitcoind_reads() {
+        let long = format!("-uacomment={}", "x".repeat(256));
+        for (args, message) in [
+            (
+                json!(["testactivationheight=p2mr@1"]),
+                "argument 0 must be -name or -name=value",
+            ),
+            (
+                json!(["-ok=1", "-TXINDEX=1"]),
+                "argument 1 must be -name or -name=value",
+            ),
+            (json!(["-"]), "argument 0 must be -name"),
+            (json!(["---txindex"]), "argument 0 must be -name"),
+            (
+                json!(["-uacomment=a\nb"]),
+                "argument 0 must be at most 256 bytes",
+            ),
+            (json!([long]), "argument 0 must be at most 256 bytes"),
+            (
+                json!({"-txindex": "1"}),
+                "expected an array of argument strings",
+            ),
+            (
+                json!(
+                    (0..65)
+                        .map(|n| format!("-uacomment={n}"))
+                        .collect::<Vec<_>>()
+                ),
+                "at most 64 arguments",
+            ),
+        ] {
+            let refused = issues(&bitcoin(&args, &json!([ALLOW_BITCOIN])));
+            assert_eq!(refused.len(), 1, "{args}: {refused:?}");
+            assert_eq!(refused[0].0, "native_config_override_invalid", "{args}");
+            assert!(
+                refused[0].2.starts_with(message),
+                "{args}: {}",
+                refused[0].2
+            );
+        }
+    }
+
+    #[test]
+    fn the_lock_lists_bitcoin_option_names_without_values() {
+        let cell = bitcoin(
+            &json!([
+                "-vbparams=x:1:2",
+                "-testactivationheight=p2mr@1",
+                "--testactivationheight=hashcover@1",
+                "-nopersistmempool"
+            ]),
+            &json!([ALLOW_BITCOIN]),
+        );
+        assert_eq!(
+            super::override_keys(&cell.components[0]),
+            ["-persistmempool", "-testactivationheight", "-vbparams"]
+        );
+    }
 
     #[test]
     fn overrides_require_the_cell_policy_opt_in_on_their_own_field() {

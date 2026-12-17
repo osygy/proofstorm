@@ -19,7 +19,7 @@ pub enum CandidateInput {
         sha: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
-        /// Public fork as owner/name; omit for the canonical repository.
+        /// Another public repository as owner/name, holding canonical history; omit for the canonical repository.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
     },
@@ -50,8 +50,9 @@ const CANDIDATE_BUNDLE_MAX_PREREQUISITES: usize = 64;
 impl CandidateInput {
     /// Normalize author input before checking immutable request identity or resolving GitHub.
     ///
-    /// Commits may name a public fork by `repository` or URL; resolution verifies
-    /// the fork against GitHub. A fork naming the canonical repository normalizes
+    /// Commits may name another public repository by `repository` or URL;
+    /// resolution checks with GitHub that the commit descends from the
+    /// canonical history. A repository naming the canonical one normalizes
     /// to the canonical form, so both spellings share one request identity.
     ///
     /// # Errors
@@ -211,7 +212,7 @@ impl CandidateInput {
         .normalized("")
     }
 
-    /// Human-readable source; fork commits name their repository.
+    /// Human-readable source; commits from another repository name it.
     #[must_use]
     pub fn label(&self) -> Cow<'_, str> {
         match self {
@@ -242,7 +243,7 @@ fn full_sha(value: &str) -> Option<String> {
 }
 
 /// Whether `name` is a well-formed GitHub `owner/repository` path. Network
-/// checks such as visibility and fork ancestry happen at resolution.
+/// checks such as visibility and ancestry happen at resolution.
 #[must_use]
 pub fn is_github_repository(name: &str) -> bool {
     name.split_once('/').is_some_and(|(owner, repository)| {
@@ -371,6 +372,10 @@ pub struct CandidateSource {
     pub pull_request_url: String,
     pub repository: String,
     pub commit_sha: String,
+    /// The built-in release the candidate was built on; its version rules
+    /// apply to the candidate. Older locks have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<CandidateProvenance>,
 }
@@ -441,6 +446,7 @@ impl CandidateBuild {
             pull_request_url: self.pull_request_url.clone(),
             repository: self.repository.clone()?,
             commit_sha: self.commit_sha.clone()?,
+            base_version: Some(self.base_version.clone()),
             provenance: self.provenance.clone(),
         })
     }
@@ -666,7 +672,7 @@ mod tests {
                 .unwrap(),
             raw
         );
-        // Any other repository is a fork claim that resolution must verify.
+        // Any other repository is an ancestry claim that resolution must verify.
         let fork = commit(Some(&sha), None, Some("contributor/cdk"));
         assert_eq!(fork.normalized("cashubtc/cdk").unwrap(), fork);
         assert_eq!(fork.label(), format!("contributor/cdk@{sha}"));
@@ -1128,6 +1134,135 @@ mod tests {
                             .versions
                             .contains("candidate-pr999-aabbccdd")
                 })
+        );
+    }
+
+    /// A chain candidate inherits its base release's place in every chain
+    /// dependency, and only there: LND 0.20 can't run on Bitcoin Core 32.
+    #[test]
+    fn bitcoin_candidate_serves_the_lightning_nodes_its_base_serves() {
+        let mut candidate = succeeded_candidate();
+        candidate.id = "bitcoin-pr-1".into();
+        candidate.implementation = "bitcoin-core".into();
+        candidate.base_version = crate::BITCOIN_VERSION.into();
+        candidate.version = Some("candidate-bitcoin-pr-1".into());
+        candidate.pull_request_url = "https://github.com/bitcoin/bitcoin/pull/1".into();
+        candidate.repository = Some("https://github.com/bitcoin/bitcoin.git".into());
+        candidate.build_features = BTreeSet::new();
+        let catalog =
+            effective_catalog(default_catalog(), &[candidate]).expect("merge Bitcoin candidate");
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.version == "candidate-bitcoin-pr-1")
+            .expect("candidate entry");
+        assert_eq!(entry.id, "bitcoin-core");
+        assert_eq!(entry.support_lifecycle, SupportLifecycle::Experimental);
+        let chain_versions = |id: &str, version: &str| {
+            catalog
+                .entries
+                .iter()
+                .find(|entry| entry.id == id && entry.version == version)
+                .unwrap_or_else(|| panic!("{id} {version}"))
+                .compatible_dependencies
+                .iter()
+                .find(|dependency| dependency.implementation == "bitcoin-core")
+                .unwrap_or_else(|| panic!("{id} {version} chain dependency"))
+                .versions
+                .contains("candidate-bitcoin-pr-1")
+        };
+        assert!(chain_versions("lnd", crate::LND_VERSION));
+        assert!(chain_versions("cln", crate::CLN_VERSION));
+        assert!(chain_versions("cdk", crate::CDK_VERSION));
+        assert!(!chain_versions("lnd", "0.20.8-beta"));
+    }
+
+    /// A candidate has no release number of its own; the release it was built
+    /// on decides version rules such as `rpc_max_connections` (32 and newer).
+    #[test]
+    fn bitcoin_candidate_follows_its_base_release_version_rules() {
+        let component = |version: &str, connections: u64| crate::ComponentSpec {
+            resources: None,
+            id: "chain".into(),
+            kind: crate::ComponentKind::Bitcoin,
+            implementation: "bitcoin-core".into(),
+            version: Some(version.into()),
+            config_version: "bitcoin-core/31/v1".into(),
+            control: crate::ControlClass::Cell,
+            config: std::collections::BTreeMap::from([(
+                "rpc_max_connections".into(),
+                serde_json::json!(connections),
+            )]),
+        };
+        for (base, refused) in [("31.2", true), (crate::BITCOIN_VERSION, false)] {
+            let mut candidate = succeeded_candidate();
+            candidate.id = "bitcoin-pr-1".into();
+            candidate.implementation = "bitcoin-core".into();
+            candidate.base_version = base.into();
+            candidate.version = Some("candidate-bitcoin-pr-1".into());
+            candidate.build_features = BTreeSet::new();
+            let catalog = effective_catalog(default_catalog(), &[candidate]).unwrap();
+            let checked = crate::validate_catalog_component(
+                &component("candidate-bitcoin-pr-1", 64),
+                &catalog,
+            );
+            assert_eq!(checked.is_err(), refused, "{base}: {checked:?}");
+            if refused {
+                let error = checked.unwrap_err();
+                assert!(
+                    error.contains("Bitcoin Core 31.2 does not support"),
+                    "{error}"
+                );
+            }
+            assert!(
+                crate::validate_catalog_component(
+                    &component("candidate-bitcoin-pr-1", 0),
+                    &catalog
+                )
+                .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn lnd_candidate_serves_every_entry_its_base_serves() {
+        let mut candidate = succeeded_candidate();
+        candidate.id = "lnd-pr-1".into();
+        candidate.implementation = "lnd".into();
+        candidate.base_version = crate::LND_VERSION.into();
+        candidate.version = Some("candidate-lnd-pr-1".into());
+        candidate.pull_request_url = "https://github.com/lightningnetwork/lnd/pull/1".into();
+        candidate.repository = Some("https://github.com/lightningnetwork/lnd.git".into());
+        candidate.build_features = BTreeSet::new();
+        let catalog =
+            effective_catalog(default_catalog(), &[candidate]).expect("merge LND candidate");
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.version == "candidate-lnd-pr-1")
+            .expect("candidate entry");
+        assert_eq!(entry.id, "lnd");
+        assert_eq!(entry.support_lifecycle, SupportLifecycle::Experimental);
+        let mut served = Vec::new();
+        for entry in &catalog.entries {
+            for dependency in &entry.compatible_dependencies {
+                if dependency.implementation == "lnd"
+                    && dependency.versions.contains(crate::LND_VERSION)
+                {
+                    assert!(
+                        dependency.versions.contains("candidate-lnd-pr-1"),
+                        "{} {} serves {} but not its candidate",
+                        entry.id,
+                        entry.version,
+                        crate::LND_VERSION
+                    );
+                    served.push(entry.id.as_str());
+                }
+            }
+        }
+        assert!(
+            served.contains(&"cdk") && served.contains(&"nutshell"),
+            "{served:?}"
         );
     }
 }

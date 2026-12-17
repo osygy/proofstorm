@@ -94,8 +94,8 @@ compatibility details.
 
 | Component | Catalog ID | Integration |
 | --- | --- | --- |
-| Bitcoin Core | `bitcoin-core` | Regtest chain, RPC, persistent state |
-| LND | `lnd` | Lightning, BOLT11 |
+| Bitcoin Core | `bitcoin-core` | Regtest chain, RPC, persistent state; candidate builds from source; extra `bitcoind` flags such as soft-fork activation heights (`native_args`, needs `bitcoin.native_config_override`) |
+| LND | `lnd` | Lightning, BOLT11; candidate builds from source |
 | Core Lightning | `cln` | Lightning, BOLT11 |
 | LDK Server | `ldk-server` | Experimental standalone Lightning node and native CLI |
 | CDK mint | `cdk` | Linked LND / CLN / gRPC processor or embedded LDK Node (BOLT11 / BOLT12), optional embedded BDK on-chain; SQLite / PostgreSQL; optional NUT-21 / NUT-22 auth |

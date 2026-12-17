@@ -1838,6 +1838,19 @@ pub fn render_bitcoin_component(
     if config.rpc_max_connections > 0 {
         args.push(format!("-rpcmaxconnections={}", config.rpc_max_connections));
     }
+    // Validation refused options Proofstorm sets or relies on; rendering
+    // refuses them again.
+    for argument in &config.native_args {
+        let option = proofstorm_core::native_settings::bitcoin_option(argument);
+        if option.is_none_or(|option| {
+            proofstorm_core::native_settings::reserved("bitcoin-core", option).is_some()
+        }) {
+            return Err(AdapterError::InvalidPlan(format!(
+                "native_args {argument:?} is refused: Proofstorm reserves that option"
+            )));
+        }
+        args.push(argument.clone());
+    }
     let mut rendered = RenderedComponent::default();
     rendered.services.push(resource(service_from_plan(plan))?);
     rendered.stateful_sets.push(resource(stateful_set(

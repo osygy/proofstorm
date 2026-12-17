@@ -332,6 +332,7 @@ fn candidate_images_stay_in_the_owning_registry_for_legacy_and_current_locks() {
         pull_request_url: "https://github.com/cashubtc/cdk/pull/1".into(),
         repository: "https://github.com/cashubtc/cdk.git".into(),
         commit_sha: "a".repeat(40),
+        base_version: None,
         provenance: None,
     });
     for registry in [

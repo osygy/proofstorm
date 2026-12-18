@@ -17,6 +17,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use telemetry::*;
 
+/// Whether a host name is `localhost` or a loopback address: the only names
+/// by which the GUI serves its launcher and connections.
+#[must_use]
+pub fn loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// The workspace a store uses unless told otherwise. The GUI leaves it out of
+/// its header: it names nothing the person chose.
+pub const DEFAULT_WORKSPACE: &str = "local-cell";
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EnvironmentQuery {

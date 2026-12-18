@@ -8,12 +8,7 @@ use http_body_util::BodyExt;
 use hyper::{Request, Response, StatusCode, body::Incoming};
 use serde::Deserialize;
 use serde_json::json;
-use std::{
-    net::{IpAddr, SocketAddr},
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 const LOCAL_ONLY: &str =
     "This works only in a browser on the machine running Proofstorm, opened at localhost.";
@@ -46,15 +41,7 @@ pub(super) fn bearer(headers: &hyper::HeaderMap, token: &str) -> bool {
 pub(super) fn local(headers: &hyper::HeaderMap, peer: SocketAddr) -> bool {
     let loopback_name = get(headers, "host")
         .parse::<hyper::http::uri::Authority>()
-        .is_ok_and(|authority| {
-            let host = authority.host();
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<IpAddr>()
-                    .is_ok_and(|address| address.is_loopback())
-        });
+        .is_ok_and(|authority| proofstorm_view::loopback_host(authority.host()));
     let forwarded = [
         "forwarded",
         "x-forwarded-for",

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 pub const DEFAULT_DATABASE: &str = ".proofstorm/proofstorm.sqlite3";
-pub const DEFAULT_WORKSPACE: &str = "local-cell";
+pub const DEFAULT_WORKSPACE: &str = proofstorm_view::DEFAULT_WORKSPACE;
 pub const DEFAULT_NAMESPACE: &str = "proofstorm-system";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

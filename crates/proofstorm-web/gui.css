@@ -70,3 +70,5 @@ SOFTWARE.
   .gui-agent-arrow { top: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .gui-agent { transition: none; } }
+.view-only{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--input-line);border-radius:var(--radius);padding:4px 9px;font-size:11px;line-height:1;color:var(--text);white-space:nowrap;cursor:default}
+.view-only svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}

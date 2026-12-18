@@ -112,6 +112,12 @@ pub fn provide_launcher() {
     let generation = RwSignal::new(0_u64);
 
     spawn_local(async move {
+        // The server gives the context only to a page opened by a loopback
+        // name, so another name needs no request and logs no 403.
+        if !loopback_page() {
+            local.set(Some(false));
+            return;
+        }
         let controller = web_sys::AbortController::new().ok();
         let abort = controller.clone();
         let _timeout = gloo_timers::callback::Timeout::new(30_000, move || {
@@ -451,6 +457,29 @@ pub fn EmptyAgentLauncher() -> impl IntoView {
         }
         .into_any(),
     }
+    }
+}
+
+/// Whether the page was opened by a loopback name, the server's rule for
+/// serving the launcher.
+fn loopback_page() -> bool {
+    web_sys::window()
+        .and_then(|window| window.location().hostname().ok())
+        .is_some_and(|host| proofstorm_view::loopback_host(&host))
+}
+
+/// Says why the launcher and connections are missing from a page opened on
+/// another machine.
+#[component]
+pub fn ViewOnly() -> impl IntoView {
+    let Launcher { local, .. } = expect_context::<Launcher>();
+    view! {
+        <Show when=move || local.get() == Some(false)>
+            <span class="view-only" title="Viewing from another machine. Launching agents and opening connections work only in a browser on the machine running Proofstorm.">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
+                "View only"
+            </span>
+        </Show>
     }
 }
 

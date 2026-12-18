@@ -293,14 +293,7 @@ fn upload_manifest(operation: &CellOperation) -> Option<(String, UploadRequest)>
         return None;
     }
     let argv: Vec<String> = serde_json::from_value(operation.request.get("argv")?.clone()).ok()?;
-    let [runner, workspace, mode, encoded] = argv.as_slice() else {
-        return None;
-    };
-    if runner != WORKSPACE_RUNNER || workspace != "workspace" || mode != "request" {
-        return None;
-    }
-    let WorkspaceRequest::Upload(manifest) =
-        proofstorm_core::workspace::wire::decode(serde_json::from_str(encoded).ok()?).ok()?
+    let WorkspaceRequest::Upload(manifest) = proofstorm_core::workspace::wire::from_argv(&argv)?
     else {
         return None;
     };

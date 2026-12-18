@@ -321,7 +321,7 @@ impl Cells {
                 query.limit,
             )?;
             let page = Page {
-                items: operations.into_iter().map(Activity::from).collect(),
+                items: operations.into_iter().map(Activity::with_command).collect(),
                 next_cursor,
             };
             value["activity"] = encoded_page(page, query, context, "activity")?;

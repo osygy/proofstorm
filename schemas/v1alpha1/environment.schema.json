@@ -56,6 +56,17 @@
             "null"
           ]
         },
+        "command": {
+          "description": "What an exec ran, from its request; environment views only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "completed_at_unix": {
           "type": [
             "integer",
@@ -193,6 +204,30 @@
         "open",
         "closing",
         "closed"
+      ]
+    },
+    "CommandSummary": {
+      "description": "One exec's command. The GUI shows `program` dimmed before `summary`;\nworkspace calls have no program and read as words.",
+      "type": "object",
+      "properties": {
+        "private_output": {
+          "description": "The command's output is private to the agent that ran it.",
+          "type": "boolean",
+          "default": false
+        },
+        "program": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "The subcommand, or a workspace call in words; empty when none can be\ntold without showing an argument.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
       ]
     },
     "ComponentConditionReason": {

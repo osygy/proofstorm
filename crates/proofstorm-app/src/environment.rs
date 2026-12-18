@@ -210,7 +210,7 @@ impl Cells {
         let activity = operations
             .into_iter()
             .map(|operation| {
-                let mut activity = Activity::from(operation);
+                let mut activity = Activity::with_command(operation);
                 activity.components.retain(|component| {
                     revision.is_some_and(|r| r.cell.components.iter().any(|c| &c.id == component))
                 });

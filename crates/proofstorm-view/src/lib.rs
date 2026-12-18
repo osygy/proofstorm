@@ -7,6 +7,8 @@ use proofstorm_core::{
     CellOperation, ComponentConditionReason, ComponentConditionState, ComponentConditionType,
     ComponentKind, InstancePhase, LinkKind, OperationKind, OperationPhase,
 };
+mod command;
+pub use command::*;
 mod display;
 pub use display::*;
 mod navigation;
@@ -343,10 +345,26 @@ pub struct Activity {
     pub cleanup_verified: Option<bool>,
     pub principal_id: String,
     pub components: Vec<String>,
+    /// What an exec ran, from its request; environment views only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandSummary>,
+}
+impl Activity {
+    /// The activity with a summary of the command it ran, for environment
+    /// views (the GUI).
+    #[must_use]
+    pub fn with_command(op: CellOperation) -> Self {
+        let command = command_summary(&op.request);
+        Self {
+            command,
+            ..Self::from(op)
+        }
+    }
 }
 impl From<CellOperation> for Activity {
     fn from(op: CellOperation) -> Self {
         Self {
+            command: None,
             revision_digest: op.revision_digest,
             native_exit_code: op
                 .artifact

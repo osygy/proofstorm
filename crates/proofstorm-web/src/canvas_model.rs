@@ -18,7 +18,9 @@ pub struct CanvasNode {
     pub owner: String,
     pub parent: Option<String>,
     pub name: String,
-    pub implementation: String,
+    /// The card's build line: `bitcoin-core 32.1`, or `bitcoin-core · shrincs-core` for a candidate.
+    pub build: String,
+    pub candidate: bool,
     pub kind: ComponentKind,
     pub children_height: f64,
 }
@@ -122,7 +124,11 @@ pub fn nodes(cell: &EnvironmentCell) -> Vec<CanvasNode> {
                 owner: component.id.clone(),
                 parent: parents.get(&component.id).cloned(),
                 name: component.id.clone(),
-                implementation: component.implementation.clone(),
+                build: build_label(component),
+                candidate: component
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d.candidate.is_some()),
                 kind: component.kind,
                 children_height: 0.0,
             }];
@@ -131,7 +137,8 @@ pub fn nodes(cell: &EnvironmentCell) -> Vec<CanvasNode> {
                 owner: component.id.clone(),
                 parent: Some(component.id.clone()),
                 name: resource.name.clone(),
-                implementation: resource.id.clone(),
+                build: resource.id.clone(),
+                candidate: false,
                 kind: resource.kind,
                 children_height: 0.0,
             }));
@@ -272,6 +279,22 @@ pub fn bounds(nodes: &[CanvasNode], positions: &Positions) -> (f64, f64, f64, f6
     (x, y, (right - x).max(500.0), (bottom - y).max(320.0))
 }
 // Keep saved implementation IDs intact while presenting their current names.
+/// The implementation and what runs: the resolved version, or the candidate's
+/// name, which says more than `candidate-…` does.
+pub fn build_label(component: &ComponentView) -> String {
+    let implementation = implementation_label(&component.implementation);
+    match component.details.as_ref() {
+        Some(details) => details.candidate.as_ref().map_or_else(
+            || format!("{implementation} {}", details.resolved_version),
+            |candidate| format!("{implementation} · {}", candidate.id),
+        ),
+        None => component.version.as_ref().map_or_else(
+            || implementation.to_owned(),
+            |version| format!("{implementation} {version}"),
+        ),
+    }
+}
+
 pub fn implementation_label(implementation: &str) -> &str {
     match implementation {
         "workspace" => "Workspace",
@@ -349,7 +372,8 @@ mod tests {
             owner: id.into(),
             parent: None,
             name: id.into(),
-            implementation: id.into(),
+            build: id.into(),
+            candidate: false,
             kind,
             children_height: 0.0,
         }

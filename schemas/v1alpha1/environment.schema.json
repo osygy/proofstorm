@@ -164,6 +164,44 @@
         "mtls"
       ]
     },
+    "CandidateOrigin": {
+      "description": "Where a candidate build came from and what it is treated as.",
+      "type": "object",
+      "properties": {
+        "base_version": {
+          "description": "The built-in release whose version rules apply to the candidate.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pull_request_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upstream": {
+          "description": "The implementation's own repository, `owner/name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
     "CellHandle": {
       "type": "object",
       "properties": {
@@ -291,6 +329,17 @@
         "adapter_version": {
           "type": "string"
         },
+        "candidate": {
+          "description": "Set when the component runs a candidate build.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandidateOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "embedded": {
           "type": "array",
           "items": {
@@ -307,6 +356,20 @@
             "null"
           ]
         },
+        "release_artifact": {
+          "description": "The upstream release artifact a catalog build was checked against.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "The repository the running build's source came from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "resolved_version": {
           "type": "string"
         },
@@ -317,7 +380,7 @@
           ]
         },
         "unverified_native_overrides": {
-          "description": "Native config overrides running unverified.",
+          "description": "Native config overrides running unverified: Bitcoin Core arguments\nwith their values (password-like values masked); otherwise env names\nor TOML paths, whose values may hold secrets.",
           "type": "array",
           "items": {
             "type": "string"

@@ -190,10 +190,32 @@ pub struct ComponentDetails {
     pub image: String,
     pub adapter_version: String,
     pub source_commit: Option<String>,
+    /// The repository the running build's source came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// Set when the component runs a candidate build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<CandidateOrigin>,
+    /// The upstream release artifact a catalog build was checked against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_artifact: Option<String>,
     pub embedded: Vec<EmbeddedResourceView>,
-    /// Native config overrides running unverified.
+    /// Native config overrides running unverified: Bitcoin Core arguments
+    /// with their values (password-like values masked); otherwise env names
+    /// or TOML paths, whose values may hold secrets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_native_overrides: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+/// Where a candidate build came from and what it is treated as.
+pub struct CandidateOrigin {
+    pub id: String,
+    /// The built-in release whose version rules apply to the candidate.
+    pub base_version: Option<String>,
+    pub pull_request_url: Option<String>,
+    /// The implementation's own repository, `owner/name`.
+    pub upstream: Option<String>,
+    pub platform: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 /// A logical resource sharing its parent component's process; it is not another workload.

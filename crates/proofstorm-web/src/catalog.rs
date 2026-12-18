@@ -180,7 +180,7 @@ fn CatalogRow(entry: Value, expanded: RwSignal<BTreeSet<String>>) -> impl IntoVi
 }
 
 #[component]
-fn CopyText(text: String, label: &'static str) -> impl IntoView {
+pub(crate) fn CopyText(text: String, label: &'static str) -> impl IntoView {
     let text = StoredValue::new(text);
     let status = RwSignal::new(String::new());
     view! {

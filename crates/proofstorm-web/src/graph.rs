@@ -252,8 +252,11 @@ fn CanvasTile(
             <rect class="node-body" width=move ||data.get().map_or(260.0,|n|n.width()) height=move ||data.get().map_or(144.0,|n|n.height()) rx="0" />
             <path class="type-icon" transform="translate(16 12) scale(.65)" d=move ||data.get().map(|n|canvas_model::appearance(n.kind).2) />
             <text class="node-kind" x="39" y="25">{move ||data.get().map(|n|canvas_model::appearance(n.kind).1)}</text>
+            <Show when=move ||data.get().is_some_and(|n|n.candidate)>
+                <g class="candidate-tag"><title>"A candidate build: built from source, not a catalog release"</title><rect x="176" y="12" width="68" height="17" rx="0" /><text x="210" y="24" text-anchor="middle">"CANDIDATE"</text></g>
+            </Show>
             <text class="node-name" x="17" y="52">{move ||data.get().map(|n|short(&n.name,26))}</text>
-            <text class="node-impl" x="17" y="73">{move ||data.get().map(|n|if n.is_embedded(){"Embedded · shares parent process".into()}else{short(canvas_model::implementation_label(&n.implementation),30)})}</text>
+            <text class="node-impl" x="17" y="73">{move ||data.get().map(|n|if n.is_embedded(){"Embedded · shares parent process".into()}else{short(&n.build,30)})}</text>
             <Show when=move ||data.get().is_some_and(|n|!n.is_embedded())>
                 <NodeBalance telemetry cell data />
                 <text class="node-health" x="17" y="132">{status}</text><circle class=move ||format!("status-dot {}",status()) cx="241" cy="127" r="4" />

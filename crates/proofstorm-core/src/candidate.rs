@@ -343,6 +343,25 @@ pub struct CandidateLog {
     pub unavailable: Option<String>,
 }
 
+/// Why a build that ran did not produce an image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateFailure {
+    /// `container_failed`, `deadline_exceeded` or `job_failed`.
+    pub code: String,
+    /// The build step that failed: `source` or `buildkit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The step's last log lines; the logs resource holds more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_tail: Option<String>,
+    pub recovery: String,
+}
+
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -350,9 +369,7 @@ pub struct CandidateLog {
 pub enum CandidateBuildPhase {
     #[default]
     Pending,
-    Resolving,
     Building,
-    Pushing,
     Succeeded,
     Failed,
     Cancelled,
@@ -417,6 +434,8 @@ pub struct CandidateBuild {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<CandidateFailure>,
 }
 
 impl CandidateBuild {
@@ -974,6 +993,7 @@ mod tests {
             )),
             error_code: None,
             error_message: None,
+            failure: None,
         }
     }
 

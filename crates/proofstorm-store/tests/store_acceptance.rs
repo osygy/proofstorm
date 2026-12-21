@@ -54,6 +54,7 @@ fn successful_candidate_becomes_a_workspace_catalog_version() {
         image: None,
         error_code: None,
         error_message: None,
+        failure: None,
     };
     let created = store
         .create_candidate_build("alpha", "designer", &candidate, "candidate-1")

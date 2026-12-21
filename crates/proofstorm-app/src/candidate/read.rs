@@ -1,4 +1,11 @@
-use crate::Error;
+use crate::{Error, Runtime};
+use k8s_openapi::api::core::v1::Pod;
+use kube::{
+    Api, ResourceExt,
+    api::{ListParams, LogParams},
+};
+use proofstorm_core::CandidateBuild;
+use proofstorm_kube::CANDIDATE_BUILD_LABEL;
 use proofstorm_store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +31,69 @@ impl Default for CandidateReadQuery {
     }
 }
 
+const LOGS_PATH: &str = "/diagnostics";
+const PAGE_CHARS: usize = 2048;
+
+/// [`read`], except that the logs of an unfinished build are its newest lines,
+/// read from the running build as one page.
+pub async fn read_or_tail(
+    runtime: Option<&Runtime>,
+    store: &Store,
+    workspace: &str,
+    principal: &str,
+    query: &CandidateReadQuery,
+) -> Result<Value, Error> {
+    if query.path == LOGS_PATH
+        && let Some(runtime) = runtime
+    {
+        let candidate = store.candidate_build(workspace, principal, &query.id)?;
+        // The saved phase can lag behind a build that just finished.
+        let candidate = super::observe(runtime, store, workspace, candidate).await?;
+        if !candidate.phase.terminal() {
+            return tail(runtime, &candidate).await;
+        }
+    }
+    read(store, workspace, principal, query)
+}
+
+async fn tail(runtime: &Runtime, candidate: &CandidateBuild) -> Result<Value, Error> {
+    let pods = Api::<Pod>::namespaced(runtime.client.clone(), &runtime.control_namespace);
+    let selector = format!("{CANDIDATE_BUILD_LABEL}={}", candidate.resource_name);
+    let observed = pods.list(&ListParams::default().labels(&selector)).await?;
+    if let Some(pod) = observed.items.first() {
+        for container in ["buildkit", "source"] {
+            let params = LogParams {
+                container: Some(container.into()),
+                tail_lines: Some(40),
+                ..Default::default()
+            };
+            // A container that has not started yet answers with an error.
+            let log = pods
+                .logs(&pod.name_any(), &params)
+                .await
+                .unwrap_or_default();
+            if !log.is_empty() {
+                let text = newest(&log, PAGE_CHARS);
+                return Ok(
+                    json!({"id":candidate.id,"path":LOGS_PATH,"live":true,"container":container,
+                    "digest":proofstorm_core::digest_json(&text),"text":text,"offset":0,"next_offset":null}),
+                );
+            }
+        }
+    }
+    Err(Error::problem(
+        "candidate_logs_pending",
+        "The build has not written a log yet; read again shortly",
+    ))
+}
+
+fn newest(log: &str, maximum_chars: usize) -> &str {
+    let skipped = log.chars().count().saturating_sub(maximum_chars);
+    log.char_indices()
+        .nth(skipped)
+        .map_or("", |(start, _)| &log[start..])
+}
+
 pub fn read(
     store: &Store,
     workspace: &str,
@@ -42,7 +112,7 @@ pub fn read(
     let value = record.pointer(&query.path).ok_or_else(|| {
         Error::problem(
             "candidate_path_missing",
-            "This path is unavailable; legacy builds may lack recorded evidence",
+            "The build record has nothing at this path; a build that never started has no logs",
         )
     })?;
     let text = value
@@ -71,10 +141,20 @@ pub fn read(
     let selected = text
         .chars()
         .skip(query.offset)
-        .take(query.limit.min(2048))
+        .take(query.limit.min(PAGE_CHARS))
         .collect::<String>();
     let next = query.offset + selected.chars().count();
     Ok(
         json!({"id":query.id,"path":query.path,"digest":digest,"text":selected,"offset":query.offset,"next_offset":(next < count).then_some(next)}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_live_tail_keeps_the_newest_characters() {
+        assert_eq!(super::newest("🦀 94%\n🦀 95%", 5), "🦀 95%");
+        assert_eq!(super::newest("short", 10), "short");
+        assert_eq!(super::newest("", 10), "");
+    }
 }

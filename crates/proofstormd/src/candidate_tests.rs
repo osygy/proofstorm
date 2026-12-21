@@ -126,6 +126,14 @@ async fn candidate_failure_archives_bounded_diagnostics_before_cleanup_and_retri
     let terminal = cluster.lock().unwrap().build.clone();
     let status = terminal.status.as_ref().unwrap();
     assert_eq!(status.phase, CandidateBuildPhase::Failed);
+    assert_eq!(
+        status.message.as_deref(),
+        Some("The build ran past its time limit")
+    );
+    let failure = status.failure.as_ref().unwrap();
+    assert_eq!(failure.code, "deadline_exceeded");
+    let tail = failure.log_tail.as_ref().unwrap();
+    assert!(tail.ends_with("FINAL BUILD FAILURE 🦀") && tail.lines().count() == 24);
     for log in status.diagnostics.as_ref().unwrap().logs.values() {
         assert!(log.truncated);
         assert!(log.text.len() <= 32_768);
@@ -191,4 +199,35 @@ async fn candidate_cancellation_preserves_archive_across_delete_failure_and_cont
             .count(),
         logs_before
     );
+}
+
+#[test]
+fn a_failed_step_is_named_with_its_own_log() {
+    let pod: Pod = serde_json::from_value(json!({
+        "metadata":{"name":"builder"},
+        "status":{"initContainerStatuses":[{"name":"source","image":"git","imageID":"git","ready":false,"restartCount":0,
+            "state":{"terminated":{"exitCode":137,"reason":"OOMKilled"}}}]}
+    }))
+    .unwrap();
+    let log = |text: &str| proofstorm_core::CandidateLog {
+        text: text.into(),
+        truncated: false,
+        unavailable: None,
+    };
+    let diagnostics = proofstorm_core::CandidateDiagnostics {
+        captured_at_unix: 1,
+        logs: [
+            ("source".into(), log("fetching\nkilled\n")),
+            ("buildkit".into(), log("not this one\n")),
+        ]
+        .into(),
+    };
+    let (failure, message) = candidate_failure(&JobStatus::default(), &[pod], &diagnostics);
+    assert_eq!(
+        message,
+        "The source step failed with exit code 137 (OOMKilled)"
+    );
+    assert_eq!(failure.container.as_deref(), Some("source"));
+    assert_eq!(failure.exit_code, Some(137));
+    assert_eq!(failure.log_tail.as_deref(), Some("fetching\nkilled"));
 }

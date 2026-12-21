@@ -1,4 +1,4 @@
-use proofstorm_core::CandidateBuildPhase;
+use proofstorm_core::{CandidateBuildPhase, CandidateFailure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -17,11 +17,19 @@ pub struct CandidateBuildReceipt {
     pub commit_sha: String,
     pub phase: CandidateBuildPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_unix: Option<i64>,
+    /// Build time so far, or in total once the build has finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<CandidateFailure>,
+    /// The newest log lines while building, the saved logs afterwards.
     pub logs_resource_uri: String,
     /// Configured build transformations to disclose alongside source identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

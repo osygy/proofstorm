@@ -15,7 +15,7 @@ use proofstorm_core::{
     candidate_build_profile, default_catalog, digest_json,
 };
 use proofstorm_store::{Store, StoreError};
-pub use read::{CandidateReadQuery, read};
+pub use read::{CandidateReadQuery, read, read_or_tail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -293,6 +293,7 @@ where
             .as_ref()
             .map(|_| "candidate_source_resolution_failed".into()),
         error_message: failure.map(|error| error.message),
+        failure: None,
     };
     store
         .create_candidate_build(workspace, principal, &candidate, &request.idempotency_key)

@@ -41,6 +41,7 @@ pub fn check(
         image: None,
         error_code: None,
         error_message: None,
+        failure: None,
     };
     store.create_candidate_build(&workspace, "agent", &fixture, "missing-image-fixture")?;
     let fixture = CandidateBuild {

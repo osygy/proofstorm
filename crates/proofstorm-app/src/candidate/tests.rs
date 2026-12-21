@@ -663,3 +663,18 @@ async fn bundle_requests_are_identified_by_bytes_not_path() {
     let error = load_bundle(&mut wrong_head).unwrap_err();
     assert_eq!(error.details.unwrap()["code"], "candidate_source_invalid");
 }
+
+#[tokio::test]
+async fn a_receipt_reports_build_time_so_far_and_in_total() {
+    let store = store();
+    let mut candidate = admit(&store, "workspace", "agent", &request("cdk", "timed"))
+        .await
+        .unwrap();
+    assert_eq!(receipt(&candidate, false).elapsed_seconds, None);
+    candidate.phase = CandidateBuildPhase::Building;
+    candidate.started_at_unix = Some(super::now_unix() - 60);
+    assert!(receipt(&candidate, true).elapsed_seconds.unwrap() >= 60);
+    candidate.started_at_unix = Some(100);
+    candidate.completed_at_unix = Some(265);
+    assert_eq!(receipt(&candidate, false).elapsed_seconds, Some(165));
+}

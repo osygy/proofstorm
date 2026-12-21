@@ -527,8 +527,9 @@ async fn reconcile_candidate_build(
     let pods = pod_api
         .list(&ListParams::default().labels(&format!("job-name={job_name}")))
         .await?;
+    let diagnostics = archive_candidate_logs(build.as_ref(), &context).await?;
     let mut terminal = if failed {
-        let failure = candidate_failure_message(&pod_api, &status, &pods.items).await;
+        let (failure, message) = candidate_failure(&status, &pods.items, &diagnostics);
         ProofstormCandidateBuildStatus {
             phase: CandidateBuildPhase::Failed,
             observed_generation: build.metadata.generation,
@@ -536,7 +537,8 @@ async fn reconcile_candidate_build(
             started_at_unix,
             completed_at_unix: Some(now_unix()),
             error_code: Some("candidate_build_failed".into()),
-            message: Some(failure),
+            message: Some(message),
+            failure: Some(failure),
             ..ProofstormCandidateBuildStatus::default()
         }
     } else {
@@ -573,7 +575,7 @@ async fn reconcile_candidate_build(
             }
         }
     };
-    terminal.diagnostics = Some(archive_candidate_logs(build.as_ref(), &context).await?);
+    terminal.diagnostics = Some(diagnostics);
     patch_candidate_status(build.as_ref(), &context, terminal).await?;
     // Cleanup becomes eligible only after diagnostics are durably committed to the CRD.
     jobs.patch(
@@ -640,32 +642,61 @@ async fn archive_candidate_logs(
     })
 }
 
-async fn candidate_failure_message(
-    pods: &Api<Pod>,
+/// The typed failure and its one-sentence summary. The log tail comes from the
+/// archived logs, so it is the failing step's own.
+fn candidate_failure(
     status: &JobStatus,
-    observed: &[Pod],
-) -> String {
-    let log_tail = if let Some(pod) = observed.first() {
-        pods.logs(
-            &pod.name_any(),
-            &kube::api::LogParams {
-                container: Some("buildkit".into()),
-                tail_lines: Some(24),
-                ..kube::api::LogParams::default()
-            },
-        )
-        .await
-        .ok()
-        .map(|logs| bounded_log_tail(&logs, 3_000))
-    } else {
+    pods: &[Pod],
+    diagnostics: &proofstorm_core::CandidateDiagnostics,
+) -> (proofstorm_core::CandidateFailure, String) {
+    let failed = if deadline_exceeded(status) {
         None
+    } else {
+        pods.iter().find_map(container_failure)
     };
-    serde_json::json!({
-        "failure": action_failure(status, observed),
-        "log_tail": log_tail,
-        "recovery": "this exact candidate request is terminal; inspect the diagnostic and do not retry under a new ID unless the source or build environment changes"
-    })
-    .to_string()
+    let text = |key: &str| Some(failed.as_ref()?.get(key)?.as_str()?.to_owned());
+    let container = text("container");
+    let exit_code = failed
+        .as_ref()
+        .and_then(|failure| i32::try_from(failure["exit_code"].as_i64()?).ok());
+    let reason = text("reason");
+    let (code, message) = if deadline_exceeded(status) {
+        (
+            "deadline_exceeded",
+            "The build ran past its time limit".into(),
+        )
+    } else if let (Some(container), Some(exit_code)) = (&container, exit_code) {
+        let reason = reason
+            .as_ref()
+            .filter(|reason| *reason != "Error")
+            .map(|reason| format!(" ({reason})"))
+            .unwrap_or_default();
+        (
+            "container_failed",
+            format!("The {container} step failed with exit code {exit_code}{reason}"),
+        )
+    } else {
+        ("job_failed", "The build Job failed".into())
+    };
+    let log_tail = diagnostics
+        .logs
+        .get(container.as_deref().unwrap_or("buildkit"))
+        .filter(|log| !log.text.is_empty())
+        .map(|log| {
+            let lines = log.text.lines().collect::<Vec<_>>();
+            bounded_log_tail(&lines[lines.len().saturating_sub(24)..].join("\n"), 3_000)
+        });
+    (
+        proofstorm_core::CandidateFailure {
+            code: code.into(),
+            container,
+            exit_code,
+            reason,
+            log_tail,
+            recovery: "this exact candidate request is terminal; inspect the diagnostic and do not retry under a new ID unless the source or build environment changes".into(),
+        },
+        message,
+    )
 }
 
 fn bounded_log_tail(logs: &str, maximum_chars: usize) -> String {
@@ -1733,6 +1764,14 @@ async fn reconcile_action_cancellation(
     Ok(Action::await_change())
 }
 
+fn deadline_exceeded(status: &JobStatus) -> bool {
+    status.conditions.as_ref().is_some_and(|conditions| {
+        conditions.iter().any(|condition| {
+            condition.status == "True" && condition.reason.as_deref() == Some("DeadlineExceeded")
+        })
+    })
+}
+
 fn action_failure(status: &JobStatus, pods: &[Pod]) -> serde_json::Value {
     if let Some(failure) = pods
         .iter()
@@ -1741,11 +1780,7 @@ fn action_failure(status: &JobStatus, pods: &[Pod]) -> serde_json::Value {
     {
         return failure;
     }
-    if status.conditions.as_ref().is_some_and(|conditions| {
-        conditions.iter().any(|condition| {
-            condition.status == "True" && condition.reason.as_deref() == Some("DeadlineExceeded")
-        })
-    }) {
+    if deadline_exceeded(status) {
         return serde_json::json!({"code": "action_deadline_exceeded"});
     }
     pods.iter()

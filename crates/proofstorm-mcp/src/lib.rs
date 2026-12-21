@@ -1155,7 +1155,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "candidate_wait",
-        description = "Wait up to 120 seconds for a candidate build; repeat after timeout"
+        description = "Wait up to timeout_seconds (default 30, max 120) for a candidate build; repeat after timeout. The receipt shows elapsed_seconds, and reading its logs_resource_uri while the build runs shows the newest log lines"
     )]
     async fn proofstorm_candidate_wait(
         &self,
@@ -2133,7 +2133,7 @@ impl ServerHandler for ProofstormMcp {
             )
             .with_title("Proofstorm candidate build logs")
             .with_description(
-                "Retained source and BuildKit diagnostics, paged as text with next_uri; available after evidence capture",
+                "While a build runs, its newest log lines (live: true, one page). Afterwards, the saved source and BuildKit logs, paged as text with next_uri",
             )
             .with_mime_type("application/json"),
         ]))
@@ -2184,12 +2184,14 @@ impl ServerHandler for ProofstormMcp {
                     }
                 }
             }
-            let mut page = proofstorm_app::candidate::read(
+            let mut page = proofstorm_app::candidate::read_or_tail(
+                self.kubernetes.as_ref().map(|runtime| &runtime.shared),
                 &self.store,
                 &self.workspace,
                 &self.principal,
                 &query,
             )
+            .await
             .map_err(app_error)?;
             if let Some(next) = page["next_offset"].as_u64() {
                 let mut continuation = url;

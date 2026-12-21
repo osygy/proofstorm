@@ -232,6 +232,34 @@ spec:
               errorCode:
                 nullable: true
                 type: string
+              failure:
+                description: Why a build that ran did not produce an image.
+                nullable: true
+                properties:
+                  code:
+                    description: '`container_failed`, `deadline_exceeded` or `job_failed`.'
+                    type: string
+                  container:
+                    description: 'The build step that failed: `source` or `buildkit`.'
+                    nullable: true
+                    type: string
+                  exit_code:
+                    format: int32
+                    nullable: true
+                    type: integer
+                  log_tail:
+                    description: The step's last log lines; the logs resource holds more.
+                    nullable: true
+                    type: string
+                  reason:
+                    nullable: true
+                    type: string
+                  recovery:
+                    type: string
+                required:
+                - code
+                - recovery
+                type: object
               image:
                 nullable: true
                 type: string
@@ -248,9 +276,7 @@ spec:
               phase:
                 enum:
                 - pending
-                - resolving
                 - building
-                - pushing
                 - succeeded
                 - failed
                 - cancelled

@@ -241,7 +241,7 @@ fn BuildPanel() -> impl IntoView {
     view! {
         <section class="catalog-panel" aria-label="Candidate builds"><h1>"Candidate builds"</h1><p>"Source builds and their recorded results. Only successful builds appear in Images. Runtime readiness and experiment results are separate evidence."</p>
             <div class="catalog-filters"><input class="search" aria-label="Search builds" placeholder="Search candidate, component or source…" on:input=move |ev| { cursor.set(None); search.set(event_target_value(&ev)); } />
-                <select aria-label="Build phase" on:change=move |ev| { cursor.set(None); phase.set(event_target_value(&ev)); }><option value="">"All phases"</option><option value="pending">"Pending"</option><option value="resolving">"Resolving"</option><option value="building">"Building"</option><option value="pushing">"Pushing"</option><option value="succeeded">"Succeeded"</option><option value="failed">"Failed"</option><option value="cancelled">"Cancelled"</option></select>
+                <select aria-label="Build phase" on:change=move |ev| { cursor.set(None); phase.set(event_target_value(&ev)); }><option value="">"All phases"</option><option value="pending">"Pending"</option><option value="building">"Building"</option><option value="succeeded">"Succeeded"</option><option value="failed">"Failed"</option><option value="cancelled">"Cancelled"</option></select>
                 <button on:click=move |_| { cursor.set(None); refresh.update(|n| *n = n.wrapping_add(1)); }>"Refresh"</button>
             </div>
             <Show when=move || loading.get() && page.with(Option::is_none)><p role="status">"Loading builds…"</p></Show>
@@ -308,7 +308,7 @@ fn CandidateDetails(id: String) -> impl IntoView {
     });
     view! {
         <button aria-expanded=move || open.get() on:click=move |_| open.update(|v| *v = !*v)>"Build details"</button>
-        <Show when=move || open.get()><select aria-label="Build evidence" on:change=move |ev| { digest.set(None); offset.set(0); page.set(None); path.set(event_target_value(&ev)); }><option value="/provenance">"Source and recipe"</option><option value="/diagnostics">"Retained build diagnostics"</option><option value="">"Complete build record"</option></select>
+        <Show when=move || open.get()><select aria-label="Build evidence" on:change=move |ev| { digest.set(None); offset.set(0); page.set(None); path.set(event_target_value(&ev)); }><option value="/provenance">"Source and recipe"</option><option value="/diagnostics">"Build logs"</option><option value="">"Complete build record"</option></select>
             <button on:click=move |_| { digest.set(None); offset.set(0); refresh.update(|n| *n = n.wrapping_add(1)); }>"Refresh evidence"</button>
             {move || error.get().map(|message| view! { <p class="notice warning" role="alert">{message}</p> })}
             {move || page.get().map(|value| {

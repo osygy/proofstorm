@@ -57,7 +57,7 @@
           ]
         },
         "command": {
-          "description": "What an exec ran, from its request; environment views only.",
+          "description": "What an exec ran, from its request; environment views and `storm ops ls` only.",
           "anyOf": [
             {
               "$ref": "#/$defs/CommandSummary"

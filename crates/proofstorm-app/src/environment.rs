@@ -575,7 +575,7 @@ fn empty_runtime(state: ObservationState, error: Option<&str>) -> RuntimeObserva
 
 /// Embedded resources follow the component's authored configuration; their
 /// defaults are disabled, so an omitted field never shows an embedded backend.
-fn component_details(
+pub(crate) fn component_details(
     entry: &proofstorm_core::LockEntry,
     component: &proofstorm_core::ComponentSpec,
     observed: bool,

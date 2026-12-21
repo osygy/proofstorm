@@ -367,7 +367,7 @@ pub struct Activity {
     pub cleanup_verified: Option<bool>,
     pub principal_id: String,
     pub components: Vec<String>,
-    /// What an exec ran, from its request; environment views only.
+    /// What an exec ran, from its request; environment views and `storm ops ls` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandSummary>,
 }

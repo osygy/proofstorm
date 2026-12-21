@@ -128,19 +128,7 @@ impl Cells {
         let catalog = self
             .store
             .effective_catalog(&self.workspace, &self.principal)?;
-        let report = proofstorm_core::validate_cell(spec);
-        if !report.valid {
-            return Err(Error::problem(
-                "cell_invalid",
-                serde_json::to_string(&report.issues).unwrap_or_default(),
-            ));
-        }
-        let effective = proofstorm_core::resolve_effective_cell(spec, &catalog)
-            .map_err(|e| Error::problem("cell_invalid", e.clone()))?;
-        proofstorm_core::validate_new_cell_versions(&effective, &catalog)
-            .map_err(|e| Error::problem("cell_invalid", e))?;
-        proofstorm_core::resolve_lock(&effective, &catalog)
-            .map_err(|e| Error::problem("cell_invalid", e.clone()))?;
+        super::builds::resolve_new(spec, &catalog)?;
         let digest = proofstorm_core::digest_json(spec);
         let cell = self
             .store

@@ -486,7 +486,7 @@ mod tests {
         );
         let mut missing = message(
             "storm status needs CELL",
-            &["Usage: storm status CELL"],
+            &["Usage: storm status CELL [COMPONENT]"],
             &[],
         );
         missing.next.push(help("storm status"));

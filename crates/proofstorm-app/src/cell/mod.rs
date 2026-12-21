@@ -16,6 +16,8 @@ pub struct Cells {
 }
 
 mod apply;
+mod builds;
+pub use builds::{ComponentBuild, ComponentReport, NewCellPreview};
 mod close;
 mod components;
 pub use components::ComponentControlRequest;

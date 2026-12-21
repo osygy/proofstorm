@@ -90,6 +90,7 @@ impl Output {
                     .ok()
                     .and_then(|now| i64::try_from(now.as_secs()).ok())
                     .unwrap_or(0),
+                columns: columns_of(std::io::stdout()),
             };
             if self.welcome && self.command == "setup" && value["ready"] == true && art_fits() {
                 // The intro's READY line replaces the success line.
@@ -224,6 +225,8 @@ pub struct Finish {
     paint: Paint,
     /// Unix seconds, for "15 days ago".
     now: i64,
+    /// Terminal width, for wrapping paragraphs.
+    columns: usize,
 }
 
 impl Default for Finish {
@@ -233,6 +236,7 @@ impl Default for Finish {
             warnings: 0,
             paint: Paint { color: false },
             now: 0,
+            columns: 80,
         }
     }
 }
@@ -416,6 +420,8 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
                 field(&value["cell"], "name")
             ),
         },
+        "up" if value["new_cell"].is_string() => cells::preview(value, finish),
+        "status" if value["component"].is_object() => cells::component(value, finish),
         "up" | "down" | "status" | "sync" if value.get("cell").is_some() => {
             cells::status(value, finish)
         }
@@ -707,6 +713,31 @@ mod tests {
         );
         assert!(
             listed.contains("! cancelled") && !listed.contains('✓'),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn ops_ls_names_what_ran_or_the_kind_of_operation() {
+        let exec = |id: &str, command: Value| {
+            json!({"id":id,"kind":"component_exec_live","phase":"succeeded","components":["alice"],
+                "native_exit_code":0,"cleanup_verified":true,"completed_at_unix":0,"command":command})
+        };
+        let listed = human(
+            "ops-list",
+            &json!({"items":[
+                exec("one", json!({"program":"lncli","summary":"getinfo"})),
+                exec("two", json!({"program":"sh","summary":""})),
+                {"id":"three","kind":"component_restart","phase":"succeeded","components":["alice"],"completed_at_unix":0},
+            ]}),
+        );
+        assert!(
+            listed.starts_with(
+                "  OPERATION   COMPONENT   COMMAND             RESULT        WHEN\n  \
+                 one         alice       lncli getinfo       ✓ succeeded   just now\n  \
+                 two         alice       sh                  ✓ succeeded   just now\n  \
+                 three       alice       component restart   ✓ succeeded   just now\n"
+            ),
             "{listed}"
         );
     }

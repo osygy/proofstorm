@@ -123,8 +123,10 @@ enum Command {
         /// Cell name or ID.
         #[arg(value_name = "CELL")]
         name: String,
+        /// Show one component: its build, address, health and usage notes.
+        component: Option<String>,
         /// Read recorded activity after this sequence number.
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, conflicts_with = "component")]
         after: u64,
     },
     /// Open components to outside tools.
@@ -322,7 +324,7 @@ struct UpArgs {
     /// Override the cell name.
     #[arg(long)]
     name: Option<String>,
-    /// Preview an edit; saves the plan locally.
+    /// Show what a new cell or an edit would do, without doing it.
     #[arg(long)]
     preview: bool,
     /// Delete data for components removed by this edit.
@@ -622,7 +624,15 @@ impl Command {
                 wait,
             },
             Self::Remove(RemoveArgs { name, wait }) => Action::Down { name, wait },
-            Self::Status { name, after } => Action::Status { name, after },
+            Self::Status {
+                name,
+                component,
+                after,
+            } => Action::Status {
+                name,
+                component,
+                after,
+            },
             Self::List(ListArgs {
                 instance_id,
                 cursor,

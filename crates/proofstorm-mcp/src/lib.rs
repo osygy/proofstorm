@@ -2676,7 +2676,8 @@ const fn runtime_guidance(phase: InstancePhase) -> Option<&'static str> {
 const FILE_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Refresh `operation` until it is terminal or `wait` passes. Returns its last
-/// state and whether the wait ran out first.
+/// state and whether the wait ran out first. A failed refresh is tried again: the
+/// write goes on without it, and an error would hide the operation to follow.
 async fn settle<F, Fut>(
     mut operation: CellOperation,
     wait: std::time::Duration,
@@ -2696,7 +2697,8 @@ where
         tokio::time::sleep(backoff.min(deadline - now)).await;
         backoff = (backoff * 2).min(std::time::Duration::from_secs(2));
         match tokio::time::timeout_at(deadline, refresh(operation.id.clone())).await {
-            Ok(refreshed) => operation = refreshed?,
+            Ok(Ok(refreshed)) => operation = refreshed,
+            Ok(Err(_)) => {}
             Err(_) => return Ok((operation, true)),
         }
     }
@@ -4619,6 +4621,19 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((done.phase, timed_out), (OperationPhase::Running, true));
+        // A failed look does not hide a write that is still going on.
+        let looks = Cell::new(0);
+        let (done, timed_out) = settle(operation(OperationPhase::Running), wait, |_| {
+            looks.set(looks.get() + 1);
+            std::future::ready(if looks.get() == 1 {
+                Err(ErrorData::internal_error("runtime briefly away", None))
+            } else {
+                Ok(operation(OperationPhase::Succeeded))
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!((done.phase, timed_out), (OperationPhase::Succeeded, false));
     }
 
     #[test]

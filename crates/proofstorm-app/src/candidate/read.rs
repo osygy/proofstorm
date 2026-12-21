@@ -43,14 +43,20 @@ pub async fn read_or_tail(
     principal: &str,
     query: &CandidateReadQuery,
 ) -> Result<Value, Error> {
-    if query.path == LOGS_PATH
-        && let Some(runtime) = runtime
-    {
+    if query.path == LOGS_PATH {
         let candidate = store.candidate_build(workspace, principal, &query.id)?;
-        // The saved phase can lag behind a build that just finished.
-        let candidate = super::observe(runtime, store, workspace, candidate).await?;
         if !candidate.phase.terminal() {
-            return tail(runtime, &candidate).await;
+            let runtime = runtime.ok_or_else(|| {
+                Error::problem(
+                    "runtime_unavailable",
+                    "The build has not finished, and its live log needs the runtime",
+                )
+            })?;
+            // The saved phase can lag behind a build that just finished.
+            let candidate = super::observe(runtime, store, workspace, candidate).await?;
+            if !candidate.phase.terminal() {
+                return tail(runtime, &candidate).await;
+            }
         }
     }
     read(store, workspace, principal, query)

@@ -24,28 +24,62 @@ pub struct CommandSummary {
     pub private_output: bool,
 }
 
-/// CLIs whose first plain argument is a subcommand, with the global flags
-/// each takes a separate value for, which are skipped to find it.
-const SUBCOMMANDS: &[(&str, &[&str])] = &[
-    ("bitcoin-cli", &[]),
-    (
-        "lncli",
-        &[
-            "--network",
-            "--lnddir",
-            "--rpcserver",
-            "--tlscertpath",
-            "--macaroonpath",
-            "--chain",
-            "--profile",
-            "--macaroontimeout",
-            "--macaroonip",
+/// A CLI whose first plain argument is a subcommand, with the global flags that
+/// may come before it, named without dashes.
+struct Cli {
+    name: &'static str,
+    /// Flags that stand alone.
+    switches: &'static [&'static str],
+    /// Flags whose value may be the next argument.
+    valued: &'static [&'static str],
+}
+
+/// After a flag that is not listed, the next word could be its value, so the
+/// summary shows no subcommand. A missing flag hides a subcommand; it never
+/// shows a secret.
+const CLIS: &[Cli] = &[
+    Cli {
+        name: "bitcoin-cli",
+        switches: &[
+            "regtest",
+            "signet",
+            "testnet",
+            "testnet4",
+            "named",
+            "rpcwait",
+            "stdin",
+            "stdinrpcpass",
+            "stdinwalletpassphrase",
         ],
-    ),
-    (
-        "cdk-cli",
-        &["--work-dir", "--unit", "--engine", "--log-level", "--proxy"],
-    ),
+        // It takes values only as `-flag=value`.
+        valued: &[],
+    },
+    Cli {
+        name: "lncli",
+        switches: &["no-macaroons"],
+        valued: &[
+            "network",
+            "n",
+            "lnddir",
+            "rpcserver",
+            "socksproxy",
+            "tlscertpath",
+            "chain",
+            "c",
+            "macaroonpath",
+            "macaroontimeout",
+            "macaroonip",
+            "macfromjar",
+            "metadata",
+            "profile",
+            "p",
+        ],
+    },
+    Cli {
+        name: "cdk-cli",
+        switches: &["non-interactive"],
+        valued: &["work-dir", "unit", "engine", "log-level", "proxy"],
+    },
 ];
 
 /// Flag names whose values are secret.
@@ -68,12 +102,16 @@ pub fn command_summary(request: &Value) -> Option<CommandSummary> {
             (None, workspace_words(request))
         } else if let Some(first) = argv.first() {
             let program = first.rsplit('/').next().unwrap_or(first);
-            let summary = SUBCOMMANDS
-                .iter()
-                .find(|(name, _)| *name == program)
-                .and_then(|(_, valued)| subcommand(&argv[1..], valued))
-                .unwrap_or_default();
-            (Some(program.to_owned()), summary)
+            if plain_program(program) {
+                let summary = CLIS
+                    .iter()
+                    .find(|cli| cli.name == program)
+                    .and_then(|cli| subcommand(&argv[1..], cli))
+                    .unwrap_or_default();
+                (Some(program.to_owned()), summary)
+            } else {
+                (None, "Run command".to_owned())
+            }
         } else if request["script"]
             .as_str()
             .is_some_and(|script| !script.trim().is_empty())
@@ -90,15 +128,29 @@ pub fn command_summary(request: &Value) -> Option<CommandSummary> {
     })
 }
 
-/// The first argument that is neither a flag nor a flag's value, if it is a
-/// plain lowercase word like `getblockcount`; anything else may be data.
-fn subcommand(args: &[&str], valued: &[&str]) -> Option<String> {
+/// Whether `program` can only be a program's name. Nothing checks it before the
+/// command runs, so it may hold a whole command line or `PASSWORD=…`.
+fn plain_program(program: &str) -> bool {
+    (1..=32).contains(&program.len())
+        && program
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
+/// The first argument after the known global flags, if it is a plain lowercase
+/// word like `getblockcount`; anything else may be data.
+fn subcommand(args: &[&str], cli: &Cli) -> Option<String> {
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         if arg.starts_with('-') {
-            if !arg.contains('=') && (valued.contains(&arg) || secret_flag(arg)) {
-                args.next();
+            let flag = arg.trim_start_matches('-');
+            if flag.contains('=') || cli.switches.contains(&flag) {
+                continue;
             }
+            if !cli.valued.contains(&flag) {
+                return None;
+            }
+            args.next();
             continue;
         }
         let plain = arg.len() <= 40
@@ -219,6 +271,40 @@ mod tests {
         assert_eq!(script.summary, "Run script");
         // Output is private unless the request says otherwise.
         assert!(script.private_output);
+    }
+
+    #[test]
+    fn nothing_that_could_be_a_secret_reads_as_a_program_or_subcommand() {
+        for argv in [
+            &["cdk-cli receive cashuBo2FteBtSECRET"][..],
+            &["RPC_PASSWORD=hunter2", "bitcoin-cli", "getinfo"],
+            &["cashuBo2FteBtodHRwOi8vbWludDozMzM4YXVjc2F0"],
+            &[""],
+        ] {
+            let command = summary(argv);
+            assert_eq!(command.program, None);
+            assert_eq!(command.summary, "Run command");
+        }
+        // The passphrase comes from stdin, so the next word is the subcommand.
+        let change = summary(&[
+            "bitcoin-cli",
+            "-stdinwalletpassphrase",
+            "walletpassphrasechange",
+            "hunter2",
+        ]);
+        assert_eq!(change.summary, "walletpassphrasechange");
+        // A flag that is not known may take the next word as its value.
+        for argv in [
+            ["bitcoin-cli", "-rpcpassword", "hunter2", "getinfo"],
+            ["lncli", "--unknown", "hunter2", "getinfo"],
+            ["cdk-cli", "--password", "hunter2", "balance"],
+        ] {
+            assert_eq!(summary(&argv).summary, "");
+        }
+        assert_eq!(
+            summary(&["lncli", "-n", "regtest", "getinfo"]).summary,
+            "getinfo"
+        );
     }
 
     #[test]

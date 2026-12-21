@@ -176,18 +176,18 @@ fn node_source(implementation: &str) -> Option<Source> {
         },
         "lnd" => Source {
             id: "lnd-source",
-            version: 1,
+            version: 2,
             repository: "lightningnetwork/lnd",
             baseline: crate::LND_VERSION,
             dockerfile: RECIPE,
             features: &[],
             catalog_implementations: &[],
-            prepare: write_recipe(include_str!("candidate_profiles/lnd-v1.Dockerfile")),
+            prepare: write_recipe(include_str!("candidate_profiles/lnd-v2.Dockerfile")),
             notes: &[
-                "Builds lnd and lncli from the frozen source with upstream's make release-install: static binaries with upstream's release build tags and the Go version the Makefile names (GO_VERSION), or a newer one when go.mod requires it, downloaded unless the builder has it. The frozen commit is passed in as the version's commit. Runs on Alpine with the packages upstream's release image carries. Not byte-identical to the released binary. Checks both commands before publishing. Build success does not establish runtime compatibility.",
+                "Builds lnd and lncli from the frozen source with upstream's make release-install: static binaries with upstream's release build tags and the Go version the Makefile names (GO_VERSION), or a newer one when go.mod requires it, downloaded unless the builder has it, and four compile jobs. The frozen commit is passed in as the version's commit. Runs on Alpine with the packages upstream's release image carries. Not byte-identical to the released binary. Checks both commands before publishing. Build success does not establish runtime compatibility.",
             ],
-            cpu_limit_millicores: SMALL_CPU,
-            deadline_seconds: SMALL_DEADLINE,
+            cpu_limit_millicores: CANDIDATE_BUILD_MAX_CPU_MILLICORES,
+            deadline_seconds: CANDIDATE_BUILD_MAX_DEADLINE_SECONDS,
         },
         _ => return None,
     })
@@ -252,6 +252,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn lnd_builds_run_one_job_per_allowed_cpu() {
+        let profile = candidate_build_profile("lnd").unwrap();
+        let jobs = profile.cpu_limit_millicores / 1000;
+        assert!(profile.prepare.contains(&format!("GOFLAGS=-p={jobs} ")));
     }
 
     #[test]

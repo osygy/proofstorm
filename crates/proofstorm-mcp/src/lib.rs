@@ -928,17 +928,18 @@ impl ProofstormMcp {
 
     #[tool(
         name = "workspace_upload",
-        description = "Upload a local file into a workspace component without putting its contents in MCP arguments. source_path must be readable on the MCP server host; relative paths use the server working directory (the attached project for managed agents). path is relative to /workspace, usually src/script.py. Supports binary files up to 16 MiB and preserves whether the source is executable. The destination is replaced atomically after size and SHA-256 verification. Returns a recorded operation: operation_wait, then inspect exit_code and stdout JSON for path, bytes and sha256. Retry the same request_id with unchanged destination, bytes and executable permission; a changed file needs a new request_id. Interrupted staging leaves the destination unchanged and can be retried. Files survive workspace restarts and are deleted with the cell."
+        description = "Upload a local file into a workspace component without putting its contents in MCP arguments. source_path must be readable on the MCP server host; relative paths use the server working directory (the attached project for managed agents). path is relative to /workspace, usually src/script.py. Supports binary files up to 16 MiB and preserves whether the source is executable. The destination is replaced atomically after size and SHA-256 verification. Returns once the file is in place or the write failed: inspect exit_code and stdout JSON for path, bytes and sha256. timed_out true means the write is still running: operation_wait before using the file. Retry the same request_id with unchanged destination, bytes and executable permission; a changed file needs a new request_id. Interrupted staging leaves the destination unchanged and can be retried. Files survive workspace restarts and are deleted with the cell."
     )]
     async fn proofstorm_workspace_upload(
         &self,
         Parameters(request): Parameters<proofstorm_app::cell::WorkspaceUploadRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.cells()?
+        let operation = self
+            .cells()?
             .workspace_upload(&request)
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.written(operation).await
     }
 
     #[tool(
@@ -1568,7 +1569,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "board_copy",
-        description = "Copy one part of a board post you can read into a workspace file, without retyping it: the first part unless `part` names another, byte for byte as board_read shows it whole (a json part as pretty JSON). path is relative to /workspace, usually src/script.sh; executable: true marks it executable. Written like workspace_upload: replaced atomically after size and SHA-256 checks. Returns a recorded operation: operation_wait, then stdout JSON has path, bytes and sha256. Reuse request_id only for the same part, path and executable flag. The copy is recorded as a board read; the file is readable by anyone who can read the workspace."
+        description = "Copy one part of a board post you can read into a workspace file, without retyping it: the first part unless `part` names another, byte for byte as board_read shows it whole (a json part as pretty JSON). path is relative to /workspace, usually src/script.sh; executable: true marks it executable. Written like workspace_upload: replaced atomically after size and SHA-256 checks. Returns once the file is in place or the write failed: stdout JSON has path, bytes and sha256; timed_out true means operation_wait first. Reuse request_id only for the same part, path and executable flag. The copy is recorded as a board read; the file is readable by anyone who can read the workspace."
     )]
     async fn proofstorm_board_copy(
         &self,
@@ -1577,7 +1578,7 @@ impl ProofstormMcp {
         // Without a runtime nothing can be written, so nothing is read either.
         let cells = self.cells()?;
         let bytes = self.board().copy_source(&request)?;
-        cells
+        let operation = cells
             .workspace_write_bytes(
                 &proofstorm_app::cell::UploadTarget {
                     name: &request.name,
@@ -1589,8 +1590,8 @@ impl ProofstormMcp {
                 request.executable,
             )
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.written(operation).await
     }
 
     #[tool(
@@ -1862,6 +1863,20 @@ impl ProofstormMcp {
             .map_err(store_error)?;
         self.finish_workspace_upload(&finalized).await?;
         Ok(Json(finalized))
+    }
+
+    /// A file write's result once the file is in place, or the write failed,
+    /// so a task started next sees it. A write still running after
+    /// `FILE_WRITE_WAIT` is returned as it stands, timed out.
+    async fn written(&self, operation: CellOperation) -> Result<CallToolResult, ErrorData> {
+        let (operation, timed_out) =
+            settle(operation, FILE_WRITE_WAIT, |operation_id| async move {
+                self.refresh_operation(Parameters(OperationRequest { operation_id }))
+                    .await
+                    .map(|operation| operation.0)
+            })
+            .await?;
+        operation_result_waited(operation, timed_out)
     }
 
     async fn finish_workspace_upload(&self, operation: &CellOperation) -> Result<(), ErrorData> {
@@ -2655,8 +2670,46 @@ const fn runtime_guidance(phase: InstancePhase) -> Option<&'static str> {
     }
 }
 
+/// How long a file write may take to be in place before its tool returns.
+const FILE_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Refresh `operation` until it is terminal or `wait` passes. Returns its last
+/// state and whether the wait ran out first.
+async fn settle<F, Fut>(
+    mut operation: CellOperation,
+    wait: std::time::Duration,
+    mut refresh: F,
+) -> Result<(CellOperation, bool), ErrorData>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<CellOperation, ErrorData>>,
+{
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut backoff = std::time::Duration::from_millis(250);
+    while !operation_terminal(operation.phase) {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok((operation, true));
+        }
+        tokio::time::sleep(backoff.min(deadline - now)).await;
+        backoff = (backoff * 2).min(std::time::Duration::from_secs(2));
+        match tokio::time::timeout_at(deadline, refresh(operation.id.clone())).await {
+            Ok(refreshed) => operation = refreshed?,
+            Err(_) => return Ok((operation, true)),
+        }
+    }
+    Ok((operation, false))
+}
+
 fn operation_result(operation: CellOperation) -> Result<CallToolResult, ErrorData> {
-    let mut result = compact_operation_wait(operation, false);
+    operation_result_waited(operation, false)
+}
+
+fn operation_result_waited(
+    operation: CellOperation,
+    timed_out: bool,
+) -> Result<CallToolResult, ErrorData> {
+    let mut result = compact_operation_wait(operation, timed_out);
     if read_query::wire_size(&result)? > MAX_AGENT_RESPONSE_BYTES {
         result.artifact = None;
     }
@@ -4499,6 +4552,71 @@ mod tests {
             both.tool_names()
                 .contains(&"component_forensics".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn file_writes_return_once_in_place_or_timed_out() {
+        use std::{cell::Cell, time::Duration};
+        let operation = |phase| CellOperation {
+            revision_digest: String::new(),
+            id: "write".into(),
+            workspace_id: "alpha".into(),
+            instance_id: "instance".into(),
+            principal_id: "designer".into(),
+            sequence: 1,
+            kind: OperationKind::ComponentExecLive,
+            capability: Capability::ComponentExecLive,
+            resource_name: "resource".into(),
+            request_digest: "sha256:write".into(),
+            request: serde_json::json!({}),
+            phase,
+            accepted_at_unix: 1,
+            started_at_unix: None,
+            completed_at_unix: None,
+            artifact: None,
+        };
+        let refreshes = Cell::new(0);
+        let refresh = |phase| {
+            let refreshes = &refreshes;
+            move |_| {
+                refreshes.set(refreshes.get() + 1);
+                std::future::ready(Ok(operation(phase)))
+            }
+        };
+        let wait = Duration::from_secs(5);
+        // A write already in place returns without another look.
+        let (done, timed_out) = settle(
+            operation(OperationPhase::Succeeded),
+            wait,
+            refresh(OperationPhase::Running),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (done.phase, timed_out, refreshes.get()),
+            (OperationPhase::Succeeded, false, 0)
+        );
+        // A running write is followed until the file is in place.
+        let (done, timed_out) = settle(
+            operation(OperationPhase::Running),
+            wait,
+            refresh(OperationPhase::Succeeded),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (done.phase, timed_out, refreshes.get()),
+            (OperationPhase::Succeeded, false, 1)
+        );
+        // One still running at the deadline comes back timed out, for operation_wait.
+        let (done, timed_out) = settle(
+            operation(OperationPhase::Pending),
+            Duration::from_millis(300),
+            refresh(OperationPhase::Running),
+        )
+        .await
+        .unwrap();
+        assert_eq!((done.phase, timed_out), (OperationPhase::Running, true));
     }
 
     #[test]

@@ -262,15 +262,20 @@ fn visibility(
     Ok(())
 }
 
-/// Bob copies the script into the workspace and runs it; Carol's copy of the
-/// same post writes nothing.
+/// Bob copies the script into the workspace and runs it straight away: the
+/// copy returns once the file is in place (PS-75). Carol's copy of the same
+/// post writes nothing.
 fn copy_and_run(bob: &mut McpClient, carol: &mut McpClient, posts: &Posts) -> Result<()> {
-    bob.call(
+    let copied = bob.call(
         "board_copy",
         json!({"name":NAME,"post":posts.to_bob,"part":"script","component":DESK,
                "path":"src/board-script.sh","executable":true,"request_id":"board-copy"}),
     )?;
-    let written = native::json_content(&native::wait(bob, "board-copy")?)?;
+    ensure!(
+        copied["terminal"] == true && copied["timed_out"] == false,
+        "the copy returned before the file was in place: {copied}"
+    );
+    let written = native::json_content(cell::artifact_content(&copied)?)?;
     ensure!(
         written["path"] == "src/board-script.sh"
             && written["bytes"] == SCRIPT.len()

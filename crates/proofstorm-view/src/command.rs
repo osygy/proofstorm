@@ -184,7 +184,9 @@ fn workspace_words(request: WorkspaceRequest) -> String {
         WorkspaceRequest::Task(TaskRequest::Status { task_id }) => format!("Task status {task_id}"),
         WorkspaceRequest::Task(TaskRequest::Stop { task_id }) => format!("Stop task {task_id}"),
         WorkspaceRequest::Task(TaskRequest::List { .. }) => "List tasks".into(),
-        WorkspaceRequest::Task(TaskRequest::Logs { task_id, stream }) => {
+        WorkspaceRequest::Task(TaskRequest::Logs {
+            task_id, stream, ..
+        }) => {
             format!("Task logs {task_id} · {}", stream.name())
         }
         WorkspaceRequest::File(FileRequest::Write { path, .. }) => format!("Write {path}"),

@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
         net::UnixStream,
@@ -23,13 +23,17 @@ mod capture;
 mod control;
 #[cfg(target_os = "linux")]
 mod manager;
+mod page;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
 mod upload;
 
+/// Extension of the file that says how much of a stream came before its
+/// retained log files, and that locks them while they rotate.
+pub(super) const LOG_START: &str = "log.start";
+
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const READ_BYTES: u64 = 1024;
 
 /// Copy this runner to `path`, read-only. A pod restarted after a node reboot
 /// keeps its emptyDir, and with it the read-only copy from its first start, so
@@ -233,26 +237,20 @@ fn file_request(root: &Path, request: &FileRequest) -> Result<Value> {
                 json!({"path":path,"bytes":content.len(),"sha256":format!("{:x}", Sha256::digest(content.as_bytes()))}),
             )
         }
-        FileRequest::Read { path, offset } => {
+        FileRequest::Read {
+            path,
+            offset,
+            max_bytes,
+        } => {
             let target = local_path(root, path, false)?;
-            let metadata = fs::symlink_metadata(&target)?;
-            if !metadata.is_file() {
+            if !fs::symlink_metadata(&target)?.is_file() {
                 return Err("only regular files can be read".into());
             }
-            let mut file = fs::File::open(target)?;
-            file.seek(SeekFrom::Start(*offset))?;
-            let mut bytes = Vec::new();
-            file.take(READ_BYTES).read_to_end(&mut bytes)?;
-            if let Err(error) = std::str::from_utf8(&bytes)
-                && error.error_len().is_none()
-                && offset.saturating_add(bytes.len() as u64) < metadata.len()
-            {
-                bytes.truncate(error.valid_up_to());
-            }
-            let next = offset.saturating_add(bytes.len() as u64);
-            Ok(
-                json!({"path":path,"offset":offset,"bytes":bytes.len(),"content":String::from_utf8_lossy(&bytes),"next_offset":(next < metadata.len()).then_some(next)}),
-            )
+            let mut file = [page::Span::new(fs::File::open(target)?, 0)?];
+            let mut reply = json!({"path":path});
+            let next = page::fill(&mut reply, &mut file, Some(*offset), *max_bytes)?;
+            reply["next_offset"] = json!((next < file[0].end).then_some(next));
+            Ok(reply)
         }
         FileRequest::List { path, after } => {
             let directory = if path.is_empty() {

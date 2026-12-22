@@ -113,7 +113,7 @@ fn local_uploads_stream_binary_files_and_commit_atomically_at_the_size_boundary(
     assert_eq!(workspace.wait("uploaded-script")["phase"], "succeeded");
     let logs = workspace.task(json!({"action":"logs","task_id":"uploaded-script"}));
     assert!(
-        logs["tail"]
+        logs["content"]
             .as_str()
             .unwrap()
             .contains("uploaded-script-ran")
@@ -449,8 +449,8 @@ fn tasks_survive_control_disconnect_freeze_sources_and_deduplicate_starts() {
     assert!(workspace.task(changed).get("error").is_some());
     sleep(Duration::from_millis(500));
     let logs = workspace.task(json!({"action":"logs","task_id":"miner"}));
-    assert!(logs["tail"].as_str().unwrap().contains("original"));
-    assert!(!logs["tail"].as_str().unwrap().contains("changed"));
+    assert!(logs["content"].as_str().unwrap().contains("original"));
+    assert!(!logs["content"].as_str().unwrap().contains("changed"));
     workspace.task(json!({"action":"stop","task_id":"miner"}));
     let result = workspace.wait("miner");
     assert_eq!(result["phase"], "cancelled");
@@ -518,7 +518,24 @@ fn multiple_tasks_have_independent_deadlines_exit_codes_and_rotating_logs() {
     assert_eq!(workspace.wait("failed")["exit_code"], 7);
     assert_eq!(workspace.wait("logs")["phase"], "succeeded");
     let logs = workspace.task(json!({"action":"logs","task_id":"logs"}));
-    assert!(logs["tail"].as_str().unwrap().ends_with("latest\n"));
+    assert!(logs["content"].as_str().unwrap().ends_with("latest\n"));
+    assert_eq!(
+        (&logs["phase"], &logs["exit_code"]),
+        (&json!("succeeded"), &json!(0))
+    );
+    // Offsets count from the first byte written, though the oldest were dropped:
+    // 900,007 bytes fill three 256 KiB segments and part of a fourth.
+    assert_eq!(logs["first_offset"], 2 * 256 * 1024);
+    assert_eq!(logs["end_offset"], 900_007);
+    assert_eq!(logs["next_offset"], 900_007);
+    let last = workspace.task(json!({"action":"logs","task_id":"logs","offset":900_000}));
+    assert_eq!(last["content"], "latest\n");
+    let oldest =
+        workspace.task(json!({"action":"logs","task_id":"logs","offset":0,"max_bytes":100}));
+    assert_eq!(
+        (&oldest["offset"], &oldest["bytes"]),
+        (&json!(2 * 256 * 1024), &json!(100))
+    );
     for name in ["stdout.log", "stdout.log.previous"] {
         assert!(
             fs::metadata(
@@ -534,7 +551,33 @@ fn multiple_tasks_have_independent_deadlines_exit_codes_and_rotating_logs() {
         );
     }
     let failed = workspace.task(json!({"action":"logs","task_id":"failed","stream":"stderr"}));
-    assert!(failed["tail"].as_str().unwrap().contains("failure"));
+    assert!(failed["content"].as_str().unwrap().contains("failure"));
+}
+
+/// Every line is 16 bytes and holds its own number, so a page's text says
+/// which offset it came from.
+#[test]
+fn log_offsets_stay_true_while_the_log_rotates() {
+    let workspace = Workspace::new();
+    workspace.task(json!({"action":"start","task_id":"busy",
+        "script":"for part in 0 1 2 3 4 5 6 7 8 9; do seq -f %015.0f $((part * 20000)) $((part * 20000 + 19999)); sleep 0.05; done"}));
+    let mut rotated_pages = 0;
+    loop {
+        let read = workspace.task(json!({"action":"logs","task_id":"busy","max_bytes":4096}));
+        let offset = usize::try_from(read["offset"].as_u64().unwrap()).unwrap();
+        let text = read["content"].as_str().unwrap();
+        let skip = (16 - offset % 16) % 16;
+        if let Some(line) = text.get(skip..skip + 16) {
+            assert_eq!(line, format!("{:015}\n", (offset + skip) / 16));
+            rotated_pages += usize::from(read["first_offset"] != 0);
+        }
+        if read["phase"] == "succeeded" {
+            assert_eq!(read["end_offset"], 200_000 * 16);
+            break;
+        }
+        assert_eq!(read["phase"], "running", "{read}");
+    }
+    assert!(rotated_pages > 1);
 }
 
 #[test]

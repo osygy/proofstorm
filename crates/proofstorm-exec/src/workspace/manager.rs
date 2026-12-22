@@ -1,19 +1,20 @@
 use super::{
-    Result, atomic_write, bounded_read, file_request, local_path, now, read_json, snapshot,
-    socket_path, write_json,
+    LOG_START, Result, atomic_write, bounded_read, file_request, local_path, now,
+    page::{self, Span},
+    read_json, snapshot, socket_path, write_json,
 };
 use nix::{
     fcntl::{Flock, FlockArg},
     sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask},
 };
 use proofstorm_core::workspace::{
-    MAX_ACTIVE_TASKS, MAX_TASKS, TaskRequest, TaskStart, WorkspaceRequest, wire,
+    LogStream, MAX_ACTIVE_TASKS, MAX_TASKS, TaskRequest, TaskStart, WorkspaceRequest, wire,
 };
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     net::TcpListener,
     os::unix::{fs::PermissionsExt, net::UnixListener},
     path::{Path, PathBuf},
@@ -202,28 +203,20 @@ impl Manager {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(json!({"tasks":tasks,"next_after":next}))
             }
-            WorkspaceRequest::Task(TaskRequest::Logs { task_id, stream }) => {
+            WorkspaceRequest::Task(TaskRequest::Logs {
+                task_id,
+                stream,
+                offset,
+                max_bytes,
+            }) => {
+                // The state comes first, so a finished task's log is complete.
                 let state = self.status(&task_id)?;
-                let mut tail = Vec::new();
-                for suffix in [".previous", ""] {
-                    let path = self
-                        .tasks
-                        .join(&task_id)
-                        .join(format!("{}.log{suffix}", stream.name()));
-                    match fs::File::open(path) {
-                        Ok(mut file) => {
-                            let length = file.metadata()?.len();
-                            file.seek(SeekFrom::Start(length.saturating_sub(1024)))?;
-                            file.take(1024).read_to_end(&mut tail)?;
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                let start = tail.len().saturating_sub(1024);
-                Ok(
-                    json!({"task_id":task_id,"phase":state["phase"],"stream":stream,"tail":String::from_utf8_lossy(&tail[start..]),"retention":"two rotating 256 KiB segments per stream; response is last 1024 bytes"}),
-                )
+                let mut log = open_log(&self.tasks.join(&task_id), stream)?;
+                let mut reply = json!({"task_id":task_id,"phase":state["phase"],"exit_code":state["exit_code"],"stream":stream,
+                    "first_offset":log.first().map_or(0, |span| span.start),"end_offset":log.last().map_or(0, |span| span.end)});
+                let next = page::fill(&mut reply, &mut log, offset, max_bytes)?;
+                reply["next_offset"] = json!(next);
+                Ok(reply)
             }
         }
     }
@@ -353,6 +346,36 @@ impl Manager {
         // The container runtime ends the remaining namespace on process exit. Do not invent cleanup evidence.
         Ok(())
     }
+}
+
+/// The retained log files of one stream, oldest first, placed by their offset
+/// in the whole stream. The writer holds the lock while it rotates them.
+fn open_log(task: &Path, stream: LogStream) -> Result<Vec<Span>> {
+    let path = task.join(format!("{}.log", stream.name()));
+    let open = |path: &Path| match fs::File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let mut start = 0;
+    let mut lock = open(&path.with_extension(LOG_START))?
+        .map(|file| Flock::lock(file, FlockArg::LockShared).map_err(|(_, error)| error))
+        .transpose()?;
+    if let Some(lock) = &mut lock {
+        let mut text = String::new();
+        lock.read_to_string(&mut text)?;
+        // Empty only before the task's first output.
+        start = text.parse().unwrap_or(0);
+    }
+    let mut spans = Vec::new();
+    for path in [path.with_extension("log.previous"), path] {
+        if let Some(file) = open(&path)? {
+            let span = Span::new(file, start)?;
+            start = span.end;
+            spans.push(span);
+        }
+    }
+    Ok(spans)
 }
 
 fn update_receipt(directory: &Path, state: &mut Value) -> Result<()> {

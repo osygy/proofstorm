@@ -1,5 +1,6 @@
 use nix::{
     errno::Errno,
+    fcntl::{Flock, FlockArg},
     sys::{
         prctl::set_child_subreaper,
         signal::{SigSet, SigmaskHow, Signal, kill, pthread_sigmask},
@@ -19,7 +20,10 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    os::unix::{
+        fs::{FileExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -416,20 +420,32 @@ struct RotatingLog {
     path: PathBuf,
     file: fs::File,
     bytes: usize,
+    /// Bytes already in segments that were rotated out of `path`.
+    rotated: usize,
+    /// Offset of the oldest retained segment. Readers lock it to see the
+    /// segments and their offsets agree.
+    start: fs::File,
 }
 
 impl RotatingLog {
     fn new(path: &Path) -> Result<Self> {
         let path = path.with_extension("log");
-        let file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)?;
+        let create = |path: &Path| {
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(path)
+        };
+        let start = create(&path.with_extension(crate::workspace::LOG_START))?;
+        start.write_all_at(b"0", 0)?;
+        let file = create(&path)?;
         Ok(Self {
             path,
             file,
             bytes: 0,
+            rotated: 0,
+            start,
         })
     }
 
@@ -438,6 +454,13 @@ impl RotatingLog {
         while !bytes.is_empty() {
             if self.bytes == limit {
                 self.file.sync_all()?;
+                let _lock = Flock::lock(self.start.try_clone()?, FlockArg::LockExclusive)
+                    .map_err(|(_, error)| error)?;
+                // The segment before this one is dropped by the rename. Offsets
+                // only grow, so each covers the digits of the last.
+                self.start
+                    .write_all_at(self.rotated.to_string().as_bytes(), 0)?;
+                self.rotated += limit;
                 fs::rename(&self.path, self.path.with_extension("log.previous"))?;
                 self.file = OpenOptions::new()
                     .create_new(true)

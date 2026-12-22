@@ -875,13 +875,14 @@ impl ProofstormMcp {
 
     #[tool(
         name = "workspace_task",
-        description = "Start, inspect, stop, list or read logs of cell-owned workspace tasks. A task outlives this call and agent disconnection; timeout_seconds omitted means until stopped. Start snapshots the source directory (default src); same task_id and identical input return the original task even after interruption, changed input is refused. Tasks are never automatically replayed after a workspace restart. Returns a bounded control operation: operation_wait then inspect exit_code and stdout JSON for task state. A successful start is not task completion. Use a new request_id for each fresh read. Logs explicitly expose raw output. Stopping the control operation does not stop the task; use task action stop and wait for terminal task state. Optional control.components grants native calls: pass JSON {call_id,component,command} as one argument (not stdin) to $PROOFSTORM_CONTROL workspace call. Reuse call_id only for exact retries; receipts are output/<task_id>/control/<call_id>.json. control.lifecycle grants component start/stop/restart; control.network grants exact temporary partition pairs. Typed calls use {call_id,operation:{kind,...}}. Lifecycle needs component.control; partitions need network.partition and network.heal. Partitions heal on task exit or expiry; task status control_cleanup reports pending_faults and observed task_phase. Lifecycle effects persist."
+        description = "Start, inspect, stop, list or read logs of cell-owned workspace tasks. A task outlives this call and agent disconnection; timeout_seconds omitted means until stopped. Start snapshots the source directory (default src); same task_id and identical input return the original task even after interruption, changed input is refused. Tasks are never automatically replayed after a workspace restart. Answers in this call: check exit_code, then read task state from the stdout JSON. timed_out true means no answer yet: operation_wait. A successful start is not task completion. Use a new request_id for each fresh read. logs returns raw output with the task's phase and exit_code, so one call shows both: the latest output, up to 8192 bytes, or from offset (0 is the first output; pass next_offset to follow a running task). Each stream keeps its last 256 to 512 KiB; first_offset is the oldest byte kept. Stopping the control operation does not stop the task; use task action stop and wait for terminal task state. Optional control.components grants native calls: pass JSON {call_id,component,command} as one argument (not stdin) to $PROOFSTORM_CONTROL workspace call. Reuse call_id only for exact retries; receipts are output/<task_id>/control/<call_id>.json. control.lifecycle grants component start/stop/restart; control.network grants exact temporary partition pairs. Typed calls use {call_id,operation:{kind,...}}. Lifecycle needs component.control; partitions need network.partition and network.heal. Partitions heal on task exit or expiry; task status control_cleanup reports pending_faults and observed task_phase. Lifecycle effects persist."
     )]
     async fn proofstorm_workspace_task(
         &self,
         Parameters(request): Parameters<WorkspaceTaskRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.cells()?
+        let operation = self
+            .cells()?
             .workspace_request(
                 &request.name,
                 &request.component,
@@ -889,8 +890,8 @@ impl ProofstormMcp {
                 &request.request_id,
             )
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.settled(operation).await
     }
 
     #[tool(
@@ -939,18 +940,19 @@ impl ProofstormMcp {
             .workspace_upload(&request)
             .await
             .map_err(app_error)?;
-        self.written(operation).await
+        self.settled(operation).await
     }
 
     #[tool(
         name = "workspace_file",
-        description = "Write, read, list or remove workspace files. Paths are relative to /workspace; use src for editable code, data for shared state, output/<task_id> for results. Files survive workspace restarts and are deleted with the cell. Writes replace a UTF-8 file atomically (8192 bytes maximum); reads return 1024-byte slices with next_offset; lists paginate with next_after. Symlinks, traversal and supervisor state are refused. Returns a bounded operation; operation_wait then read stdout JSON. Read explicitly exposes file contents. Use a new request_id for each fresh read. Use workspace_upload for local scripts and binary files up to 16 MiB."
+        description = "Write, read, list or remove workspace files. Paths are relative to /workspace; use src for editable code, data for shared state, output/<task_id> for results. Files survive workspace restarts and are deleted with the cell. Writes replace a UTF-8 file atomically (8192 bytes maximum); reads return up to 8192 bytes, with next_offset while more remains; lists paginate with next_after. Symlinks, traversal and supervisor state are refused. Answers in this call: check exit_code, then read the stdout JSON. timed_out true means no answer yet: operation_wait. Read explicitly exposes file contents. Use a new request_id for each fresh read. Use workspace_upload for local scripts and binary files up to 16 MiB."
     )]
     async fn proofstorm_workspace_file(
         &self,
         Parameters(request): Parameters<WorkspaceFileRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.cells()?
+        let operation = self
+            .cells()?
             .workspace_request(
                 &request.name,
                 &request.component,
@@ -958,8 +960,8 @@ impl ProofstormMcp {
                 &request.request_id,
             )
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.settled(operation).await
     }
 
     #[tool(
@@ -1591,7 +1593,7 @@ impl ProofstormMcp {
             )
             .await
             .map_err(app_error)?;
-        self.written(operation).await
+        self.settled(operation).await
     }
 
     #[tool(
@@ -1865,17 +1867,17 @@ impl ProofstormMcp {
         Ok(Json(finalized))
     }
 
-    /// A file write's result once the file is in place, or the write failed,
-    /// so a task started next sees it. A write still running after
-    /// `FILE_WRITE_WAIT` is returned as it stands, timed out.
-    async fn written(&self, operation: CellOperation) -> Result<CallToolResult, ErrorData> {
-        let (operation, timed_out) =
-            settle(operation, FILE_WRITE_WAIT, |operation_id| async move {
-                self.refresh_operation(Parameters(OperationRequest { operation_id }))
-                    .await
-                    .map(|operation| operation.0)
-            })
-            .await?;
+    /// A workspace request's result once it finished or failed, so the call
+    /// itself answers and a file written is in place for the next one. One
+    /// still running after
+    /// `WORKSPACE_WAIT` is returned as it stands, timed out.
+    async fn settled(&self, operation: CellOperation) -> Result<CallToolResult, ErrorData> {
+        let (operation, timed_out) = settle(operation, WORKSPACE_WAIT, |operation_id| async move {
+            self.refresh_operation(Parameters(OperationRequest { operation_id }))
+                .await
+                .map(|operation| operation.0)
+        })
+        .await?;
         operation_result_waited(operation, timed_out)
     }
 
@@ -2672,12 +2674,12 @@ const fn runtime_guidance(phase: InstancePhase) -> Option<&'static str> {
     }
 }
 
-/// How long a file write may take to be in place before its tool returns.
-const FILE_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a workspace tool waits for its result before returning without it.
+const WORKSPACE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Refresh `operation` until it is terminal or `wait` passes. Returns its last
 /// state and whether the wait ran out first. A failed refresh is tried again: the
-/// write goes on without it, and an error would hide the operation to follow.
+/// request goes on without it, and an error would hide the operation to follow.
 async fn settle<F, Fut>(
     mut operation: CellOperation,
     wait: std::time::Duration,
@@ -4634,6 +4636,60 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((done.phase, timed_out), (OperationPhase::Succeeded, false));
+    }
+
+    /// The workspace runner keeps a page's encoded reply within 8,700 bytes.
+    /// Whatever it holds, the tool must return it rather than drop the artifact.
+    #[test]
+    fn full_workspace_pages_are_returned_inline() {
+        for (text, count) in [("x", 8192), ("\"", 2_090), ("\n", 2_790), ("\0", 1_195)] {
+            let reply = serde_json::json!({
+                "task_id":"t".repeat(64),"phase":"succeeded","exit_code":0,"stream":"stdout",
+                "first_offset":u64::from(u32::MAX),"end_offset":u64::from(u32::MAX),
+                "offset":u64::from(u32::MAX),"next_offset":u64::from(u32::MAX),"bytes":8192,
+                "content":text.repeat(count),
+            })
+            .to_string();
+            let encoded = serde_json::to_vec(&reply).unwrap().len();
+            assert!((8_400..=8_900).contains(&encoded), "{encoded}");
+            let content = serde_json::json!({
+                "exit_code":0,"exit_signal":null,"exit_scope":"process","cleanup_verified":true,
+                "projection_succeeded":true,"output_truncated":false,"streams_complete":true,
+                "timed_out":false,"cancelled":false,"output_mode":"public","stderr":"",
+                "stdout":reply,
+                "private_output":{"stdout":{"bytes_observed":8400,"retained_bytes":8400,"sha256":"a".repeat(64)},
+                                  "stderr":{"bytes_observed":0,"retained_bytes":0,"sha256":"a".repeat(64)}},
+            });
+            let result = operation_result(CellOperation {
+                revision_digest: "sha256:revision".into(),
+                id: "o".repeat(64),
+                workspace_id: "alpha".into(),
+                instance_id: "instance".into(),
+                principal_id: "designer".into(),
+                sequence: 1,
+                kind: OperationKind::ComponentExecLive,
+                capability: Capability::ComponentExecLive,
+                resource_name: "resource".into(),
+                request_digest: "sha256:read".into(),
+                request: serde_json::json!({}),
+                phase: OperationPhase::Succeeded,
+                accepted_at_unix: 1,
+                started_at_unix: None,
+                completed_at_unix: None,
+                artifact: Some(OperationArtifact {
+                    digest: digest_json(&content),
+                    media_type: "application/json".into(),
+                    byte_length: 0,
+                    content,
+                }),
+            })
+            .unwrap();
+            let result = result.structured_content.unwrap();
+            assert!(
+                result["artifact"]["content"]["stdout"] == reply.as_str(),
+                "the page of {text:?} was dropped"
+            );
+        }
     }
 
     #[test]

@@ -13,6 +13,9 @@ const NAME: &str = "board-cell";
 const WORKSPACE: &str = "acceptance-board";
 const DESK: &str = "desk";
 const SCRIPT: &str = "#!/bin/sh\nprintf 'board-script-ran %s\\n' \"$1\"\n";
+/// Prints more than one page of log.
+const CHATTY: &str =
+    "echo first-line; i=0; while [ $i -lt 1500 ]; do echo \"line $i\"; i=$((i+1)); done";
 const MARKER: &str = "private-board-marker";
 
 /// The numbers and action IDs of the four posts.
@@ -34,6 +37,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         let posts = post(&mut alice, &mut bob)?;
         visibility(&mut alice, &mut bob, &mut carol, &posts)?;
         copy_and_run(&mut bob, &mut carol, &posts)?;
+        task_log(&mut bob)?;
         nothing_private(&mut carol, &posts)?;
         roster(&mut carol, &ready)?;
         exported(context, &alice, &posts)
@@ -307,6 +311,76 @@ fn copy_and_run(bob: &mut McpClient, carol: &mut McpClient, posts: &Posts) -> Re
         json!({"script":"test ! -e src/carol.sh"}),
     )?;
     Ok(())
+}
+
+/// One workspace call's answer, which must come without `operation_wait` (PS-85).
+fn workspace(client: &mut McpClient, tool: &str, id: &str, request: Value) -> Result<Value> {
+    let mut args = request;
+    args["name"] = json!(NAME);
+    args["component"] = json!(DESK);
+    args["request_id"] = json!(id);
+    let answer = client.call(tool, args)?;
+    ensure!(
+        answer["terminal"] == true && answer["timed_out"] == false,
+        "{tool} returned before its result: {answer}"
+    );
+    native::json_content(cell::artifact_content(&answer)?)
+}
+
+/// Bob follows a task's log from its first line to its last, a page a call.
+fn task_log(bob: &mut McpClient) -> Result<()> {
+    workspace(
+        bob,
+        "workspace_task",
+        "board-task-start",
+        json!({"task":{"action":"start","task_id":"chatty","script":CHATTY}}),
+    )?;
+    let mut log = String::new();
+    let mut offset = 0;
+    for page in 0..60 {
+        let read = workspace(
+            bob,
+            "workspace_task",
+            &format!("board-task-log-{page}"),
+            json!({"task":{"action":"logs","task_id":"chatty","offset":offset}}),
+        )?;
+        log.push_str(expect::string(&read, "/content")?);
+        offset = read["next_offset"].as_u64().context("next offset")?;
+        if read["phase"] == "succeeded" && read["next_offset"] == read["end_offset"] {
+            ensure!(
+                read["exit_code"] == 0 && page > 0,
+                "the log ended early: {read}"
+            );
+            let expected = (0..1500).fold("first-line\n".to_owned(), |log, line| {
+                log + &format!("line {line}\n")
+            });
+            ensure!(log == expected, "the task's log has gaps or repeats");
+            let latest = workspace(
+                bob,
+                "workspace_task",
+                "board-task-latest",
+                json!({"task":{"action":"logs","task_id":"chatty"}}),
+            )?;
+            ensure!(
+                latest["bytes"].as_u64() > Some(4096)
+                    && expect::string(&latest, "/content")?.ends_with("line 1499\n"),
+                "the latest output is not the log's end: {latest}"
+            );
+            let script = workspace(
+                bob,
+                "workspace_file",
+                "board-file-read",
+                json!({"file":{"action":"read","path":"src/board-script.sh"}}),
+            )?;
+            ensure!(
+                script["content"] == SCRIPT && script["next_offset"].is_null(),
+                "the file read differs: {script}"
+            );
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    anyhow::bail!("the task did not finish")
 }
 
 /// Carol cannot reach Alice's private post through the general activity tools.

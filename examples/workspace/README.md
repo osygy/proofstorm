@@ -43,8 +43,9 @@ needs a running workspace, retry `operation_cancel` once the workspace is ready.
 A failed staging transfer leaves the destination unchanged. The 16 MiB total
 source snapshot limit still applies when starting a task.
 
-Each file or task control call returns an ordinary operation ID. Use
-`operation_wait`, verify the native exit code, and read the JSON in `stdout`.
+Each file or task call waits for its own result: verify the native exit code,
+then read the JSON in `stdout`. If `timed_out` is true, pass the returned
+operation ID to `operation_wait`.
 Use a new request ID for every fresh status, log, or file read. Reusing a request
 ID returns the original control operation and its original result.
 
@@ -62,8 +63,8 @@ The selected image is captured in the resolved lock and each task's metadata.
 Changing a running component's image currently requires a new component; the
 existing state migration rules still apply.
 
-`workspace_file` supports atomic UTF-8 writes up to 8192 bytes, 1024-byte paged
-reads, directory listing, and removal of regular files. Omit the list path to
+`workspace_file` supports atomic UTF-8 writes up to 8192 bytes, paged
+reads of up to 8192 bytes, directory listing, and removal of regular files. Omit the list path to
 discover the workspace root. Use `workspace_upload` for local scripts and binary
 data. File paths are relative to `/workspace`, and the file tool refuses symlinks
 and supervisor internals.
@@ -98,12 +99,17 @@ Use these `task` values with `workspace_task`:
 ```json
 {"action":"status","task_id":"greeting"}
 {"action":"logs","task_id":"greeting","stream":"stdout"}
+{"action":"logs","task_id":"greeting","offset":0}
 {"action":"list"}
 {"action":"stop","task_id":"greeting"}
 ```
 
-Logs return the latest 1024 bytes; each stream retains two rotating 256 KiB
-segments. Log reads explicitly expose raw output. Status is metadata only.
+Logs return the task's phase and exit code with the latest output, up to 8192
+bytes; text that needs a lot of escaping comes in shorter pages. `offset` reads
+from that byte of the task's output instead: 0 is the first line, and passing
+the last `next_offset` returns only what is new. `max_bytes` asks for less. Each
+stream retains two rotating 256 KiB segments; `first_offset` is the oldest byte
+kept. Log reads explicitly expose raw output. Status is metadata only.
 List pages contain up to eight tasks, with `next_after` for continuation.
 Stop is asynchronous: wait for a terminal task phase and `cleanup_verified`
 for process cleanup. Network faults have a separate cleanup observation below.

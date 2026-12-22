@@ -10,6 +10,7 @@ fn journal(installation: &Installation, phase: Phase) -> Journal {
         workloads_stopped: false,
         tools_running: true,
         addresses: BTreeMap::new(),
+        gui: false,
     }
 }
 
@@ -92,11 +93,11 @@ fn addresses_are_read_from_the_runtime_network_only() {
 }
 
 #[test]
-fn journals_written_before_address_pinning_still_load() {
+fn journals_from_earlier_releases_still_load() {
     let journal: Journal = serde_json::from_value(json!({"format_version": 1, "installation_id": "a",
         "phase": "stopped", "controller": null, "workloads": null, "workloads_stopped": true, "tools_running": false}))
     .unwrap();
-    assert!(journal.addresses.is_empty());
+    assert!(journal.addresses.is_empty() && !journal.gui);
 }
 
 #[tokio::test]

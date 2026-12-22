@@ -102,6 +102,7 @@ async fn status_does_not_create_locks_or_remove_stale_records() {
         status(&installation.home).await.unwrap()["state"],
         "stopped"
     );
+    assert!(!wanted(&installation.home).unwrap());
     assert_eq!(files(), before);
     let record = Record {
         format_version: 1,
@@ -119,6 +120,8 @@ async fn status_does_not_create_locks_or_remove_stale_records() {
     let result = status(&installation.home).await.unwrap();
     assert_eq!(result["state"], "unresponsive");
     assert!(!result.to_string().contains(&record.token));
+    // A GUI that died without `gui stop` is one storm start brings back.
+    assert!(wanted(&installation.home).unwrap());
     assert_eq!(files(), before);
     assert_eq!(
         state::record(&installation.home, &installation.id)

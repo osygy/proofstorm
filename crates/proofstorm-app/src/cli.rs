@@ -93,7 +93,7 @@ enum Command {
     Stop(RuntimeLifecycleArgs),
     /// Resume the stopped runtime and its cells.
     #[command(
-        long_about = "Resume this installation's saved runtime and wait until its services are ready."
+        long_about = "Resume this installation's saved runtime and wait until its services are ready. A GUI that was running comes back too, unless you stopped it with gui stop."
     )]
     Start(RuntimeLifecycleArgs),
     /// Find installation and runtime problems.

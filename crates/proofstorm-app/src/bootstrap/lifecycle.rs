@@ -43,6 +43,9 @@ struct Journal {
     /// Runtime network addresses recorded before the first container stopped; see `pin`.
     #[serde(default)]
     addresses: BTreeMap<String, Ipv4Addr>,
+    /// The GUI was running when stop or start shut it down, so start brings it back.
+    #[serde(default)]
+    gui: bool,
 }
 
 fn read(home: &Path) -> Result<Option<Journal>> {
@@ -218,6 +221,59 @@ pub async fn run(
     timeout_seconds: u32,
     progress: &dyn Fn(Report),
 ) -> Result<Value> {
+    let (mut result, restore_gui) = transition(home, start, timeout_seconds, progress).await?;
+    // The GUI takes the installation lock itself, so the transition ends first.
+    if restore_gui {
+        progress(Step("GUI"));
+        match crate::gui::start_service(home, false, None, progress).await {
+            Ok(gui) => {
+                result["gui_running"] = json!(true);
+                result["gui_url"] = gui["url"].clone();
+            }
+            // The runtime is up either way.
+            Err(error) => {
+                let error = format!("{error:#}");
+                progress(Warning(&format!(
+                    "The GUI didn't come back\n{error}\nFix: {} gui start",
+                    crate::command_name()
+                )));
+                result["gui_error"] = json!(error);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// The record of a transition that is just beginning.
+fn first_record(
+    installation: &Installation,
+    containers: &BTreeMap<String, String>,
+) -> Result<Journal> {
+    Ok(Journal {
+        format_version: 1,
+        installation_id: installation.id.clone(),
+        phase: Phase::Stopping,
+        controller: None,
+        workloads: None,
+        workloads_stopped: false,
+        tools_running: containers
+            .iter()
+            .find(|(name, _)| name.ends_with("-tools"))
+            .map(|(_, id)| running(&installation.home, id))
+            .transpose()?
+            .unwrap_or(false),
+        addresses: BTreeMap::new(),
+        gui: false,
+    })
+}
+
+/// The runtime's part of a stop or start, and whether the GUI should come back.
+async fn transition(
+    home: &Path,
+    start: bool,
+    timeout_seconds: u32,
+    progress: &dyn Fn(Report),
+) -> Result<(Value, bool)> {
     let installation = Installation::load(home)?;
     let _installation = Installation::lock(&installation.home)?;
     let containers = teardown::preserved_runtime(&installation)?;
@@ -243,26 +299,18 @@ pub async fn run(
                     crate::command_name()
                 )
             })?;
-        return Ok(
+        let gui_running = crate::gui::status(home).await?["state"] == "running";
+        return Ok((
             json!({"state":"running","ready":unready.is_empty(),"unready_workloads":unready,"already_running":true,"home":home,
-            "installation_id":installation.id,"storage_preserved":true,"gui_running":crate::gui::status(home).await?["state"] == "running"}),
-        );
+            "installation_id":installation.id,"storage_preserved":true,"gui_running":gui_running}),
+            // Docker may restart the runtime after a reboot, but not the GUI.
+            !gui_running && crate::gui::wanted(home)?,
+        ));
     }
-    let mut journal = previous.unwrap_or(Journal {
-        format_version: 1,
-        installation_id: installation.id.clone(),
-        phase: Phase::Stopping,
-        controller: None,
-        workloads: None,
-        workloads_stopped: false,
-        tools_running: containers
-            .iter()
-            .find(|(name, _)| name.ends_with("-tools"))
-            .map(|(_, id)| running(home, id))
-            .transpose()?
-            .unwrap_or(false),
-        addresses: BTreeMap::new(),
-    });
+    let mut journal = match previous {
+        Some(journal) => journal,
+        None => first_record(&installation, &containers)?,
+    };
     if !start {
         ensure!(
             journal.phase != Phase::Starting,
@@ -274,6 +322,8 @@ pub async fn run(
     } else {
         Phase::Stopping
     };
+    // A retry finds the GUI already stopped, so it keeps what was recorded first.
+    journal.gui |= crate::gui::wanted(home)?;
     save(home, &journal)?;
     begin(start, progress);
     // Existing connection processes observe the marker and close their tunnels.
@@ -313,11 +363,12 @@ pub async fn run(
         journal.phase = Phase::Stopped;
         save(home, &journal)?;
     }
-    Ok(
+    Ok((
         json!({"state":if start {"running"} else {"stopped"},"ready":start && unready.is_empty(),"unready_workloads":unready,
         "home":home,"installation_id":installation.id,"storage_preserved":true,
         "gui_running":false,"next":if start {"Run storm gui to open the GUI"} else {"Run storm start to resume"}}),
-    )
+        start && journal.gui,
+    ))
 }
 
 async fn suspend(

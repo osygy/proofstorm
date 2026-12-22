@@ -334,6 +334,13 @@ async fn activate(record: &Record, project: &Path) -> Result<bool> {
     Ok(response.status().is_success() && response.json::<Value>().await?["focused"] == true)
 }
 
+/// Whether the GUI was started and never stopped with `gui stop`. Its record
+/// outlives a process that a reboot ended.
+pub(crate) fn wanted(home: &Path) -> Result<bool> {
+    let installation = Installation::load(home)?;
+    Ok(state::record(home, &installation.id)?.is_some())
+}
+
 /// Inspection never creates a lock file or removes a stale owner record.
 pub async fn status(home: &Path) -> Result<Value> {
     let installation = Installation::load(home)?;

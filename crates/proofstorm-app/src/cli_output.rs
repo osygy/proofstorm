@@ -515,7 +515,14 @@ fn setup_next(bin: &str, finish: &Finish) -> String {
 }
 
 fn runtime_summary(command: &str, value: &Value, bin: &str, finish: &Finish) -> String {
-    let gui = || finish.next(&[(format!("{bin} gui"), "open the browser GUI")]);
+    // Only when this start brought the GUI back.
+    let restored = value["gui_url"].as_str().map_or_else(String::new, |url| {
+        format!(
+            "    {}\n",
+            finish.paint.dim(&format!("GUI is back at {url}"))
+        )
+    });
+    let gui = || restored.clone() + &finish.next(&[(format!("{bin} gui"), "open the browser GUI")]);
     if command == "runtime-stop" {
         finish.success("Proofstorm stopped; cell data is kept", "stopped in")
             + &finish.next(&[(format!("{bin} start"), "resume")])
@@ -540,10 +547,11 @@ fn runtime_summary(command: &str, value: &Value, bin: &str, finish: &Finish) -> 
             paint.yellow("!"),
             paint.bold("Proofstorm is running, but some services aren't ready"),
             unready.join(", ")
-        ) + &finish.next(&[
-            (format!("{bin} ls"), "see which cells are affected"),
-            (format!("{bin} start"), "retry"),
-        ])
+        ) + &restored
+            + &finish.next(&[
+                (format!("{bin} ls"), "see which cells are affected"),
+                (format!("{bin} start"), "retry"),
+            ])
     }
 }
 
@@ -912,6 +920,11 @@ mod tests {
             .starts_with("GUI ready:")
         );
         assert!(human("stop", &json!({"stopped":false})).contains("not running"));
+        let started = json!({"ready":true,"gui_running":true,"gui_url":"http://127.0.0.1:7867"});
+        assert!(
+            human("runtime-start", &started).contains("    GUI is back at http://127.0.0.1:7867\n")
+        );
+        assert!(!human("runtime-start", &json!({"ready":true})).contains("back at"));
     }
 
     #[test]

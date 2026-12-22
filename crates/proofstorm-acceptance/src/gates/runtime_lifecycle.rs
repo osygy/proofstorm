@@ -185,9 +185,18 @@ pub fn run(context: &GateContext) -> Result<()> {
     );
     let addresses_before = addresses(context)?;
 
+    // The GUI keeps an address the user chose, not only the default one.
+    let listen = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .to_string();
     for cycle in 0..3 {
         eprintln!("Runtime suspension cycle {}...", cycle + 1);
-        context.cli(&["gui", "start", "--allow-development"])?;
+        context.cli(&["gui", "start", "--allow-development", "--listen", &listen])?;
+        // A GUI the user stopped stays stopped; one that storm stop shut down returns.
+        let returns = cycle != 2;
+        if !returns {
+            context.cli(&["gui", "stop"])?;
+        }
         // This asynchronous command must settle before services stop.
         let operation = format!("before-stop-{cycle}");
         client.call("cell_exec", json!({"name":"suspend-test","component":"chain","request_id":operation,
@@ -258,9 +267,34 @@ pub fn run(context: &GateContext) -> Result<()> {
             addresses(context)? == addresses_before,
             "runtime container addresses changed across suspension"
         );
+        if cycle == 1 {
+            // A host reboot ends the GUI without `gui stop`; Docker may already
+            // have restarted the runtime when start runs.
+            let record: Value = serde_json::from_slice(&fs::read(
+                context.installation.home.join("gui-process.json"),
+            )?)?;
+            let mut command = Command::new("kill");
+            command.args([
+                "-KILL",
+                &record["pid"].as_u64().context("GUI pid")?.to_string(),
+            ]);
+            ensure!(
+                process::capture(command, 10)?.status.success(),
+                "could not end the GUI process"
+            );
+        }
         ensure!(
             context.cli(&["start"])?["already_running"] == true,
             "repeat start is not idempotent"
+        );
+        let gui = context.cli(&["gui", "status"])?;
+        ensure!(
+            if returns {
+                gui["state"] == "running" && gui["listen"] == listen.as_str()
+            } else {
+                gui["state"] == "stopped"
+            },
+            "start left the GUI in the wrong state on cycle {cycle}: {gui}"
         );
         cell::wait_succeeded(&mut client, &operation)?;
         ensure!(
@@ -318,5 +352,5 @@ pub fn run(context: &GateContext) -> Result<()> {
     context.record("runtime-lifecycle.json", &json!({"passed":true,"cycles":3,"persistent_mcp":true,
         "wallet_and_chain_preserved":true,"stopped_component_preserved":true,"same_volumes_and_identities":true,
         "active_call_fence":true,"partial_start_retry":true,"stopped_containers_verified":true,
-        "addresses_pinned":true,"reversed_start_order":true}))
+        "addresses_pinned":true,"reversed_start_order":true,"gui_restored":true}))
 }

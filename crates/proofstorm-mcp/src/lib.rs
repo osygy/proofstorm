@@ -3431,7 +3431,7 @@ mod tests {
         assert!(backend.supports(NetworkFaultFeature::Partition));
         assert!(!backend.supports(NetworkFaultFeature::Delay));
         let catalog = default_catalog();
-        assert_eq!(catalog.entries.len(), 47);
+        assert_eq!(catalog.entries.len(), 48);
         assert!(catalog.entries.iter().all(|entry| {
             entry.config_version.contains('/')
                 && entry.config_schema_digest.starts_with("sha256:")
@@ -3624,7 +3624,7 @@ mod tests {
                     ) && entry.support_lifecycle == SupportLifecycle::Experimental
                     || matches!(
                         (entry.id.as_str(), entry.version.as_str()),
-                        ("lnd", "0.20.8-beta" | "0.19.3-beta")
+                        ("lnd", "0.21.8-beta" | "0.20.8-beta")
                             | ("cln", "26.04.1" | "25.12.1")
                             | ("bitcoin-core", "31.2" | "30.4")
                     ) && entry.support_lifecycle == SupportLifecycle::Supported

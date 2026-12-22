@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "date": "2026-11-14",
+  "date": "2026-12-22",
   "repository": "ghcr.io/osygy/proofstorm/upstream",
   "images": [
     {
@@ -134,6 +134,14 @@
     {
       "origin": "docker.io/lightninglabs/lnd@sha256:d29074335f3bffb2ac0e789b0d023c24fbb85ce67ecbfb7d677399842fe0535c",
       "image": "ghcr.io/osygy/proofstorm/upstream@sha256:d29074335f3bffb2ac0e789b0d023c24fbb85ce67ecbfb7d677399842fe0535c",
+      "anonymous_verified": {
+        "linux/amd64": true,
+        "linux/arm64": true
+      }
+    },
+    {
+      "origin": "docker.io/lightninglabs/lnd@sha256:eb31adb18f542bf595e0b6bb8b21c7542efe97ea1b23aea8dc29f16bb8743628",
+      "image": "ghcr.io/osygy/proofstorm/upstream@sha256:eb31adb18f542bf595e0b6bb8b21c7542efe97ea1b23aea8dc29f16bb8743628",
       "anonymous_verified": {
         "linux/amd64": true,
         "linux/arm64": true

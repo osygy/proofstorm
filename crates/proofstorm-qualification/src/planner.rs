@@ -909,16 +909,14 @@ mod tests {
                     .map(|component| component.version.clone())
             };
             // LND before 0.21 cannot start on Bitcoin Core 32.
-            for old in ["0.19.3-beta", "0.20.8-beta"] {
-                let case = cases
-                    .iter()
-                    .find(|case| {
-                        matches!(&case.scenario, Scenario::Lightning { component }
-                            if component.implementation == "lnd" && component.version == old)
-                    })
-                    .expect("older LND case");
-                assert_eq!(version(case, "bitcoin-core").as_deref(), Some("31.2"));
-            }
+            let old = cases
+                .iter()
+                .find(|case| {
+                    matches!(&case.scenario, Scenario::Lightning { component }
+                        if component.implementation == "lnd" && component.version == "0.20.8-beta")
+                })
+                .expect("older LND case");
+            assert_eq!(version(old, "bitcoin-core").as_deref(), Some("31.2"));
             for chain in ["30.4", "31.2"] {
                 assert!(cases.iter().any(|case| {
                     matches!(&case.scenario, Scenario::Lightning { .. })

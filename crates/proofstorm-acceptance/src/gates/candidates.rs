@@ -9,8 +9,8 @@ pub(super) const COCO: &str = "44e5101cbea370132af6e68f88e01b47e39431c4";
 const NUTSHELL: &str = "18539020b4fa473ad8ad440e210720d2aaf8401a";
 /// The commit of Bitcoin Core's `v32.1` tag, the profile's baseline.
 const BITCOIN: &str = "f0de87f040621468b956f01f526a43a010310501";
-/// The commit of LND's `v0.21.8-beta` tag, the profile's baseline.
-const LND: &str = "59dd7908b33710b511c960d848ecb24c47916c3a";
+/// The commit of LND's `v0.22.0-beta` tag, the profile's baseline.
+const LND: &str = "116a9f6049b8d537ed6d0cfb04336501b7daf447";
 /// Upstream's release build tags (`make/release_flags.mk`), which the
 /// released image reports too.
 const LND_RELEASE_TAGS: &[&str] = &[

@@ -1,6 +1,6 @@
 {
   "api_version": "proofstorm/configuration-coverage/v1alpha1",
-  "catalog_digest": "sha256:4d497a244bded2c48b521f47ce4ed32a47c896613dcd72423438236dbc66958b",
+  "catalog_digest": "sha256:c5c3d0ca0ee720994d5d2cdad26b934bc156290a3b9e51695a2ed42fef6bb379",
   "entries": [
     {
       "implementation": "bark-server",
@@ -705,9 +705,9 @@
             "backend": {
               "implementation": "lnd",
               "versions": [
-                "0.19.3-beta",
                 "0.20.8-beta",
-                "0.21.8-beta"
+                "0.21.8-beta",
+                "0.22.0-beta"
               ]
             }
           },
@@ -779,9 +779,9 @@
           "link_kind": "payment_backend",
           "implementation": "lnd",
           "versions": [
-            "0.19.3-beta",
             "0.20.8-beta",
-            "0.21.8-beta"
+            "0.21.8-beta",
+            "0.22.0-beta"
           ]
         },
         {
@@ -1142,9 +1142,9 @@
             "backend": {
               "implementation": "lnd",
               "versions": [
-                "0.19.3-beta",
                 "0.20.8-beta",
-                "0.21.8-beta"
+                "0.21.8-beta",
+                "0.22.0-beta"
               ]
             }
           },
@@ -1216,9 +1216,9 @@
           "link_kind": "payment_backend",
           "implementation": "lnd",
           "versions": [
-            "0.19.3-beta",
             "0.20.8-beta",
-            "0.21.8-beta"
+            "0.21.8-beta",
+            "0.22.0-beta"
           ]
         },
         {
@@ -2637,7 +2637,7 @@
       "kind": "lightning",
       "upstream_version": "0.19.3-beta",
       "release_channel": "prerelease",
-      "support_lifecycle": "supported",
+      "support_lifecycle": "deprecated",
       "config_version": "lnd/0.20/v1",
       "config_schema_digest": "sha256:65dff70176da398204126577f4d5892b2c5de8b47804f79d3891a0ed636d14d5",
       "image": "proofstorm-registry.localhost:5000/upstream/docker.io/lightninglabs/lnd@sha256:b175f136c01ffe01e75eee836273dd15b21a7e2cea2bd316ea98ad3640743aaa",
@@ -3173,10 +3173,100 @@
       "kind": "lightning",
       "upstream_version": "0.21.8-beta",
       "release_channel": "prerelease",
-      "support_lifecycle": "preferred",
+      "support_lifecycle": "supported",
       "config_version": "lnd/0.20/v1",
       "config_schema_digest": "sha256:65dff70176da398204126577f4d5892b2c5de8b47804f79d3891a0ed636d14d5",
       "image": "proofstorm-registry.localhost:5000/upstream/docker.io/lightninglabs/lnd@sha256:f17b2944b1b76396cccbe58feac469b6cefb5f407557ac77f0880f136fb935f9",
+      "fields": {
+        "accept_keysend": {
+          "classification": "runtime_policy",
+          "required": true
+        },
+        "admin_macaroon": {
+          "classification": "generated_instance_secret",
+          "required": true
+        },
+        "alias": {
+          "classification": "agent_authorable",
+          "required": true
+        },
+        "chain_backend_credentials": {
+          "classification": "generated_instance_secret",
+          "required": true
+        },
+        "chain_backend_endpoint": {
+          "classification": "topology_derived",
+          "required": true
+        },
+        "data_directory": {
+          "classification": "runtime_policy",
+          "required": true
+        },
+        "debug_level": {
+          "classification": "runtime_policy",
+          "required": true
+        },
+        "external_address": {
+          "classification": "topology_derived",
+          "required": true
+        },
+        "listen_endpoints": {
+          "classification": "topology_derived",
+          "required": true
+        },
+        "network": {
+          "classification": "runtime_policy",
+          "required": true
+        },
+        "seed_backup_policy": {
+          "classification": "runtime_policy",
+          "required": true
+        },
+        "tls_extra_domain": {
+          "classification": "topology_derived",
+          "required": true
+        },
+        "tls_identity": {
+          "classification": "generated_instance_secret",
+          "required": true
+        }
+      },
+      "support": {
+        "storage": [
+          "persistent_volume"
+        ],
+        "payment_methods": [
+          "bolt11"
+        ],
+        "payment_backends": [],
+        "units": [
+          "sat"
+        ],
+        "payment_bindings": [],
+        "authentication": [],
+        "compatible_wallet_adapters": []
+      },
+      "compatible_dependencies": [
+        {
+          "link_kind": "chain_backend",
+          "implementation": "bitcoin-core",
+          "versions": [
+            "30.4",
+            "31.2",
+            "32.1"
+          ]
+        }
+      ]
+    },
+    {
+      "implementation": "lnd",
+      "kind": "lightning",
+      "upstream_version": "0.22.0-beta",
+      "release_channel": "prerelease",
+      "support_lifecycle": "preferred",
+      "config_version": "lnd/0.20/v1",
+      "config_schema_digest": "sha256:65dff70176da398204126577f4d5892b2c5de8b47804f79d3891a0ed636d14d5",
+      "image": "proofstorm-registry.localhost:5000/upstream/docker.io/lightninglabs/lnd@sha256:eb31adb18f542bf595e0b6bb8b21c7542efe97ea1b23aea8dc29f16bb8743628",
       "fields": {
         "accept_keysend": {
           "classification": "runtime_policy",
@@ -3531,9 +3621,9 @@
             "backend": {
               "implementation": "lnd",
               "versions": [
-                "0.19.3-beta",
                 "0.20.8-beta",
-                "0.21.8-beta"
+                "0.21.8-beta",
+                "0.22.0-beta"
               ]
             }
           }
@@ -3555,9 +3645,9 @@
           "link_kind": "payment_backend",
           "implementation": "lnd",
           "versions": [
-            "0.19.3-beta",
             "0.20.8-beta",
-            "0.21.8-beta"
+            "0.21.8-beta",
+            "0.22.0-beta"
           ]
         },
         {
@@ -3858,9 +3948,9 @@
             "backend": {
               "implementation": "lnd",
               "versions": [
-                "0.19.3-beta",
                 "0.20.8-beta",
-                "0.21.8-beta"
+                "0.21.8-beta",
+                "0.22.0-beta"
               ]
             }
           }
@@ -3885,9 +3975,9 @@
           "link_kind": "payment_backend",
           "implementation": "lnd",
           "versions": [
-            "0.19.3-beta",
             "0.20.8-beta",
-            "0.21.8-beta"
+            "0.21.8-beta",
+            "0.22.0-beta"
           ]
         },
         {
@@ -4195,9 +4285,9 @@
             "backend": {
               "implementation": "lnd",
               "versions": [
-                "0.19.3-beta",
                 "0.20.8-beta",
-                "0.21.8-beta"
+                "0.21.8-beta",
+                "0.22.0-beta"
               ]
             }
           }
@@ -4222,9 +4312,9 @@
           "link_kind": "payment_backend",
           "implementation": "lnd",
           "versions": [
-            "0.19.3-beta",
             "0.20.8-beta",
-            "0.21.8-beta"
+            "0.21.8-beta",
+            "0.22.0-beta"
           ]
         },
         {

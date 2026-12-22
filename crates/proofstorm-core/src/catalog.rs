@@ -9,7 +9,7 @@ const BITCOIN_VERSIONS_BEFORE_32: &[&str] = &["30.4", "31.2"];
 // Experimental stacks keep the release they were last qualified with.
 pub(crate) const EXPERIMENTAL_BITCOIN_VERSIONS: &[&str] = &["31.2"];
 pub const CDK_VERSION: &str = "0.18.3";
-pub const LND_VERSION: &str = "0.21.8-beta";
+pub const LND_VERSION: &str = "0.22.0-beta";
 pub const CLN_VERSION: &str = "26.06.10";
 pub const KEYCLOAK_VERSION: &str = "26.8.2";
 
@@ -447,7 +447,7 @@ pub fn distributed_catalog_for_platform(platform: CatalogPlatform) -> CatalogRes
 }
 
 // Mint backend support names only qualified releases.
-const LND_VERSIONS: &[&str] = &["0.19.3-beta", "0.20.8-beta", LND_VERSION];
+const LND_VERSIONS: &[&str] = &["0.20.8-beta", "0.21.8-beta", LND_VERSION];
 const CLN_VERSIONS: &[&str] = &["25.12.1", "26.04.1", CLN_VERSION];
 
 fn build_catalog(amd64: bool) -> CatalogResponse {
@@ -510,9 +510,18 @@ fn build_catalog_with_spark(amd64: bool, spark_images: Option<&spark::Images>) -
             backends,
             adapter_version,
             "lnd",
+            "0.21.8-beta",
+            SupportLifecycle::Supported,
+            "docker.io/lightninglabs/lnd@sha256:f17b2944b1b76396cccbe58feac469b6cefb5f407557ac77f0880f136fb935f9",
+        ),
+        lightning_entry(
+            amd64,
+            backends,
+            adapter_version,
+            "lnd",
             LND_VERSION,
             SupportLifecycle::Preferred,
-            "docker.io/lightninglabs/lnd@sha256:f17b2944b1b76396cccbe58feac469b6cefb5f407557ac77f0880f136fb935f9",
+            "docker.io/lightninglabs/lnd@sha256:eb31adb18f542bf595e0b6bb8b21c7542efe97ea1b23aea8dc29f16bb8743628",
         ),
         lightning_entry(
             amd64,
@@ -524,15 +533,6 @@ fn build_catalog_with_spark(amd64: bool, spark_images: Option<&spark::Images>) -
             "docker.io/elementsproject/lightningd@sha256:59f10c4c7429bb80791481c906859f6de1aa58ef224758aa25d50b7d47fc0c04",
         ),
         // Older release families in the rolling three-family window.
-        lightning_entry(
-            amd64,
-            backends,
-            adapter_version,
-            "lnd",
-            "0.19.3-beta",
-            SupportLifecycle::Supported,
-            "docker.io/lightninglabs/lnd@sha256:b175f136c01ffe01e75eee836273dd15b21a7e2cea2bd316ea98ad3640743aaa",
-        ),
         lightning_entry(
             amd64,
             backends,
@@ -551,7 +551,17 @@ fn build_catalog_with_spark(amd64: bool, spark_images: Option<&spark::Images>) -
             SupportLifecycle::Supported,
             "docker.io/elementsproject/lightningd@sha256:618eed33ba923cc459164bba38e8c554f97113f730a2f96e8423b18c0c515d9d",
         ),
-        // Superseded patches stay resolvable for existing cell locks; new cells are refused them.
+        // Superseded patches and retired families stay resolvable for existing
+        // cell locks; new cells are refused them.
+        lightning_entry(
+            amd64,
+            backends,
+            adapter_version,
+            "lnd",
+            "0.19.3-beta",
+            SupportLifecycle::Deprecated,
+            "docker.io/lightninglabs/lnd@sha256:b175f136c01ffe01e75eee836273dd15b21a7e2cea2bd316ea98ad3640743aaa",
+        ),
         lightning_entry(
             amd64,
             backends,
@@ -1936,6 +1946,7 @@ fn catalog_runtime_endpoints(implementation: &str, amd64: bool) -> Vec<CatalogRu
             &["component_logs", "node_restart", "reachability_oracle"],
             &[
                 "live lncli uses --network=regtest --lnddir=/home/lnd/.lnd. Native addinvoice --amt=<sat> uses output mode lnd_invoice: validated payment_request/payment_hash plus amount_msat, currency, expires_at_unix; raw output stays private. Pay with payinvoice --force --json and json_fields status,value_sat; lookupinvoice --rhash <payment_hash> with json_fields state,settled. Require successful native exit and projection, verify intended amount/network/expiry before payment; do not grep invoice output.",
+                "openchannel is refused until the node has caught up with newly mined blocks, which can be after the balance shows as confirmed: wait for synced_to_chain true in getinfo.",
             ],
         )],
         "cln" => vec![runtime_endpoint(
@@ -2681,21 +2692,21 @@ mod tests {
     )]
     fn catalog_support_summary_is_exact_and_invariants_fail_closed() {
         let catalog = catalog_for_platform(CatalogPlatform::LinuxArm64);
-        assert_eq!(catalog.entries.len(), 47);
+        assert_eq!(catalog.entries.len(), 48);
         assert_eq!(catalog.implementations.len(), 20);
         let lnd = catalog
             .implementations
             .iter()
             .find(|support| support.implementation == "lnd")
             .expect("LND support summary");
-        assert_eq!(lnd.minimum_supported.as_deref(), Some("0.19.3-beta"));
-        assert_eq!(lnd.preferred_version.as_deref(), Some("0.21.8-beta"));
+        assert_eq!(lnd.minimum_supported.as_deref(), Some("0.20.8-beta"));
+        assert_eq!(lnd.preferred_version.as_deref(), Some("0.22.0-beta"));
         assert_eq!(
             lnd.supported_versions,
             BTreeSet::from([
-                "0.19.3-beta".into(),
                 "0.20.8-beta".into(),
-                "0.21.8-beta".into()
+                "0.21.8-beta".into(),
+                "0.22.0-beta".into()
             ])
         );
         assert!(catalog.implementations.iter().all(|support| {

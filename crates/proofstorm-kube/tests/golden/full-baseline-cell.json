@@ -909,7 +909,7 @@
         "environment": {
           "HOME": "/home/lnd"
         },
-        "image": "proofstorm-registry.localhost:5000/upstream/docker.io/lightninglabs/lnd@sha256:f17b2944b1b76396cccbe58feac469b6cefb5f407557ac77f0880f136fb935f9",
+        "image": "proofstorm-registry.localhost:5000/upstream/docker.io/lightninglabs/lnd@sha256:eb31adb18f542bf595e0b6bb8b21c7542efe97ea1b23aea8dc29f16bb8743628",
         "mounts": [
           {
             "mount_path": "/home/lnd/.lnd",
@@ -1001,7 +1001,7 @@
         }
       ],
       "revision_digest": "sha256:b2-golden-revision",
-      "rollout_digest": "sha256:f69c64bb2d5f1bd97f161fcc886cd4208e10f5fa6fd23a12066ccc4d68f992b4",
+      "rollout_digest": "sha256:d0d3069cfee4edc7a4f82167fec56136c3d2786878b85b0d629c9bc1ecf7b63f",
       "storage": [
         {
           "claim_name": "data-lnd-0"
@@ -1016,7 +1016,7 @@
           "rest": 8080,
           "rpc": 10009
         },
-        "version": "0.21.8-beta"
+        "version": "0.22.0-beta"
       },
       "workload": {
         "desired_replicas": 1,
@@ -1196,7 +1196,7 @@
             "rest": 8080,
             "rpc": 10009
           },
-          "version": "0.21.8-beta"
+          "version": "0.22.0-beta"
         }
       },
       "operation_admission": [
@@ -3164,7 +3164,7 @@
           "template": {
             "metadata": {
               "annotations": {
-                "proofstorm.dev/rollout-digest": "sha256:f69c64bb2d5f1bd97f161fcc886cd4208e10f5fa6fd23a12066ccc4d68f992b4"
+                "proofstorm.dev/rollout-digest": "sha256:d0d3069cfee4edc7a4f82167fec56136c3d2786878b85b0d629c9bc1ecf7b63f"
               },
               "labels": {
                 "app.kubernetes.io/managed-by": "proofstormd",
@@ -3200,7 +3200,7 @@
                   "command": [
                     "lnd"
                   ],
-                  "image": "proofstorm-registry.localhost:5000/upstream/docker.io/lightninglabs/lnd@sha256:f17b2944b1b76396cccbe58feac469b6cefb5f407557ac77f0880f136fb935f9",
+                  "image": "proofstorm-registry.localhost:5000/upstream/docker.io/lightninglabs/lnd@sha256:eb31adb18f542bf595e0b6bb8b21c7542efe97ea1b23aea8dc29f16bb8743628",
                   "imagePullPolicy": "IfNotPresent",
                   "name": "component",
                   "readinessProbe": {

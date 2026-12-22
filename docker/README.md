@@ -19,7 +19,7 @@ origin with its anonymous verification on both platforms.
 | Component | Source |
 | --- | --- |
 | Bitcoin Core 32.1 (preferred), 31.2, 30.4 | Proofstorm packaging of verified bitcoincore.org release binaries |
-| LND 0.21.8-beta (preferred), 0.20.8-beta, 0.19.3-beta | docker.io/lightninglabs/lnd |
+| LND 0.22.0-beta (preferred), 0.21.8-beta, 0.20.8-beta | docker.io/lightninglabs/lnd |
 | Core Lightning | docker.io/elementsproject/lightningd |
 | CDK and Nutshell | docker.io/cashubtc images, with the existing management-client wrappers |
 | LDK Server and CDK LDK Server processor | Pinned upstream source builds; see [payment processor packaging](payment/README.md) |

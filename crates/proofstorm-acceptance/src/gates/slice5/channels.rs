@@ -202,14 +202,7 @@ fn open(
     amount: u64,
     push: u64,
 ) -> Result<String> {
-    let opened = native.json(
-        from,
-        &format!("{id}-open"),
-        &format!(
-            "{LND} openchannel --node_key={} --local_amt={amount} --push_amt={push}",
-            quote(pubkey)
-        ),
-    )?;
+    let opened = native.open_channel(from, &format!("{id}-open"), pubkey, amount, push)?;
     native.mine("chain", &format!("{id}-confirm"), 6)?;
     native.poll(
         from,

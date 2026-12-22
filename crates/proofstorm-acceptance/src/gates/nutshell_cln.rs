@@ -216,14 +216,12 @@ pub fn run(context: &GateContext) -> Result<()> {
             crate::native::quote(&format!("{pubkey}@mint-cln:9735"))
         ),
     )?;
-    let opened = native.json(
+    let opened = native.open_channel(
         "payer-lnd",
         "nutshell-cln-open",
-        &format!(
-            "{} openchannel --node_key={} --local_amt=4000000 --push_amt=1000000",
-            crate::native::LND,
-            crate::native::quote(pubkey)
-        ),
+        pubkey,
+        4_000_000,
+        1_000_000,
     )?;
     native.mine("chain", "nutshell-cln-confirm", 6)?;
     native.poll(

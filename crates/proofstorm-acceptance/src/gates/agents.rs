@@ -145,6 +145,14 @@ fn cli(
     Ok(command)
 }
 
+/// PATH without the folders that hold this agent, as on a machine without it.
+fn path_without(agent: &str) -> Result<std::ffi::OsString> {
+    let path = std::env::var_os("PATH").context("PATH missing")?;
+    Ok(std::env::join_paths(
+        std::env::split_paths(&path).filter(|dir| !dir.join(agent).exists()),
+    )?)
+}
+
 fn verify_replacement(
     context: &GateContext,
     user: &Path,
@@ -340,6 +348,21 @@ pub fn run(context: &GateContext, native_clients: bool) -> Result<()> {
                 && database == super::onboarding::hash(context.database())?,
             "attachment preview wrote state"
         );
+        // Writing the configuration needs no agent. A Mac may still have its app.
+        let early = work.join(format!("project before {agent}"));
+        fs::create_dir(&early)?;
+        let mut absent = cli(context, &user, &early, None, &arguments)?;
+        absent.env("PATH", path_without(agent)?);
+        let absent = process::json(absent, 240)?;
+        let found = absent["agent_found"].as_bool().context("agent_found")?;
+        ensure!(
+            dry["attachment"]["agent_found"] == true
+                && absent["attached"] == true
+                && fs::read_to_string(early.join(filename))?.contains("proofstorm")
+                && (cfg!(target_os = "macos") || !found),
+            "{agent} configuration depends on the agent being installed"
+        );
+        eprintln!("Configured {agent} without its CLI (app found: {found}).");
         let attached = process::json(cli(context, &user, &project, fake, &arguments)?, 240)?;
         ensure!(
             actors.insert(

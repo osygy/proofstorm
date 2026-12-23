@@ -50,6 +50,9 @@ storm agent open claude
 Prompt the agent to build your desired regtest, or use it alongside regular reviews and scans
 to build and test proofs of concept.
 
+To only write the project's configuration, run `storm agent configure codex` (or
+`opencode`, `claude`). The agent doesn't have to be installed yet.
+
 Prefer a browser? Run `storm gui`. It opens your default browser and offers
 launch buttons for detected native apps on macOS. Add `--desktop` to an `agent open`
 command to launch a native app instead of its CLI.

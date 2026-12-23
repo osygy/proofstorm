@@ -66,6 +66,8 @@ pub struct AttachmentPlan {
     pub config_path: PathBuf,
     pub entry: Value,
     pub changes_configuration: bool,
+    /// Neither its app nor its CLI is needed to write the configuration.
+    pub agent_found: bool,
     pub preset: &'static str,
     pub guidance: &'static str,
     #[serde(skip)]
@@ -173,10 +175,7 @@ pub(crate) fn plan_confirmed(
     let config_path = agents::path(harness, &project)?;
     config::directory(&installation.home.join("attachments"), false)?;
     agents::inherited(harness, &project)?;
-    if harness != Harness::Codex {
-        launch::detect_for(harness, &project, false)
-            .or_else(|_| launch::detect_for(harness, &project, true))?;
-    }
+    let agent_found = launch::can_read(harness, &project)?;
     let identity = serde_json::to_string(&json!([installation.id, project, harness.name()]))?;
     let actor = format!("{}-{}", harness.name(), &hash(identity.as_bytes())[..32]);
     let receipt_path = installation
@@ -241,6 +240,7 @@ pub(crate) fn plan_confirmed(
         config_path,
         // Explicit adoption also records ownership when the existing bytes
         // already match; otherwise every subsequent click would ask again.
+        agent_found,
         changes_configuration: original.as_deref() != Some(&proposed) || confirmation.is_some(),
         entry,
         preset: crate::developer::PRESET,
@@ -323,7 +323,7 @@ pub async fn apply(plan: AttachmentPlan) -> Result<Value> {
     Ok(
         json!({"attached":true,"configuration_changed":plan.changes_configuration,"config":plan.config_path,"backup":backup,
         "actor":plan.actor,"actor_initialized":new_actor,"preset":plan.preset,"server_verified":server,"harness_loaded":false,
-        "harness":plan.harness,"guidance":plan.guidance,"starter_request":"Use Proofstorm to inspect the local environment, then help me choose and start a cell for this project."}),
+        "harness":plan.harness,"agent_found":plan.agent_found,"guidance":plan.guidance,"starter_request":"Use Proofstorm to inspect the local environment, then help me choose and start a cell for this project."}),
     )
 }
 

@@ -413,7 +413,15 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
             if let Some(backup) = value["backup"].as_str() {
                 let _ = writeln!(text, "Backup: {backup}");
             }
-            text.push_str("Open a new agent session to load the tools.\n");
+            if value["agent_found"] == false {
+                let _ = writeln!(
+                    text,
+                    "Note: {} was not found on this machine. Install it, then open it in this project to load the tools.",
+                    field(value, "harness")
+                );
+            } else {
+                text.push_str("Open a new agent session to load the tools.\n");
+            }
             text
         }
         "init" => "Local permissions configured.\n".into(),
@@ -998,6 +1006,16 @@ mod tests {
             &json!({"changes_applied":false,"attachment":{"project":"/project","entry":{"command":"/bin/mcp"}}}),
         );
         assert!(preview.contains("changes applied: false") && preview.contains("/bin/mcp"));
+    }
+    #[test]
+    fn configuring_a_missing_agent_says_it_was_not_found() {
+        let mut attached = json!({"attached":true,"harness":"claude","config":"/project/.mcp.json","agent_found":true});
+        let found = human("attach", &attached);
+        assert!(found.contains("Open a new agent session") && !found.contains("not found"));
+        attached["agent_found"] = json!(false);
+        let missing = human("attach", &attached);
+        assert!(missing.contains("Config: /project/.mcp.json"));
+        assert!(missing.contains("claude was not found on this machine"));
     }
     #[test]
     fn gui_link_prints_only_the_link_and_says_when_others_can_view() {

@@ -444,7 +444,7 @@ pub fn setup_with_progress(
     stage("tools", &mut || {
         let mut versions = Vec::new();
         for pin in tools::pins()? {
-            progress(Detail(&format!("Checking {}", pin.name)));
+            progress(Detail(&tools::activity(home, &pin)));
             tools::install(home, &pin)?;
             versions.push(format!("{} {}", pin.name, pin.version));
         }

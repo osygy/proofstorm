@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --output) output=$2; shift 2 ;;
     --proto|--proto-redir) [[ "$2" == '=https' ]] || exit 97; protocols=$((protocols+1)); shift 2 ;;
     --write-out) [[ "$2" == '%{http_code}' ]] || exit 97; shift 2 ;;
-    --retry|--connect-timeout|--max-time|--max-filesize) shift 2 ;;
+    --retry|--connect-timeout|--speed-limit|--speed-time|--max-time|--max-filesize) shift 2 ;;
     --fail|--location|--silent|--show-error) shift ;;
     *) exit 97 ;;
   esac

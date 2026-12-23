@@ -327,7 +327,13 @@ fn follow_ups(
                 )
     });
     if refresh || changed {
-        actions.push(FollowUp { message: "Disconnect existing Proofstorm MCP sessions before refreshing the runtime; reconnect them afterwards. Run agent configure again if the attachment requires reconfiguration.".into(), command: None });
+        actions.push(FollowUp {
+            message: format!(
+                "Disconnect Proofstorm MCP sessions and stop running {} connect processes before refreshing the runtime; they still use the previous release. Start them again afterwards. Run agent configure again if the attachment requires reconfiguration.",
+                crate::command_name()
+            ),
+            command: None,
+        });
     }
     if gui.is_some() && (refresh || old_gui) {
         actions.push(FollowUp {

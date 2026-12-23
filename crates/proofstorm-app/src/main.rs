@@ -268,10 +268,12 @@ async fn run() -> Result<()> {
         command,
         Command::Gui { .. } | Command::GuiStart { .. } | Command::GuiServe { .. } | Command::Stop
     ) {
-        let home = args
-            .home
-            .as_ref()
-            .context("GUI requires an installed --home; run setup first")?;
+        let home = args.home.as_ref().with_context(|| {
+            format!(
+                "GUI requires an installed --home; run {} setup",
+                proofstorm_app::command_name()
+            )
+        })?;
         anyhow::ensure!(
             args.context.is_none()
                 && args.kubeconfig.is_none()
@@ -332,10 +334,12 @@ async fn run() -> Result<()> {
         ..
     } = &command
     {
-        let home = args
-            .home
-            .as_ref()
-            .context("attachment requires an installed --home; run setup first")?;
+        let home = args.home.as_ref().with_context(|| {
+            format!(
+                "attachment requires an installed --home; run {} setup",
+                proofstorm_app::command_name()
+            )
+        })?;
         anyhow::ensure!(
             args.context.is_none()
                 && args.kubeconfig.is_none()

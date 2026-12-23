@@ -742,6 +742,24 @@ fn project_links_roundtrip_paths_and_carry_no_credentials() {
 }
 
 #[test]
+fn only_a_gui_pushed_off_its_usual_port_reports_it_busy() {
+    let home = tempfile::tempdir().unwrap();
+    let at = |port: u16| -> Record {
+        serde_json::from_value(serde_json::json!({
+            "format_version":1,"installation_id":"fixture","instance":"a".repeat(32),
+            "token":"b".repeat(64),"executable":"/fixture/bin/proofstorm","pid":1,"port":port}))
+        .unwrap()
+    };
+    assert_eq!(state::busy_port(home.path(), &at(50123)), Some(7867));
+    assert_eq!(state::busy_port(home.path(), &at(7867)), None);
+    // Reserved, but not listening yet.
+    assert_eq!(state::busy_port(home.path(), &at(0)), None);
+    // The user chose this port.
+    state::choose_listen(home.path(), Some(at(50123).listen())).unwrap();
+    assert_eq!(state::busy_port(home.path(), &at(50123)), None);
+}
+
+#[test]
 fn a_chosen_listen_address_is_kept_privately_and_a_broken_file_is_refused() {
     let home = tempfile::tempdir().unwrap();
     assert_eq!(state::chosen_listen(home.path()).unwrap(), None);

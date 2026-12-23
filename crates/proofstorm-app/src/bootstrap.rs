@@ -489,14 +489,17 @@ pub fn setup_with_progress(
             mirror_with_progress(&installation, images(), progress)
         })?;
     }
+    let mut cells_may_restart = false;
     stage("deployment", &mut || {
-        deploy(&installation, bundle, &controller, progress)
+        cells_may_restart = deploy(&installation, bundle, &controller, progress)?;
+        Ok(())
     })?;
     stage("health", &mut || healthy(&installation, &controller))?;
     progress(Done("controller ready"));
     stage("permissions", &mut || initialize_permissions(&installation))?;
     Ok(
         json!({"ready":true,"home":home,"cluster":installation.cluster_name(),"capacity":capacity,
+        "cells_may_restart":cells_may_restart,
         "permissions_initialized":true,"image_policy":if prefetch_all {"prefetch_all"} else {"on_demand"},
         "next":format!("Open the GUI: {} gui", crate::command_name())}),
     )
@@ -772,15 +775,9 @@ fn mirror_with_progress(
     Ok(())
 }
 
-fn deploy(
-    installation: &Installation,
-    bundle: &Path,
-    controller: &Value,
-    progress: &dyn Fn(Report),
-) -> Result<()> {
-    progress(Detail("Checking existing runtime configuration"));
-    cluster::owned(installation)?;
-    // Check existing objects before applying schemas or touching the controller.
+/// Check existing objects against this release's schemas; whether cells exist.
+fn existing_cells(installation: &Installation) -> Result<bool> {
+    let mut cells = false;
     let crds: Value = serde_json::from_str(&kube(installation, &["get", "crds", "-o", "json"])?)?;
     for (resource, validate) in [
         (
@@ -802,8 +799,32 @@ fn deploy(
             let existing: Value =
                 serde_json::from_str(&kube(installation, &["get", resource, "-A", "-o", "json"])?)?;
             validate(&existing)?;
+            cells |= resource == "proofstormcells"
+                && existing["items"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty());
         }
     }
+    Ok(cells)
+}
+
+/// A new controller image can render cells differently, which restarts them
+/// once (PS-83). `deployed` is what the last successful setup deployed.
+fn replaces_controller(deployed: Option<&Value>, image: &str) -> bool {
+    deployed.is_none_or(|deployed| deployed["image"] != image)
+}
+
+/// Returns whether running cells may restart to pick up a new controller.
+fn deploy(
+    installation: &Installation,
+    bundle: &Path,
+    controller: &Value,
+    progress: &dyn Fn(Report),
+) -> Result<bool> {
+    progress(Detail("Checking existing runtime configuration"));
+    cluster::owned(installation)?;
+    // Before applying schemas or touching the controller.
+    let cells = existing_cells(installation)?;
     progress(Detail("Applying cell resource schemas"));
     kube(
         installation,
@@ -825,16 +846,15 @@ fn deploy(
         "chart_sha256":crate::artifacts::tree_sha256(&bundle.join("chart"))?,
         "settings":settings_args});
     let receipt = installation.home.join("deployment-inputs.json");
-    let same_inputs = std::fs::symlink_metadata(&receipt).is_ok_and(|meta| meta.is_file())
-        && std::fs::read(&receipt)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .as_ref()
-            == Some(&inputs);
+    let deployed: Option<Value> = std::fs::symlink_metadata(&receipt)
+        .is_ok_and(|meta| meta.is_file())
+        .then(|| std::fs::read(&receipt).ok())
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     // Skip Helm entirely on a healthy, identical deployment: no restarts/revisions.
-    if same_inputs && healthy(installation, controller).is_ok() {
+    if deployed.as_ref() == Some(&inputs) && healthy(installation, controller).is_ok() {
         progress(Done("controller reused"));
-        return Ok(());
+        return Ok(false);
     }
     progress(Detail("Deploying the controller"));
     let chart = bundle.join("chart");
@@ -873,7 +893,7 @@ fn deploy(
     healthy(installation, controller)?;
     process::save(&receipt, &serde_json::to_vec(&inputs)?)?;
     progress(Done("controller deployed"));
-    Ok(())
+    Ok(cells && replaces_controller(deployed.as_ref(), &expected))
 }
 
 fn validate_existing_specs<T: serde::de::DeserializeOwned>(resources: &Value) -> Result<()> {

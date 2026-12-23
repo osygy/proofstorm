@@ -318,6 +318,17 @@ fn shared(value: &Value) -> String {
     }
 }
 
+/// Says so when the GUI took another port because its usual one was busy: a
+/// proxy or bookmark for the usual port won't reach it.
+fn busy_port(port: &Value, url: &str) -> Option<String> {
+    let port = port.as_u64()?;
+    let listen = url.strip_prefix("http://")?;
+    Some(format!(
+        "Port {port} was busy, so the GUI took another. To keep this one: {} gui start --listen {listen}",
+        proofstorm_app::command_name()
+    ))
+}
+
 fn config_summary(value: &Value, bin: &str) -> String {
     use std::fmt::Write;
     let mut text = String::new();
@@ -363,19 +374,24 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
         }
         "gui" if value["link"] == true => format!("{}\n", field(value, "url")),
         "gui" => format!(
-            "GUI {}: {}\n{}Stop the GUI: {bin} gui stop\n",
+            "GUI {}: {}\n{}{}Stop the GUI: {bin} gui stop\n",
             match value["browser"].as_str() {
                 Some("existing_tab_focused") => "focused",
                 Some("opened_default_browser") => "opened",
                 _ => "ready",
             },
             field(value, "url"),
+            busy_port(&value["busy_port"], field(value, "url"))
+                .map_or_else(String::new, |note| note + "\n"),
             shared(value)
         ),
         "gui-status" => {
             let mut text = format!("GUI {}.\n", field(value, "state"));
             if let Some(url) = value["url"].as_str() {
                 let _ = writeln!(text, "{url}");
+                if let Some(note) = busy_port(&value["busy_port"], url) {
+                    let _ = writeln!(text, "{note}");
+                }
             }
             text.push_str(&shared(value));
             text
@@ -501,7 +517,12 @@ fn setup_summary(value: &Value, bin: &str, finish: &Finish) -> String {
         return finish.success("Tools prepared; the runtime isn't started", "took")
             + &finish.next(&[(format!("{bin} setup"), "start the runtime")]);
     }
-    finish.success("Proofstorm is ready", "set up in") + &setup_next(bin, finish)
+    let restarting = if value["cells_may_restart"] == true {
+        "    Running cells may restart for about a minute while they pick up the new release.\n"
+    } else {
+        ""
+    };
+    finish.success("Proofstorm is ready", "set up in") + restarting + &setup_next(bin, finish)
 }
 
 fn setup_next(bin: &str, finish: &Finish) -> String {
@@ -517,10 +538,14 @@ fn setup_next(bin: &str, finish: &Finish) -> String {
 fn runtime_summary(command: &str, value: &Value, bin: &str, finish: &Finish) -> String {
     // Only when this start brought the GUI back.
     let restored = value["gui_url"].as_str().map_or_else(String::new, |url| {
-        format!(
+        let mut text = format!(
             "    {}\n",
             finish.paint.dim(&format!("GUI is back at {url}"))
-        )
+        );
+        if let Some(note) = busy_port(&value["gui_busy_port"], url) {
+            let _ = writeln!(text, "    {note}");
+        }
+        text
     });
     let gui = || restored.clone() + &finish.next(&[(format!("{bin} gui"), "open the browser GUI")]);
     if command == "runtime-stop" {
@@ -911,6 +936,12 @@ mod tests {
             ),
             "\n  ✓ Proofstorm is ready · set up in 0.0s\n\n  Next  proofstorm gui                 open the browser GUI\n        proofstorm agent open claude   open it in Claude Code, Codex or OpenCode\n"
         );
+        // After an update, cells show as pending until they restart (PS-83).
+        let updated = human("setup", &json!({"ready":true,"cells_may_restart":true}));
+        assert!(
+            updated.contains("set up in 0.0s\n    Running cells may restart for about a minute"),
+            "{updated}"
+        );
         assert!(human("setup", &json!({"prepared":true})).contains("isn't started"));
         assert!(
             human(
@@ -925,6 +956,34 @@ mod tests {
             human("runtime-start", &started).contains("    GUI is back at http://127.0.0.1:7867\n")
         );
         assert!(!human("runtime-start", &json!({"ready":true})).contains("back at"));
+    }
+
+    #[test]
+    fn a_gui_off_its_usual_port_says_why_and_how_to_keep_the_port() {
+        let url = "http://127.0.0.1:50123";
+        let note = format!(
+            "Port 7867 was busy, so the GUI took another. To keep this one: {} gui start --listen 127.0.0.1:50123\n",
+            proofstorm_app::command_name()
+        );
+        for (command, value) in [
+            ("gui", json!({"url":url,"busy_port":7867})),
+            (
+                "gui-status",
+                json!({"state":"running","url":url,"busy_port":7867}),
+            ),
+            (
+                "runtime-start",
+                json!({"ready":true,"gui_url":url,"gui_busy_port":7867}),
+            ),
+        ] {
+            let text = human(command, &value);
+            assert!(text.contains(&note), "{command}: {text}");
+        }
+        let usual = json!({"url":"http://127.0.0.1:7867","busy_port":null});
+        assert!(!human("gui", &usual).contains("busy"));
+        // Scripts read only the link.
+        let link = json!({"link":true,"url":url,"busy_port":7867});
+        assert_eq!(human("gui", &link), format!("{url}\n"));
     }
 
     #[test]

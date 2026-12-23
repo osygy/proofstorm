@@ -160,7 +160,7 @@ async fn open_inner(
         "opened_default_browser"
     };
     Ok(
-        json!({"url":link.as_deref().unwrap_or(&record.url()),"link":link.is_some(),"listen":record.listen(),"reused_server":reused,"browser":browser,"project":project,
+        json!({"url":link.as_deref().unwrap_or(&record.url()),"link":link.is_some(),"listen":record.listen(),"busy_port":state::busy_port(&installation.home, &record),"reused_server":reused,"browser":browser,"project":project,
         "attached":false,"tab_focus":"best_effort","note":format!("Stop the GUI: {} gui stop. Cells keep running.", crate::command_name())}),
     )
 }
@@ -350,7 +350,7 @@ pub async fn status(home: &Path) -> Result<Value> {
     let healthy = health(&record).await.unwrap_or(false);
     let started = record.port != 0;
     Ok(json!({"state":if healthy {"running"} else {"unresponsive"},
-        "url":started.then(|| record.url()),"listen":started.then(|| record.listen())}))
+        "url":started.then(|| record.url()),"listen":started.then(|| record.listen()),"busy_port":state::busy_port(home, &record)}))
 }
 
 pub async fn stop(home: &Path) -> Result<Value> {

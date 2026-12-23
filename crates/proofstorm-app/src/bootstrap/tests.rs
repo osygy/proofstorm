@@ -498,3 +498,12 @@ fn commands_have_a_deadline_and_do_not_print_private_output() {
     .unwrap_err();
     assert!(!error.to_string().contains("private-secret"));
 }
+
+#[test]
+fn only_a_new_controller_image_warns_that_cells_may_restart() {
+    let deployed = json!({"image":"repo@sha256:old","settings":["a"]});
+    assert!(replaces_controller(Some(&deployed), "repo@sha256:new"));
+    assert!(replaces_controller(None, "repo@sha256:new"));
+    // A settings change restarts the controller, not the cells.
+    assert!(!replaces_controller(Some(&deployed), "repo@sha256:old"));
+}

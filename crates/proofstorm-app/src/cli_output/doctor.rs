@@ -177,6 +177,26 @@ mod tests {
     }
 
     #[test]
+    fn a_home_that_was_never_set_up_says_to_run_setup_once() {
+        // The errors doctor really reports for a missing home and an empty one.
+        let root = tempfile::tempdir().unwrap();
+        let bin = proofstorm_app::command_name();
+        let tools = format!("k3d is missing or changed; run {bin} setup");
+        for home in [root.path().join("missing"), root.path().to_owned()] {
+            let error = proofstorm_app::installation::Installation::load(&home).unwrap_err();
+            let chain: Vec<String> = error.chain().map(ToString::to_string).collect();
+            let text = render(&json!({"ok": false, "checks": [
+                {"name": "tools", "ok": false, "message": tools, "chain": [tools]},
+                {"name": "runtime", "ok": false, "message": chain[0], "chain": chain},
+            ]}));
+            assert!(
+                text.ends_with(&format!("2 of 2 checks failed\n    Run {bin} setup.\n")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn unreadable_cell_data_says_to_recreate() {
         let earlier = "the saved cells are from an earlier release, and this release can't read them; run storm setup --recreate, which deletes all cells";
         let report = json!({"ok": false, "checks": [

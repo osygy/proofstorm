@@ -229,6 +229,7 @@ pub async fn run(
             Ok(gui) => {
                 result["gui_running"] = json!(true);
                 result["gui_url"] = gui["url"].clone();
+                result["gui_busy_port"] = gui["busy_port"].clone();
             }
             // The runtime is up either way.
             Err(error) => {

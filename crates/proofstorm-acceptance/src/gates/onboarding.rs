@@ -68,9 +68,10 @@ pub fn run(context: &GateContext) -> Result<()> {
         .exists()
         .then(|| fs::read(&local_receipt))
         .transpose()?;
+    let retried = context.cli(&["setup", "--allow-development"])?;
     ensure!(
-        context.cli(&["setup", "--allow-development"])?["ready"] == true,
-        "setup retry failed"
+        retried["ready"] == true && retried["cells_may_restart"] == false,
+        "setup retry failed, or warned about cells it leaves alone"
     );
     ensure!(context.cli(&["doctor"])?["ok"] == true, "doctor failed");
     ensure!(

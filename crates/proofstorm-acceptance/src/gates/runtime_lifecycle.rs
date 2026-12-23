@@ -94,6 +94,23 @@ fn stopped(context: &GateContext) -> Result<()> {
     Ok(())
 }
 
+/// Setup says cells may restart when it replaces the controller under them.
+/// The recorded image stands in for an earlier release's.
+fn restart_notice(context: &GateContext) -> Result<()> {
+    eprintln!("Checking setup says when cells may restart...");
+    let path = context.installation.home.join("deployment-inputs.json");
+    let mut deployed: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    deployed["image"] = json!("proofstorm.example/earlier@sha256:0");
+    fs::write(&path, serde_json::to_vec(&deployed)?)?;
+    for expected in [true, false] {
+        ensure!(
+            context.cli(&["setup", "--allow-development"])?["cells_may_restart"] == expected,
+            "setup should report cells_may_restart = {expected}"
+        );
+    }
+    Ok(())
+}
+
 pub fn run(context: &GateContext) -> Result<()> {
     let mut client = context.managed_session("runtime-lifecycle")?;
     let mut spec: Value =
@@ -348,9 +365,10 @@ pub fn run(context: &GateContext) -> Result<()> {
             "installation resources were replaced"
         );
     }
+    restart_notice(context)?;
     context.cli(&["rm", "suspend-test"])?;
     context.record("runtime-lifecycle.json", &json!({"passed":true,"cycles":3,"persistent_mcp":true,
         "wallet_and_chain_preserved":true,"stopped_component_preserved":true,"same_volumes_and_identities":true,
         "active_call_fence":true,"partial_start_retry":true,"stopped_containers_verified":true,
-        "addresses_pinned":true,"reversed_start_order":true,"gui_restored":true}))
+        "addresses_pinned":true,"reversed_start_order":true,"gui_restored":true,"setup_restart_notice":true}))
 }

@@ -148,6 +148,14 @@ pub(super) fn chosen_listen(home: &Path) -> Result<Option<SocketAddr>> {
         .transpose()
 }
 
+/// The usual port, when a running GUI had to take another because it was busy.
+pub(super) fn busy_port(home: &Path, record: &Record) -> Option<u16> {
+    let fell_back = record.port != 0
+        && record.listen() != DEFAULT_LISTEN
+        && matches!(chosen_listen(home), Ok(None));
+    fell_back.then_some(DEFAULT_LISTEN.port())
+}
+
 /// Keep `listen` for later starts, or forget the choice with `None`.
 pub(super) fn choose_listen(home: &Path, listen: Option<SocketAddr>) -> Result<()> {
     let path = home.join(SETTINGS);

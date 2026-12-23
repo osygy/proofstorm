@@ -261,7 +261,8 @@ pub(super) async fn serve(home: &Path, instance: &str, allow_development: bool) 
     let environment = environment(installation)?;
     ensure!(
         std::fs::symlink_metadata(environment.database.as_path())?.is_file(),
-        "missing installation database; run setup first"
+        "missing installation database; run {} setup",
+        crate::command_name()
     );
     let store = proofstorm_store::Store::open(&environment.database)?;
     store.authorize(
@@ -279,7 +280,8 @@ pub(super) async fn serve(home: &Path, instance: &str, allow_development: bool) 
                 crate::command_name()
             )
         })?,
-        // The usual port may be held by another installation's GUI.
+        // The usual port may be held by another installation's GUI. The command
+        // that started this one says so (`state::busy_port`).
         None => match tokio::net::TcpListener::bind(state::DEFAULT_LISTEN).await {
             Ok(listener) => listener,
             Err(_) => tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?,

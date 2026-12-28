@@ -178,7 +178,8 @@ pub(super) fn preserved_runtime(installation: &Installation) -> Result<BTreeMap<
     );
     ensure!(
         !current.containers.is_empty(),
-        "runtime has no recorded containers; run setup first"
+        "runtime has no recorded containers; run {} setup",
+        crate::command_name()
     );
     super::cluster::verify_kubeconfig(installation)?;
     Ok(current.containers)

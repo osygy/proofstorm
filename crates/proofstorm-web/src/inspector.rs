@@ -73,7 +73,11 @@ pub(crate) fn ComponentPanel(
             </div>
         }.into_any();
     }
-    view! { <div class=format!("component-panel type-{}",crate::canvas_model::appearance(component.kind).0)><span class="eyebrow type-label">{crate::canvas_model::appearance(component.kind).1}</span><h3>{component.id.clone()}</h3><p>{crate::canvas_model::implementation_label(&component.implementation).to_owned()}" · "{health(&component)}</p>
+    let candidate = component
+        .details
+        .as_ref()
+        .is_some_and(|d| d.candidate.is_some());
+    view! { <div class=format!("component-panel type-{}",crate::canvas_model::appearance(component.kind).0)><span class="eyebrow type-label">{crate::canvas_model::appearance(component.kind).1}{candidate.then(|| view!{<span class="candidate-chip">"Candidate"</span>})}</span><h3>{component.id.clone()}</h3><p>{crate::canvas_model::implementation_label(&component.implementation).to_owned()}" · "{health(&component)}</p>
         <VersionDetails component=component.clone() />
         <BalancePanel telemetry cell_id=cell.id.clone() component=component.id.clone() />
     </div> }.into_any()
@@ -243,24 +247,131 @@ fn VersionDetails(
         .version
         .clone()
         .unwrap_or_else(|| "Catalog default".into());
-    let details = component.details;
-    let summary = details.as_ref().map_or_else(
-        || requested.clone(),
-        |d| match d.observed_version.as_ref() {
-            Some(version) if version == &d.resolved_version => format!("{version} · confirmed"),
-            Some(version) => format!("{version} running · {} resolved", d.resolved_version),
-            None => format!("{} · unconfirmed", d.resolved_version),
-        },
-    );
+    let Some(details) = component.details else {
+        return view! {
+            <InspectorSection title summary=Signal::stored(requested.clone())>
+                <div class="version-details"><span>"Requested"</span><strong>{requested}</strong></div>
+            </InspectorSection>
+        }
+        .into_any();
+    };
+    let implementation =
+        crate::canvas_model::implementation_label(&component.implementation).to_owned();
+    let proofstorm_view::ComponentDetails {
+        resolved_version: resolved,
+        observed_version: observed,
+        image,
+        adapter_version,
+        source_commit,
+        repository,
+        candidate,
+        release_artifact,
+        unverified_native_overrides: flags,
+        ..
+    } = details;
+    let is_candidate = candidate.is_some();
+    let proofstorm_view::CandidateOrigin {
+        id,
+        base_version: base,
+        pull_request_url,
+        upstream,
+        platform,
+    } = candidate.unwrap_or_default();
+    let confirmed = observed.as_ref() == Some(&resolved);
+    let origin = match (&base, is_candidate) {
+        (Some(base), true) => format!("Candidate {id} · based on {base}"),
+        (None, true) => format!("Candidate {id}"),
+        _ if release_artifact.is_some() => format!("Release {resolved} · verified"),
+        _ => resolved.clone(),
+    };
+    let summary = match &observed {
+        _ if confirmed => origin,
+        Some(version) => format!("{origin} · {version} running"),
+        None => format!("{origin} · unconfirmed"),
+    };
+    let repository = repository.map(|url| {
+        let link = url.trim_end_matches(".git").to_owned();
+        let name = without_scheme(&link);
+        let name = name.strip_prefix("github.com/").unwrap_or(name).to_owned();
+        (link, name)
+    });
+    // A candidate may come from any repository that descends from the
+    // implementation's own; say so when it is not that repository.
+    let other_repository = upstream.filter(|upstream| {
+        repository
+            .as_ref()
+            .is_some_and(|(_, name)| !name.eq_ignore_ascii_case(upstream))
+    });
+    let release_host = release_artifact
+        .as_deref()
+        .and_then(|url| without_scheme(url).split('/').next().map(str::to_owned));
+    let program = match component.kind {
+        proofstorm_core::ComponentKind::Bitcoin => "bitcoind",
+        proofstorm_core::ComponentKind::Mint => "the mint",
+        _ => "the component",
+    };
+    let policy = proofstorm_core::native_settings::capability(&component.implementation)
+        .and_then(|capability| serde_json::to_value(capability).ok())
+        .and_then(|name| name.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "native config override".into());
+    let short_image = short_image(&image);
+    let requested = component.version.filter(|version| version != &resolved);
     view! {
         <InspectorSection title summary=Signal::stored(summary)>
-        <div class="version-details"><span>"Resolved version"</span><strong>{details.as_ref().map_or_else(||requested.clone(),|d|d.resolved_version.clone())}</strong><span>"Confirmed running"</span><strong>{details.as_ref().and_then(|d|d.observed_version.clone()).unwrap_or_else(||"Not confirmed".into())}</strong></div>
-        <div class="build-details"><p>{format!("Requested: {requested}")}</p>
-            {details.map(|d|view!{
-                <p>{format!("Adapter: {}",d.adapter_version)}</p><span>"Image"</span><code>{d.image}</code>
-                {d.source_commit.map(|commit|view!{<span>"Source commit"</span><code>{commit}</code>})}
+        <div class="build-group">
+            <h4>"Source"</h4>
+            {repository.map(|(link, name)| view!{<div class="build-row"><a href=link target="_blank" rel="noopener noreferrer">{name}" ↗"</a></div>})}
+            {other_repository.map(|upstream| view!{<p class="build-note">{format!("Not {upstream}. Accepted because it descends from {upstream}.")}</p>})}
+            {source_commit.map(|commit| {
+                let short: String = commit.chars().take(7).collect();
+                view!{<div class="build-row"><span>"Commit"</span><code title=commit.clone()>{short}</code><crate::catalog::CopyText text=commit label="Copy" /></div>}
             })}
+            {pull_request_url.map(|url| view!{<div class="build-row"><a href=url target="_blank" rel="noopener noreferrer">"Pull request ↗"</a></div>})}
+            {release_host.map(|host| view!{<p class="build-note">{format!("Upstream release from {host}, checked against its pinned checksum.")}</p>})}
+        </div>
+        {base.map(|base| view!{
+            <div class="build-group">
+                <h4>"Treated as"</h4>
+                <div class="build-row"><strong>{format!("{implementation} {base}")}</strong></div>
+                <p class="build-note">{format!("Uses {base}’s compatibility rules. Not checked for this build.")}</p>
+            </div>
+        })}
+        <div class="build-group">
+            <h4>"Extra flags"{(!flags.is_empty()).then(|| view!{<span class="unverified-tag">"Unverified"</span>})}</h4>
+            {if flags.is_empty() {
+                view!{<p class="build-note">"None"</p>}.into_any()
+            } else {
+                view!{
+                    {flags.into_iter().map(|flag| view!{<code class="build-flag">{flag}</code>}).collect_view()}
+                    <p class="build-note">{format!("Passed straight to {program}. Proofstorm doesn’t check what they do. Allowed by the cell’s {policy} policy.")}</p>
+                }.into_any()
+            }}
+        </div>
+        <div class="build-group">
+            <h4>"Build"</h4>
+            <div class="version-details">
+                <span>"Running"</span><strong>{if confirmed { "Confirmed".to_owned() } else { observed.unwrap_or_else(|| "Not confirmed".to_owned()) }}</strong>
+                {(!confirmed).then(|| view!{<span>"Resolved"</span><strong>{resolved}</strong>})}
+                {requested.map(|requested| view!{<span>"Requested"</span><strong>{requested}</strong>})}
+                {platform.map(|platform| view!{<span>"Built for"</span><strong>{platform}</strong>})}
+                <span>"Adapter"</span><strong>{adapter_version}</strong>
+            </div>
+            <div class="build-row"><span>"Image"</span><crate::catalog::CopyText text=image.clone() label="Copy" /></div><code class="build-image" title=image>{short_image}</code>
         </div>
         </InspectorSection>
     }
+    .into_any()
+}
+
+fn without_scheme(url: &str) -> &str {
+    url.split_once("://").map_or(url, |(_, rest)| rest)
+}
+
+/// `name@sha256:4be1…9c02` from a full image reference.
+fn short_image(image: &str) -> String {
+    let name = image.rsplit('/').next().unwrap_or(image);
+    name.split_once('@').map_or_else(
+        || name.to_owned(),
+        |(name, digest)| format!("{name}@{}", crate::board_model::short_hash(digest)),
+    )
 }

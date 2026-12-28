@@ -167,6 +167,8 @@ pair() (
     await_json '.confirmed_balance|tonumber>=1000000' node "$north" walletbalance
     peer=$(jq -r '.identity_pubkey' "$directory/south-before.json")
     node "$north" connect "$peer@south:9735" >/dev/null
+    # LND 0.22 can report the balance before it has caught up, and refuses to open.
+    await_json '.synced_to_chain==true' node "$north" getinfo
     node "$north" openchannel --node_key="$peer" --local_amt=1000000 > "$directory/channel-open.json"
   else
     await_json '[.outputs[]|select(.status=="confirmed")]|length>0' node "$north" listfunds

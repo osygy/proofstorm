@@ -276,6 +276,12 @@ pub fn bitcoin_option(argument: &str) -> Option<&str> {
     valid.then_some(name)
 }
 
+/// The policy that allows one implementation's overrides.
+#[must_use]
+pub fn capability(implementation: &str) -> Option<Capability> {
+    overrides(implementation).map(|overrides| overrides.capability)
+}
+
 /// The override field for one implementation.
 #[must_use]
 pub fn field(implementation: &str) -> Option<&'static str> {
@@ -422,6 +428,24 @@ pub fn override_keys(component: &ComponentSpec) -> Vec<String> {
     keys.sort();
     keys.dedup();
     keys
+}
+
+/// The arguments a component passes straight to its program, values
+/// included, for implementations that take arguments; empty otherwise.
+/// Callers that show them mask secret values.
+#[must_use]
+pub fn override_arguments(component: &ComponentSpec) -> Vec<String> {
+    overrides(&component.implementation)
+        .filter(|overrides| overrides.form == Form::Args)
+        .and_then(|overrides| component.config.get(overrides.field))
+        .and_then(Value::as_array)
+        .map(|args| {
+            args.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn leaf_paths<'a>(value: &'a Value, path: &mut Vec<&'a str>, paths: &mut Vec<String>) {

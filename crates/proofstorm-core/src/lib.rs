@@ -49,8 +49,8 @@ pub use backend::{
 };
 pub use candidate::{
     CANDIDATE_BUILD_API_VERSION, CANDIDATE_BUNDLE_MAX_BYTES, CandidateBuild, CandidateBuildPhase,
-    CandidateDiagnostics, CandidateInput, CandidateLog, CandidateProvenance, CandidateSource,
-    candidate_catalog_entry, effective_catalog, is_github_repository,
+    CandidateDiagnostics, CandidateFailure, CandidateInput, CandidateLog, CandidateProvenance,
+    CandidateSource, candidate_catalog_entry, effective_catalog, is_github_repository,
 };
 #[cfg(feature = "test-catalogs")]
 pub use catalog::catalog_with_spark_test_images;

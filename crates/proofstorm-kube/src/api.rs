@@ -145,6 +145,8 @@ pub struct ProofstormCandidateBuildSpec {
 pub struct ProofstormCandidateBuildStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<proofstorm_core::CandidateDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<proofstorm_core::CandidateFailure>,
     pub phase: CandidateBuildPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,

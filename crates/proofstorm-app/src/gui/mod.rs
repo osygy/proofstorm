@@ -160,7 +160,7 @@ async fn open_inner(
         "opened_default_browser"
     };
     Ok(
-        json!({"url":link.as_deref().unwrap_or(&record.url()),"link":link.is_some(),"listen":record.listen(),"reused_server":reused,"browser":browser,"project":project,
+        json!({"url":link.as_deref().unwrap_or(&record.url()),"link":link.is_some(),"listen":record.listen(),"busy_port":state::busy_port(&installation.home, &record),"reused_server":reused,"browser":browser,"project":project,
         "attached":false,"tab_focus":"best_effort","note":format!("Stop the GUI: {} gui stop. Cells keep running.", crate::command_name())}),
     )
 }
@@ -334,6 +334,13 @@ async fn activate(record: &Record, project: &Path) -> Result<bool> {
     Ok(response.status().is_success() && response.json::<Value>().await?["focused"] == true)
 }
 
+/// Whether the GUI was started and never stopped with `gui stop`. Its record
+/// outlives a process that a reboot ended.
+pub(crate) fn wanted(home: &Path) -> Result<bool> {
+    let installation = Installation::load(home)?;
+    Ok(state::record(home, &installation.id)?.is_some())
+}
+
 /// Inspection never creates a lock file or removes a stale owner record.
 pub async fn status(home: &Path) -> Result<Value> {
     let installation = Installation::load(home)?;
@@ -343,10 +350,18 @@ pub async fn status(home: &Path) -> Result<Value> {
     let healthy = health(&record).await.unwrap_or(false);
     let started = record.port != 0;
     Ok(json!({"state":if healthy {"running"} else {"unresponsive"},
-        "url":started.then(|| record.url()),"listen":started.then(|| record.listen())}))
+        "url":started.then(|| record.url()),"listen":started.then(|| record.listen()),"busy_port":state::busy_port(home, &record)}))
 }
 
+/// Stop the GUI until the user starts it again, also when a stopped runtime
+/// would bring it back.
 pub async fn stop(home: &Path) -> Result<Value> {
+    let _installation = crate::bootstrap::lifecycle::forget_gui(home)?;
+    shut_down(home).await
+}
+
+/// End the GUI process without changing whether `storm start` brings it back.
+pub(crate) async fn shut_down(home: &Path) -> Result<Value> {
     let installation = Installation::load(home)?;
     let _control = state::lease(&installation.home, "gui-control-lock.sqlite3")?;
     let Some(record) = state::record(&installation.home, &installation.id)? else {

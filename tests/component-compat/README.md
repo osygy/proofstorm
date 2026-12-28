@@ -21,8 +21,8 @@ CLN exercises both `pay` and the Nutshell 0.21 `xpay` contract.
 
 A Lightning entry may list `unsupported_bitcoin` releases with a `reason` for an
 upstream incompatibility. The runner reports those pairs as excluded, records them
-in `result.json`, and does not count them as cases. LND 0.20 and 0.19 exclude
-Bitcoin Core 32.1: Bitcoin Core 32 removed the `taproot` deployment they check.
+in `result.json`, and does not count them as cases. LND 0.20 excludes
+Bitcoin Core 32.1: Bitcoin Core 32 removed the `taproot` deployment it checks.
 
 To qualify Nutshell, select one Bitcoin version and add:
 

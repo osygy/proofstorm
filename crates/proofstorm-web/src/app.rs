@@ -225,8 +225,8 @@ pub fn App() -> impl IntoView {
         <header class="app-header">
             <button class="icon-button" aria-label="Toggle cell navigation" aria-expanded=move || navigation.get() on:click=move |_| navigation.update(|open| *open = !*open)><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg></button>
             <a class="brand" href="/" aria-label="Proofstorm home"><span class="brand-mark" aria-hidden="true" inner_html=LOGO_SVG></span><span class="brand-wordmark" aria-hidden="true" inner_html=WORDMARK_SVG></span></a>
-            <span class="header-context">{move || environment.get().map(|v| v.workspace_id)}</span>
-            <div class="header-right"><crate::freshness::FreshnessStatus unix=Signal::derive(move ||telemetry.get().map_or(0,|s|s.sampled_at_unix)) failed=Signal::derive(move ||error.get().is_some()||telemetry.get().is_some_and(|s|s.error.is_some()||s.cells.iter().any(|l|l.error.is_some()||l.metrics_error.is_some()))) /><crate::gui::GuiControls /></div>
+            {move || environment.with(|v| v.as_ref().map(|v| v.workspace_id.clone())).filter(|id| id != proofstorm_view::DEFAULT_WORKSPACE).map(|id| view! {<span class="header-context">{id}</span>})}
+            <div class="header-right"><crate::gui::ViewOnly /><crate::freshness::FreshnessStatus unix=Signal::derive(move ||telemetry.get().map_or(0,|s|s.sampled_at_unix)) failed=Signal::derive(move ||error.get().is_some()||telemetry.get().is_some_and(|s|s.error.is_some()||s.cells.iter().any(|l|l.error.is_some()||l.metrics_error.is_some()))) /><crate::gui::GuiControls /></div>
         </header>
         <div class=move || if navigation.get() { "workspace-shell" } else { "workspace-shell nav-collapsed" }>
             <aside class="sidebar" aria-label="Workspace navigation">

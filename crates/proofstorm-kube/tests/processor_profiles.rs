@@ -289,6 +289,7 @@ fn nutshell_cell(version: &str, unit: &str) -> (CellSpec, proofstorm_core::Catal
         )),
         error_code: None,
         error_message: None,
+        failure: None,
     };
     let catalog = proofstorm_core::effective_catalog(default_catalog(), &[candidate]).unwrap();
     let entry = catalog

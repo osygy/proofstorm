@@ -50,6 +50,24 @@ pub(super) fn verified(home: &Path, tool: &Tool) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn missing(home: &Path, tool: &Tool) -> bool {
+    fs::symlink_metadata(path(home, tool)).is_err()
+}
+
+/// What `install` is about to do, since a download can take minutes.
+pub(super) fn activity(home: &Path, tool: &Tool) -> String {
+    let verb = if missing(home, tool) {
+        "Downloading"
+    } else {
+        "Checking"
+    };
+    format!("{verb} {}", tool.name)
+}
+
+/// Seconds one attempt may take. A slow connection isn't a failed one, so curl
+/// gives up on a stall (`--speed-limit`); this only ends an endless trickle.
+const TRANSFER_SECONDS: u64 = 1800;
+
 pub(super) fn install(home: &Path, tool: &Tool) -> Result<()> {
     install_with(home, tool, |download| {
         retry_download(download, || {
@@ -61,8 +79,13 @@ pub(super) fn install(home: &Path, tool: &Tool) -> Result<()> {
                     "--location",
                     "--connect-timeout",
                     "15",
+                    // Under 1 KB/s for 30 seconds.
+                    "--speed-limit",
+                    "1000",
+                    "--speed-time",
+                    "30",
                     "--max-time",
-                    "60",
+                    &TRANSFER_SECONDS.to_string(),
                     "--proto",
                     "=https",
                     "--proto-redir",
@@ -73,7 +96,7 @@ pub(super) fn install(home: &Path, tool: &Tool) -> Result<()> {
                     "--output",
                     download.to_str().context("non-UTF-8 tool path")?,
                 ],
-                65,
+                TRANSFER_SECONDS + 5,
             )
             .map(|_| ())
         })
@@ -106,7 +129,7 @@ fn install_with(
     tool: &Tool,
     transfer: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
-    if fs::symlink_metadata(path(home, tool)).is_ok() {
+    if !missing(home, tool) {
         verified(home, tool)?;
         return Ok(());
     }
@@ -217,11 +240,13 @@ mod tests {
         assert!(error.to_string().contains("executable checksum mismatch"));
         assert!(!path(home.path(), &tool).exists());
         tool.executable_sha256.clone_from(&tool.sha256);
+        assert!(activity(home.path(), &tool).starts_with("Downloading "));
         install_with(home.path(), &tool, |path| {
             fs::write(path, b"fixture executable")?;
             Ok(())
         })
         .unwrap();
+        assert!(activity(home.path(), &tool).starts_with("Checking "));
         install_with(home.path(), &tool, |_| {
             panic!("verified tool must not be downloaded again")
         })

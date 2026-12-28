@@ -67,6 +67,21 @@ pub fn decode(value: Value) -> Result<WorkspaceRequest, &'static str> {
     Ok(request)
 }
 
+/// The request a workspace control command carries, if `argv` is one.
+#[must_use]
+pub fn from_argv<S: AsRef<str>>(argv: &[S]) -> Option<WorkspaceRequest> {
+    let [runner, workspace, mode, encoded] = argv else {
+        return None;
+    };
+    if runner.as_ref() != WORKSPACE_RUNNER
+        || workspace.as_ref() != "workspace"
+        || mode.as_ref() != "request"
+    {
+        return None;
+    }
+    decode(serde_json::from_str(encoded.as_ref()).ok()?).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

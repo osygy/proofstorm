@@ -93,7 +93,7 @@ enum Command {
     Stop(RuntimeLifecycleArgs),
     /// Resume the stopped runtime and its cells.
     #[command(
-        long_about = "Resume this installation's saved runtime and wait until its services are ready."
+        long_about = "Resume this installation's saved runtime and wait until its services are ready. A GUI that was running comes back too, unless you stopped it with gui stop."
     )]
     Start(RuntimeLifecycleArgs),
     /// Find installation and runtime problems.
@@ -123,8 +123,10 @@ enum Command {
         /// Cell name or ID.
         #[arg(value_name = "CELL")]
         name: String,
+        /// Show one component: its build, address, health and usage notes.
+        component: Option<String>,
         /// Read recorded activity after this sequence number.
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, conflicts_with = "component")]
         after: u64,
     },
     /// Open components to outside tools.
@@ -163,7 +165,9 @@ enum Command {
         /// Execution deadline in seconds (1–300).
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=300))]
         timeout: u32,
-        /// Include stdout/stderr in the recorded result.
+        /// Show the command's output and keep it in the cell's activity and
+        /// exports. Off by default because output can hold secrets. With
+        /// --json it is at `artifact.content.stdout`.
         #[arg(long)]
         public_output: bool,
         /// Command and arguments.
@@ -322,7 +326,7 @@ struct UpArgs {
     /// Override the cell name.
     #[arg(long)]
     name: Option<String>,
-    /// Preview an edit; saves the plan locally.
+    /// Show what a new cell or an edit would do, without doing it.
     #[arg(long)]
     preview: bool,
     /// Delete data for components removed by this edit.
@@ -622,7 +626,15 @@ impl Command {
                 wait,
             },
             Self::Remove(RemoveArgs { name, wait }) => Action::Down { name, wait },
-            Self::Status { name, after } => Action::Status { name, after },
+            Self::Status {
+                name,
+                component,
+                after,
+            } => Action::Status {
+                name,
+                component,
+                after,
+            },
             Self::List(ListArgs {
                 instance_id,
                 cursor,

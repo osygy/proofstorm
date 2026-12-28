@@ -343,6 +343,25 @@ pub struct CandidateLog {
     pub unavailable: Option<String>,
 }
 
+/// Why a build that ran did not produce an image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateFailure {
+    /// `container_failed`, `deadline_exceeded` or `job_failed`.
+    pub code: String,
+    /// The build step that failed: `source` or `buildkit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The step's last log lines; the logs resource holds more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_tail: Option<String>,
+    pub recovery: String,
+}
+
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -350,9 +369,7 @@ pub struct CandidateLog {
 pub enum CandidateBuildPhase {
     #[default]
     Pending,
-    Resolving,
     Building,
-    Pushing,
     Succeeded,
     Failed,
     Cancelled,
@@ -417,6 +434,8 @@ pub struct CandidateBuild {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<CandidateFailure>,
 }
 
 impl CandidateBuild {
@@ -974,6 +993,7 @@ mod tests {
             )),
             error_code: None,
             error_message: None,
+            failure: None,
         }
     }
 
@@ -1111,7 +1131,7 @@ mod tests {
         let mut candidate = succeeded_candidate();
         candidate.id = "lnd-pr-999".into();
         candidate.implementation = "lnd".into();
-        candidate.base_version = "0.21.8-beta".into();
+        candidate.base_version = crate::LND_VERSION.into();
         candidate.version = Some("candidate-pr999-aabbccdd".into());
         candidate.pull_request_url = "https://github.com/lightningnetwork/lnd/pull/999".into();
         candidate.repository = Some("https://github.com/lightningnetwork/lnd.git".into());

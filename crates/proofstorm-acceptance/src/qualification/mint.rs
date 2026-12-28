@@ -147,15 +147,7 @@ pub(super) fn run(context: &GateContext, selection: &MintRoundtrip) -> Result<()
             native::quote(&format!("{pubkey}@backend:9735"))
         ),
     )?;
-    let opened = native.json(
-        "payer-lnd",
-        "backend-open",
-        &format!(
-            "{} openchannel --node_key={} --local_amt=4000000 --push_amt=1000000",
-            native::LND,
-            native::quote(&pubkey)
-        ),
-    )?;
+    let opened = native.open_channel("payer-lnd", "backend-open", &pubkey, 4_000_000, 1_000_000)?;
     native.mine("chain", "backend-confirm", 6)?;
     native.poll(
         "payer-lnd",

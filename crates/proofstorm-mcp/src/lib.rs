@@ -61,7 +61,7 @@ use kube::{
 };
 use proofstorm_core::{
     CandidateBuild, Capability, CatalogResponse, CellInstanceStatus, CellOperation, CellSpec,
-    ComponentKind, InstancePhase, InventoryEntry, LinkKind, NetworkFaultBackend, OperationArtifact,
+    ComponentKind, InstancePhase, InventoryEntry, NetworkFaultBackend, OperationArtifact,
     OperationKind, OperationPhase, TeardownReceipt as CoreTeardownReceipt, ValidationIssue,
     digest_json, network_policy_fault_backend, validate_cell,
 };
@@ -875,13 +875,14 @@ impl ProofstormMcp {
 
     #[tool(
         name = "workspace_task",
-        description = "Start, inspect, stop, list or read logs of cell-owned workspace tasks. A task outlives this call and agent disconnection; timeout_seconds omitted means until stopped. Start snapshots the source directory (default src); same task_id and identical input return the original task even after interruption, changed input is refused. Tasks are never automatically replayed after a workspace restart. Returns a bounded control operation: operation_wait then inspect exit_code and stdout JSON for task state. A successful start is not task completion. Use a new request_id for each fresh read. Logs explicitly expose raw output. Stopping the control operation does not stop the task; use task action stop and wait for terminal task state. Optional control.components grants native calls: pass JSON {call_id,component,command} as one argument (not stdin) to $PROOFSTORM_CONTROL workspace call. Reuse call_id only for exact retries; receipts are output/<task_id>/control/<call_id>.json. control.lifecycle grants component start/stop/restart; control.network grants exact temporary partition pairs. Typed calls use {call_id,operation:{kind,...}}. Lifecycle needs component.control; partitions need network.partition and network.heal. Partitions heal on task exit or expiry; task status control_cleanup reports pending_faults and observed task_phase. Lifecycle effects persist."
+        description = "Start, inspect, stop, list or read logs of cell-owned workspace tasks. A task outlives this call and agent disconnection; timeout_seconds omitted means until stopped. Start snapshots the source directory (default src); same task_id and identical input return the original task even after interruption, changed input is refused. Tasks are never automatically replayed after a workspace restart. Answers in this call: check exit_code, then read task state from the stdout JSON. timed_out true means no answer yet: operation_wait. A successful start is not task completion. Use a new request_id for each fresh read. logs returns raw output with the task's phase and exit_code, so one call shows both: the latest output, up to 8192 bytes, or from offset (0 is the first output; pass next_offset to follow a running task). Each stream keeps its last 256 to 512 KiB; first_offset is the oldest byte kept. Stopping the control operation does not stop the task; use task action stop and wait for terminal task state. Optional control.components grants native calls: pass JSON {call_id,component,command} as one argument (not stdin) to $PROOFSTORM_CONTROL workspace call. Reuse call_id only for exact retries; receipts are output/<task_id>/control/<call_id>.json. control.lifecycle grants component start/stop/restart; control.network grants exact temporary partition pairs. Typed calls use {call_id,operation:{kind,...}}. Lifecycle needs component.control; partitions need network.partition and network.heal. Partitions heal on task exit or expiry; task status control_cleanup reports pending_faults and observed task_phase. Lifecycle effects persist."
     )]
     async fn proofstorm_workspace_task(
         &self,
         Parameters(request): Parameters<WorkspaceTaskRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.cells()?
+        let operation = self
+            .cells()?
             .workspace_request(
                 &request.name,
                 &request.component,
@@ -889,8 +890,8 @@ impl ProofstormMcp {
                 &request.request_id,
             )
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.settled(operation).await
     }
 
     #[tool(
@@ -928,28 +929,30 @@ impl ProofstormMcp {
 
     #[tool(
         name = "workspace_upload",
-        description = "Upload a local file into a workspace component without putting its contents in MCP arguments. source_path must be readable on the MCP server host; relative paths use the server working directory (the attached project for managed agents). path is relative to /workspace, usually src/script.py. Supports binary files up to 16 MiB and preserves whether the source is executable. The destination is replaced atomically after size and SHA-256 verification. Returns a recorded operation: operation_wait, then inspect exit_code and stdout JSON for path, bytes and sha256. Retry the same request_id with unchanged destination, bytes and executable permission; a changed file needs a new request_id. Interrupted staging leaves the destination unchanged and can be retried. Files survive workspace restarts and are deleted with the cell."
+        description = "Upload a local file into a workspace component without putting its contents in MCP arguments. source_path must be readable on the MCP server host; relative paths use the server working directory (the attached project for managed agents). path is relative to /workspace, usually src/script.py. Supports binary files up to 16 MiB and preserves whether the source is executable. The destination is replaced atomically after size and SHA-256 verification. Returns once the file is in place or the write failed: inspect exit_code and stdout JSON for path, bytes and sha256. timed_out true means the write is still running: operation_wait before using the file. Retry the same request_id with unchanged destination, bytes and executable permission; a changed file needs a new request_id. Interrupted staging leaves the destination unchanged and can be retried. Files survive workspace restarts and are deleted with the cell."
     )]
     async fn proofstorm_workspace_upload(
         &self,
         Parameters(request): Parameters<proofstorm_app::cell::WorkspaceUploadRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.cells()?
+        let operation = self
+            .cells()?
             .workspace_upload(&request)
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.settled(operation).await
     }
 
     #[tool(
         name = "workspace_file",
-        description = "Write, read, list or remove workspace files. Paths are relative to /workspace; use src for editable code, data for shared state, output/<task_id> for results. Files survive workspace restarts and are deleted with the cell. Writes replace a UTF-8 file atomically (8192 bytes maximum); reads return 1024-byte slices with next_offset; lists paginate with next_after. Symlinks, traversal and supervisor state are refused. Returns a bounded operation; operation_wait then read stdout JSON. Read explicitly exposes file contents. Use a new request_id for each fresh read. Use workspace_upload for local scripts and binary files up to 16 MiB."
+        description = "Write, read, list or remove workspace files. Paths are relative to /workspace; use src for editable code, data for shared state, output/<task_id> for results. Files survive workspace restarts and are deleted with the cell. Writes replace a UTF-8 file atomically (8192 bytes maximum); reads return up to 8192 bytes, with next_offset while more remains; lists paginate with next_after. Symlinks, traversal and supervisor state are refused. Answers in this call: check exit_code, then read the stdout JSON. timed_out true means no answer yet: operation_wait. Read explicitly exposes file contents. Use a new request_id for each fresh read. Use workspace_upload for local scripts and binary files up to 16 MiB."
     )]
     async fn proofstorm_workspace_file(
         &self,
         Parameters(request): Parameters<WorkspaceFileRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.cells()?
+        let operation = self
+            .cells()?
             .workspace_request(
                 &request.name,
                 &request.component,
@@ -957,8 +960,8 @@ impl ProofstormMcp {
                 &request.request_id,
             )
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.settled(operation).await
     }
 
     #[tool(
@@ -1154,7 +1157,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "candidate_wait",
-        description = "Wait up to 120 seconds for a candidate build; repeat after timeout"
+        description = "Wait up to timeout_seconds (default 30, max 120) for a candidate build; repeat after timeout. The receipt shows elapsed_seconds, and reading its logs_resource_uri while the build runs shows the newest log lines"
     )]
     async fn proofstorm_candidate_wait(
         &self,
@@ -1568,7 +1571,7 @@ impl ProofstormMcp {
 
     #[tool(
         name = "board_copy",
-        description = "Copy one part of a board post you can read into a workspace file, without retyping it: the first part unless `part` names another, byte for byte as board_read shows it whole (a json part as pretty JSON). path is relative to /workspace, usually src/script.sh; executable: true marks it executable. Written like workspace_upload: replaced atomically after size and SHA-256 checks. Returns a recorded operation: operation_wait, then stdout JSON has path, bytes and sha256. Reuse request_id only for the same part, path and executable flag. The copy is recorded as a board read; the file is readable by anyone who can read the workspace."
+        description = "Copy one part of a board post you can read into a workspace file, without retyping it: the first part unless `part` names another, byte for byte as board_read shows it whole (a json part as pretty JSON). path is relative to /workspace, usually src/script.sh; executable: true marks it executable. Written like workspace_upload: replaced atomically after size and SHA-256 checks. Returns once the file is in place or the write failed: stdout JSON has path, bytes and sha256; timed_out true means operation_wait first. Reuse request_id only for the same part, path and executable flag. The copy is recorded as a board read; the file is readable by anyone who can read the workspace."
     )]
     async fn proofstorm_board_copy(
         &self,
@@ -1577,7 +1580,7 @@ impl ProofstormMcp {
         // Without a runtime nothing can be written, so nothing is read either.
         let cells = self.cells()?;
         let bytes = self.board().copy_source(&request)?;
-        cells
+        let operation = cells
             .workspace_write_bytes(
                 &proofstorm_app::cell::UploadTarget {
                     name: &request.name,
@@ -1589,8 +1592,8 @@ impl ProofstormMcp {
                 request.executable,
             )
             .await
-            .map_err(app_error)
-            .and_then(operation_result)
+            .map_err(app_error)?;
+        self.settled(operation).await
     }
 
     #[tool(
@@ -1864,6 +1867,20 @@ impl ProofstormMcp {
         Ok(Json(finalized))
     }
 
+    /// A workspace request's result once it finished or failed, so the call
+    /// itself answers and a file written is in place for the next one. One
+    /// still running after
+    /// `WORKSPACE_WAIT` is returned as it stands, timed out.
+    async fn settled(&self, operation: CellOperation) -> Result<CallToolResult, ErrorData> {
+        let (operation, timed_out) = settle(operation, WORKSPACE_WAIT, |operation_id| async move {
+            self.refresh_operation(Parameters(OperationRequest { operation_id }))
+                .await
+                .map(|operation| operation.0)
+        })
+        .await?;
+        operation_result_waited(operation, timed_out)
+    }
+
     async fn finish_workspace_upload(&self, operation: &CellOperation) -> Result<(), ErrorData> {
         if proofstorm_app::cell::Cells::is_workspace_upload(operation) {
             self.cells()?
@@ -1903,7 +1920,11 @@ fn topology_summary(cell: &CellSpec) -> TopologySummary {
     let mut warnings = Vec::new();
     if components.is_empty() {
         warnings.push("empty_topology: the cell contains no components".into());
-    } else if components.len() > 1 && links.is_empty() {
+    } else if components.len() > 1
+        && links.is_empty()
+        // Bitcoin nodes connect to each other natively, not through links.
+        && components.iter().any(|c| c.kind != ComponentKind::Bitcoin)
+    {
         warnings.push("disconnected_topology: multiple components have no links".into());
     }
     if backend_link_count != bound_backend_link_count {
@@ -1911,31 +1932,6 @@ fn topology_summary(cell: &CellSpec) -> TopologySummary {
             "unbound_backend_links: {bound_backend_link_count}/{backend_link_count} carry typed bindings"
         ));
     }
-    let payment_backends = links
-        .iter()
-        .filter(|link| link.kind == LinkKind::PaymentBackend)
-        .map(|link| link.to.as_str())
-        .collect::<BTreeSet<_>>();
-    let intermediary_lightning = components.iter().any(|component| {
-        component.kind == ComponentKind::Lightning
-            && !payment_backends.contains(component.id.as_str())
-    });
-    let direct_backend_peers = links
-        .iter()
-        .filter(|link| {
-            link.kind == LinkKind::LightningPeer
-                && payment_backends.contains(link.from.as_str())
-                && payment_backends.contains(link.to.as_str())
-        })
-        .map(|link| link.id.as_str())
-        .collect::<Vec<_>>();
-    if intermediary_lightning && !direct_backend_peers.is_empty() {
-        warnings.push(format!(
-            "direct_mint_backend_peer: link(s) {} bypass the available forwarding node; routing-fee experiments need backend <-> router <-> backend with no direct backend peer",
-            direct_backend_peers.iter().take(16).copied().collect::<Vec<_>>().join(",")
-        ));
-    }
-
     TopologySummary {
         component_count: u32::try_from(components.len()).unwrap_or(u32::MAX),
         link_count: u32::try_from(links.len()).unwrap_or(u32::MAX),
@@ -2118,7 +2114,7 @@ impl ServerHandler for ProofstormMcp {
             )
             .with_title("Proofstorm candidate build logs")
             .with_description(
-                "Retained source and BuildKit diagnostics, paged as text with next_uri; available after evidence capture",
+                "While a build runs, its newest log lines (live: true, one page). Afterwards, the saved source and BuildKit logs, paged as text with next_uri",
             )
             .with_mime_type("application/json"),
         ]))
@@ -2169,12 +2165,14 @@ impl ServerHandler for ProofstormMcp {
                     }
                 }
             }
-            let mut page = proofstorm_app::candidate::read(
+            let mut page = proofstorm_app::candidate::read_or_tail(
+                self.kubernetes.as_ref().map(|runtime| &runtime.shared),
                 &self.store,
                 &self.workspace,
                 &self.principal,
                 &query,
             )
+            .await
             .map_err(app_error)?;
             if let Some(next) = page["next_offset"].as_u64() {
                 let mut continuation = url;
@@ -2655,8 +2653,48 @@ const fn runtime_guidance(phase: InstancePhase) -> Option<&'static str> {
     }
 }
 
+/// How long a workspace tool waits for its result before returning without it.
+const WORKSPACE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Refresh `operation` until it is terminal or `wait` passes. Returns its last
+/// state and whether the wait ran out first. A failed refresh is tried again: the
+/// request goes on without it, and an error would hide the operation to follow.
+async fn settle<F, Fut>(
+    mut operation: CellOperation,
+    wait: std::time::Duration,
+    mut refresh: F,
+) -> Result<(CellOperation, bool), ErrorData>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<CellOperation, ErrorData>>,
+{
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut backoff = std::time::Duration::from_millis(250);
+    while !operation_terminal(operation.phase) {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok((operation, true));
+        }
+        tokio::time::sleep(backoff.min(deadline - now)).await;
+        backoff = (backoff * 2).min(std::time::Duration::from_secs(2));
+        match tokio::time::timeout_at(deadline, refresh(operation.id.clone())).await {
+            Ok(Ok(refreshed)) => operation = refreshed,
+            Ok(Err(_)) => {}
+            Err(_) => return Ok((operation, true)),
+        }
+    }
+    Ok((operation, false))
+}
+
 fn operation_result(operation: CellOperation) -> Result<CallToolResult, ErrorData> {
-    let mut result = compact_operation_wait(operation, false);
+    operation_result_waited(operation, false)
+}
+
+fn operation_result_waited(
+    operation: CellOperation,
+    timed_out: bool,
+) -> Result<CallToolResult, ErrorData> {
+    let mut result = compact_operation_wait(operation, timed_out);
     if read_query::wire_size(&result)? > MAX_AGENT_RESPONSE_BYTES {
         result.artifact = None;
     }
@@ -3372,7 +3410,7 @@ mod tests {
         assert!(backend.supports(NetworkFaultFeature::Partition));
         assert!(!backend.supports(NetworkFaultFeature::Delay));
         let catalog = default_catalog();
-        assert_eq!(catalog.entries.len(), 47);
+        assert_eq!(catalog.entries.len(), 48);
         assert!(catalog.entries.iter().all(|entry| {
             entry.config_version.contains('/')
                 && entry.config_schema_digest.starts_with("sha256:")
@@ -3565,7 +3603,7 @@ mod tests {
                     ) && entry.support_lifecycle == SupportLifecycle::Experimental
                     || matches!(
                         (entry.id.as_str(), entry.version.as_str()),
-                        ("lnd", "0.20.8-beta" | "0.19.3-beta")
+                        ("lnd", "0.21.8-beta" | "0.20.8-beta")
                             | ("cln", "26.04.1" | "25.12.1")
                             | ("bitcoin-core", "31.2" | "30.4")
                     ) && entry.support_lifecycle == SupportLifecycle::Supported
@@ -4037,35 +4075,6 @@ mod tests {
         assert_eq!(first_digest, topology_summary(&authored).topology_digest);
     }
 
-    #[test]
-    fn topology_receipt_warns_when_a_direct_backend_link_bypasses_a_router() {
-        let authored = serde_json::from_value::<CellSpec>(serde_json::json!({
-            "api_version": API_VERSION,
-            "name": "routing-hazard",
-            "components": [
-                {"id":"mint-a","kind":"mint","implementation":"nutshell","version":"0.20.3","config_version":"nutshell-mint/0.20/v1","control":"target","config":{}},
-                {"id":"mint-b","kind":"mint","implementation":"nutshell","version":"0.20.3","config_version":"nutshell-mint/0.20/v1","control":"target","config":{}},
-                {"id":"backend-a","kind":"lightning","implementation":"lnd","version":"0.20","config_version":"lnd/0.20/v1","control":"cell","config":{}},
-                {"id":"backend-b","kind":"lightning","implementation":"cln","version":"26.06","config_version":"cln/26.06/v1","control":"cell","config":{}},
-                {"id":"router","kind":"lightning","implementation":"lnd","version":"0.20","config_version":"lnd/0.20/v1","control":"cell","config":{}}
-            ],
-            "links": [
-                {"id":"pay-a","kind":"payment_backend","from":"mint-a","to":"backend-a","binding":{"type":"payment","method":"bolt11","unit":"sat"}},
-                {"id":"pay-b","kind":"payment_backend","from":"mint-b","to":"backend-b","binding":{"type":"payment","method":"bolt11","unit":"sat"}},
-                {"id":"direct","kind":"lightning_peer","from":"backend-a","to":"backend-b"}
-            ],
-            "policy": {}
-        }))
-        .expect("typed cell");
-        let summary = topology_summary(&authored);
-        assert!(
-            summary
-                .warnings
-                .iter()
-                .any(|warning| warning.starts_with("direct_mint_backend_peer:"))
-        );
-    }
-
     fn assert_optional_tracking(service: &ProofstormMcp) {
         assert!(
             service
@@ -4499,6 +4508,138 @@ mod tests {
             both.tool_names()
                 .contains(&"component_forensics".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn file_writes_return_once_in_place_or_timed_out() {
+        use std::{cell::Cell, time::Duration};
+        let operation = |phase| CellOperation {
+            revision_digest: String::new(),
+            id: "write".into(),
+            workspace_id: "alpha".into(),
+            instance_id: "instance".into(),
+            principal_id: "designer".into(),
+            sequence: 1,
+            kind: OperationKind::ComponentExecLive,
+            capability: Capability::ComponentExecLive,
+            resource_name: "resource".into(),
+            request_digest: "sha256:write".into(),
+            request: serde_json::json!({}),
+            phase,
+            accepted_at_unix: 1,
+            started_at_unix: None,
+            completed_at_unix: None,
+            artifact: None,
+        };
+        let refreshes = Cell::new(0);
+        let refresh = |phase| {
+            let refreshes = &refreshes;
+            move |_| {
+                refreshes.set(refreshes.get() + 1);
+                std::future::ready(Ok(operation(phase)))
+            }
+        };
+        let wait = Duration::from_secs(5);
+        // A write already in place returns without another look.
+        let (done, timed_out) = settle(
+            operation(OperationPhase::Succeeded),
+            wait,
+            refresh(OperationPhase::Running),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (done.phase, timed_out, refreshes.get()),
+            (OperationPhase::Succeeded, false, 0)
+        );
+        // A running write is followed until the file is in place.
+        let (done, timed_out) = settle(
+            operation(OperationPhase::Running),
+            wait,
+            refresh(OperationPhase::Succeeded),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (done.phase, timed_out, refreshes.get()),
+            (OperationPhase::Succeeded, false, 1)
+        );
+        // One still running at the deadline comes back timed out, for operation_wait.
+        let (done, timed_out) = settle(
+            operation(OperationPhase::Pending),
+            Duration::from_millis(300),
+            refresh(OperationPhase::Running),
+        )
+        .await
+        .unwrap();
+        assert_eq!((done.phase, timed_out), (OperationPhase::Running, true));
+        // A failed look does not hide a write that is still going on.
+        let looks = Cell::new(0);
+        let (done, timed_out) = settle(operation(OperationPhase::Running), wait, |_| {
+            looks.set(looks.get() + 1);
+            std::future::ready(if looks.get() == 1 {
+                Err(ErrorData::internal_error("runtime briefly away", None))
+            } else {
+                Ok(operation(OperationPhase::Succeeded))
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!((done.phase, timed_out), (OperationPhase::Succeeded, false));
+    }
+
+    /// The workspace runner keeps a page's encoded reply within 8,700 bytes.
+    /// Whatever it holds, the tool must return it rather than drop the artifact.
+    #[test]
+    fn full_workspace_pages_are_returned_inline() {
+        for (text, count) in [("x", 8192), ("\"", 2_090), ("\n", 2_790), ("\0", 1_195)] {
+            let reply = serde_json::json!({
+                "task_id":"t".repeat(64),"phase":"succeeded","exit_code":0,"stream":"stdout",
+                "first_offset":u64::from(u32::MAX),"end_offset":u64::from(u32::MAX),
+                "offset":u64::from(u32::MAX),"next_offset":u64::from(u32::MAX),"bytes":8192,
+                "content":text.repeat(count),
+            })
+            .to_string();
+            let encoded = serde_json::to_vec(&reply).unwrap().len();
+            assert!((8_400..=8_900).contains(&encoded), "{encoded}");
+            let content = serde_json::json!({
+                "exit_code":0,"exit_signal":null,"exit_scope":"process","cleanup_verified":true,
+                "projection_succeeded":true,"output_truncated":false,"streams_complete":true,
+                "timed_out":false,"cancelled":false,"output_mode":"public","stderr":"",
+                "stdout":reply,
+                "private_output":{"stdout":{"bytes_observed":8400,"retained_bytes":8400,"sha256":"a".repeat(64)},
+                                  "stderr":{"bytes_observed":0,"retained_bytes":0,"sha256":"a".repeat(64)}},
+            });
+            let result = operation_result(CellOperation {
+                revision_digest: "sha256:revision".into(),
+                id: "o".repeat(64),
+                workspace_id: "alpha".into(),
+                instance_id: "instance".into(),
+                principal_id: "designer".into(),
+                sequence: 1,
+                kind: OperationKind::ComponentExecLive,
+                capability: Capability::ComponentExecLive,
+                resource_name: "resource".into(),
+                request_digest: "sha256:read".into(),
+                request: serde_json::json!({}),
+                phase: OperationPhase::Succeeded,
+                accepted_at_unix: 1,
+                started_at_unix: None,
+                completed_at_unix: None,
+                artifact: Some(OperationArtifact {
+                    digest: digest_json(&content),
+                    media_type: "application/json".into(),
+                    byte_length: 0,
+                    content,
+                }),
+            })
+            .unwrap();
+            let result = result.structured_content.unwrap();
+            assert!(
+                result["artifact"]["content"]["stdout"] == reply.as_str(),
+                "the page of {text:?} was dropped"
+            );
+        }
     }
 
     #[test]

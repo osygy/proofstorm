@@ -123,12 +123,6 @@
         "method": "bolt12",
         "unit": "sat"
       }
-    },
-    {
-      "id": "ldk-payer",
-      "kind": "lightning_peer",
-      "from": "ldk",
-      "to": "payer"
     }
   ],
   "policy": {

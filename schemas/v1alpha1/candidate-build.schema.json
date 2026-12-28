@@ -3,9 +3,7 @@
     "CandidateBuildPhase": {
       "enum": [
         "pending",
-        "resolving",
         "building",
-        "pushing",
         "succeeded",
         "failed",
         "cancelled"
@@ -113,6 +111,51 @@
       "required": [
         "captured_at_unix",
         "logs"
+      ],
+      "type": "object"
+    },
+    "CandidateFailure": {
+      "additionalProperties": false,
+      "description": "Why a build that ran did not produce an image.",
+      "properties": {
+        "code": {
+          "description": "`container_failed`, `deadline_exceeded` or `job_failed`.",
+          "type": "string"
+        },
+        "container": {
+          "description": "The build step that failed: `source` or `buildkit`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "log_tail": {
+          "description": "The step's last log lines; the logs resource holds more.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovery": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "recovery"
       ],
       "type": "object"
     },
@@ -298,6 +341,16 @@
       "type": [
         "string",
         "null"
+      ]
+    },
+    "failure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CandidateFailure"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "id": {

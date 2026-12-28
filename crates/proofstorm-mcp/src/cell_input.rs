@@ -12,24 +12,12 @@ use serde::{Deserialize, Serialize};
 /// A link authored through MCP. Backend binding fields are flattened into each
 /// kind-specific wire variant so a client cannot silently lose the entire
 /// nested binding object. Proofstorm constructs the canonical persisted
-/// `DependencyBinding`; peer and network-path variants admit no binding fields.
+/// `DependencyBinding`; the network-path variant admits no binding fields.
+/// No link connects Bitcoin or Lightning nodes to each other. Do that natively,
+/// e.g. bitcoin-cli addnode, lncli connect or lightning-cli connect.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AddLinkInput {
-    /// Declares intended peers for topology checks; it does not connect them.
-    /// Connect natively, e.g. bitcoin-cli addnode.
-    BitcoinPeer {
-        id: String,
-        from: String,
-        to: String,
-    },
-    /// Declares intended peers for topology checks; it does not connect them.
-    /// Connect natively, e.g. lncli connect or lightning-cli connect.
-    LightningPeer {
-        id: String,
-        from: String,
-        to: String,
-    },
     ChainBackend {
         id: String,
         from: String,
@@ -82,20 +70,6 @@ impl TryFrom<AddLinkInput> for LinkSpec {
 
     fn try_from(input: AddLinkInput) -> Result<Self, Self::Error> {
         let link = match input {
-            AddLinkInput::BitcoinPeer { id, from, to } => Self {
-                id,
-                kind: LinkKind::BitcoinPeer,
-                from,
-                to,
-                binding: None,
-            },
-            AddLinkInput::LightningPeer { id, from, to } => Self {
-                id,
-                kind: LinkKind::LightningPeer,
-                from,
-                to,
-                binding: None,
-            },
             AddLinkInput::ChainBackend {
                 id,
                 from,
@@ -194,8 +168,6 @@ impl TryFrom<LinkSpec> for AddLinkInput {
             binding,
         } = link;
         match (kind, binding) {
-            (LinkKind::BitcoinPeer, None) => Ok(Self::BitcoinPeer { id, from, to }),
-            (LinkKind::LightningPeer, None) => Ok(Self::LightningPeer { id, from, to }),
             (LinkKind::ChainBackend, Some(DependencyBinding::Chain { network })) => {
                 Ok(Self::ChainBackend {
                     id,

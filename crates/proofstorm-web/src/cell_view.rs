@@ -6,7 +6,7 @@ use crate::{
     system::BlockHeight,
 };
 use leptos::prelude::*;
-use proofstorm_core::OperationKind;
+use proofstorm_core::{OperationKind, OperationPhase};
 use proofstorm_view::{EnvironmentCell, SystemView};
 use std::collections::BTreeSet;
 
@@ -82,7 +82,7 @@ pub fn CellPanel(
                 <section class=move || match (drawer.get().is_empty(), expanded.get()) { (true, _) => "history-drawer", (false, false) => "history-drawer open", (false, true) => "history-drawer open expanded" } aria-label="Cell history">
                     <div class="drawer-tabs" role="tablist" aria-label="History">
                         <button role="tab" aria-selected=move || drawer.get() == "agents" aria-expanded=move || drawer.get() == "agents" on:click=move |_| drawer.update(|tab| *tab=if *tab == "agents" { "" } else { "agents" })>"Agents "<span>{move || cell.get().map(|cell| format!("{}{}", cell.agents.items.len(), if cell.agents.next_cursor.is_some() { "+" } else { "" }))}</span></button>
-                        <button role="tab" aria-selected=move || drawer.get() == "activity" aria-expanded=move || drawer.get() == "activity" on:click=move |_| drawer.update(|tab| *tab=if *tab == "activity" { "" } else { "activity" })>"Activity "<span>{move || cell.get().map(|cell| cell.activity.items.len())}</span></button>
+                        <button role="tab" aria-selected=move || drawer.get() == "activity" aria-expanded=move || drawer.get() == "activity" on:click=move |_| drawer.update(|tab| *tab=if *tab == "activity" { "" } else { "activity" })>"Activity "<span>{move || cell.get().map(|cell| format!("{}{}", cell.activity.items.len(), if cell.activity.next_cursor.is_some() { "+" } else { "" }))}</span></button>
                         <button role="tab" aria-selected=move || drawer.get() == "board" aria-expanded=move || drawer.get() == "board" on:click=move |_| { if drawer.get_untracked() == "board" { drawer.set(""); } else { expanded.set(true); drawer.set("board"); } }>"Board "<span>{move || board.view.with(|view| view.as_ref().map(|view| view.total))}</span></button>
                         <Show when=move || cell.get().and_then(|l| l.resources).is_some_and(|r| !r.retained_storage.is_empty())><button role="tab" aria-selected=move || drawer.get() == "storage" on:click=move |_| drawer.update(|tab| *tab=if *tab=="storage" {""} else {"storage"})>"Retained storage"</button></Show>
                         <span class="drawer-spacer"></span>
@@ -95,7 +95,21 @@ pub fn CellPanel(
                                 let phase = label(&activity.phase);
                                 let sequence = activity.sequence;
                                 let post = (activity.kind == OperationKind::BoardPost).then(|| view! {<button class="activity-post" on:click=move |_| open_post(sequence)>{format!("Open post #{sequence}")}</button>});
-                                view! {<div id=format!("activity-{sequence}") class=move || if focus.get() == Some(sequence) { "activity-row focused" } else { "activity-row" }><span class=format!("activity-dot {phase}")></span><div><strong>{proofstorm_view::action_title(activity.kind)}</strong><small>{if activity.components.is_empty() { activity.principal_id.clone() } else { format!("{} · {}",activity.principal_id,activity.components.join(", ")) }}</small>{post}<details class="action-details"><summary>"Details"</summary><code>{format!("{} · {}",label(&activity.kind),activity.id)}</code></details></div><div class="activity-outcome"><span>{proofstorm_view::outcome_title(activity.phase)}</span><small>{activity.native_exit_code.map_or_else(||time(activity.accepted_at_unix),|code|format!("Exit {code}"))}</small></div></div>}
+                                // A command that exited non-zero failed, whatever the action's phase.
+                                let failed = activity.native_exit_code.is_some_and(|code| code != 0);
+                                let title = match activity.command.clone() {
+                                    // A program with no safe subcommand to show reads as itself.
+                                    Some(command) if command.summary.is_empty() => view! {<strong class="activity-command">{command.program}</strong>}.into_any(),
+                                    Some(command) => view! {<strong class="activity-command">{command.program.map(|program| view! {<span class="activity-program">{program}" "</span>})}{command.summary}</strong>}.into_any(),
+                                    None => view! {<strong>{proofstorm_view::action_title(activity.kind)}</strong>}.into_any(),
+                                };
+                                let private = activity.command.as_ref().is_some_and(|command| command.private_output);
+                                // A completed command says only how it exited.
+                                let (outcome, when) = match (activity.phase, activity.native_exit_code) {
+                                    (OperationPhase::Succeeded, Some(code)) => (format!("Exit {code}"), time(activity.accepted_at_unix)),
+                                    (phase, code) => (proofstorm_view::outcome_title(phase).to_owned(), code.map_or_else(|| time(activity.accepted_at_unix), |code| format!("Exit {code}"))),
+                                };
+                                view! {<div id=format!("activity-{sequence}") class=move || if focus.get() == Some(sequence) { "activity-row focused" } else { "activity-row" }><span class=if failed { "activity-dot failed".to_owned() } else { format!("activity-dot {phase}") }></span><div class="activity-main">{title}<small>{if activity.components.is_empty() { activity.principal_id.clone() } else { format!("{} · {}",activity.components.join(", "),activity.principal_id) }}</small>{post}<details class="action-details"><summary>"Details"</summary><code>{format!("{} · {}{}",label(&activity.kind),activity.id,if private { " · output kept private" } else { "" })}</code></details></div><div class=if failed { "activity-outcome failed" } else { "activity-outcome" }><span>{outcome}</span><small>{when}</small></div></div>}
                             }).collect_view()}{cell.activity.items.is_empty().then(|| view!{<p class="quiet-empty">"No activity"</p>})}</div>
                         })}</Show>
                         <Show when=move || drawer.get() == "agents">{move || cell.get().map(|cell| view! {

@@ -1,9 +1,12 @@
 //! Cells for people: `ls` as an aligned table, and `status` (also the end of
 //! `up` and `sync`) as one summary line, then only what needs attention.
-use super::{Finish, screen::Paint};
+use super::{
+    Finish,
+    screen::{Paint, wrap},
+};
 use proofstorm_core::ComponentConditionReason;
 use serde_json::Value;
-use std::fmt::Write as _;
+use std::{collections::HashMap, fmt::Write as _};
 
 /// Component kinds as people say them, in the order a payment stack reads.
 const KINDS: &[(&str, &str)] = &[
@@ -176,7 +179,11 @@ pub(super) fn status(value: &Value, finish: &Finish) -> String {
         let _ = writeln!(out, "  {} {}", paint.yellow("!"), error);
     }
     if waiting.is_empty() {
-        out.push_str(&groups(&components, paint));
+        out.push_str(&groups(
+            &components,
+            value["components"].as_array().map_or(&[], Vec::as_slice),
+            paint,
+        ));
     } else {
         out.push_str(&attention(&components, &waiting, paint));
     }
@@ -197,6 +204,7 @@ pub(super) fn status(value: &Value, finish: &Finish) -> String {
                 format!("{bin} connect {name} COMPONENT --dir DIR"),
                 "open components to outside tools",
             ),
+            (format!("{bin} status {name} COMPONENT"), "how to use one"),
             (format!("{bin} ops ls {name}"), "recent operations"),
         ])
     } else if phase == "closed" {
@@ -206,41 +214,213 @@ pub(super) fn status(value: &Value, finish: &Finish) -> String {
     }
 }
 
-/// Every component ready: one line per kind.
-fn groups(components: &[Value], paint: Paint) -> String {
-    let mut out = String::new();
-    let mut kinds: Vec<(String, Vec<String>)> = Vec::new();
+/// `storm up FILE --preview` for a cell that doesn't exist yet.
+pub(super) fn preview(value: &Value, finish: &Finish) -> String {
+    let paint = finish.paint;
+    let bin = proofstorm_app::command_name();
+    let builds = value["components"].as_array().cloned().unwrap_or_default();
+    let count = |count: u64, noun: &str| {
+        let plural = if count == 1 { "" } else { "s" };
+        format!("{count} {noun}{plural}")
+    };
+    let mut out = format!(
+        "  {}  {}\n",
+        paint.bold(&field(value, "new_cell")),
+        paint.dim(&format!(
+            "new cell · {}, {}",
+            count(builds.len() as u64, "component"),
+            count(value["link_count"].as_u64().unwrap_or(0), "link")
+        ))
+    );
+    out.push_str(&groups(&builds, &builds, paint));
+    let _ = writeln!(
+        out,
+        "\n  {}",
+        paint.dim("Checked only; nothing was created.")
+    );
+    let name = field(value, "new_cell");
+    out + &finish.next(&[(format!("{bin} up FILE --name {name}"), "create it")])
+}
+
+/// "bitcoin-core 32.1", or "lnd candidate lnd-master" for a candidate build.
+/// The second value says which it is.
+fn build_name(build: &Value) -> (String, bool) {
+    let implementation = field(build, "implementation");
+    let details = &build["details"];
+    match text(&details["candidate"]["id"]) {
+        Some(id) => (format!("{implementation} candidate {id}"), true),
+        None => (
+            format!("{implementation} {}", field(details, "resolved_version")),
+            false,
+        ),
+    }
+}
+
+/// One line per kind and build, so a cell with hundreds of wallets stays short.
+fn groups(components: &[Value], builds: &[Value], paint: Paint) -> String {
+    struct Group {
+        order: usize,
+        label: String,
+        build: String,
+        candidate: bool,
+        ids: Vec<String>,
+    }
+    let builds: HashMap<&str, (String, bool)> = builds
+        .iter()
+        .filter_map(|build| Some((build["id"].as_str()?, build_name(build))))
+        .collect();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut known: HashMap<(String, String), usize> = HashMap::new();
     for component in components {
         let kind = field(component, "kind");
-        let label = KINDS.iter().find(|(key, _)| *key == kind).map_or_else(
-            || capitalize(&kind.replace('_', " ")),
-            |(_, label)| (*label).to_owned(),
-        );
         let id = field(component, "id");
-        match kinds.iter_mut().find(|(existing, _)| *existing == label) {
-            Some((_, ids)) => ids.push(id),
-            None => kinds.push((label, vec![id])),
+        let (build, candidate) = builds.get(id.as_str()).cloned().unwrap_or_default();
+        let index = *known
+            .entry((kind.clone(), build.clone()))
+            .or_insert_with(|| {
+                let position = KINDS.iter().position(|(key, _)| *key == kind);
+                groups.push(Group {
+                    order: position.unwrap_or(KINDS.len()),
+                    label: position.map_or_else(
+                        || capitalize(&kind.replace('_', " ")),
+                        |position| KINDS[position].1.to_owned(),
+                    ),
+                    build,
+                    candidate,
+                    ids: Vec::new(),
+                });
+                groups.len() - 1
+            });
+        groups[index].ids.push(id);
+    }
+    groups.sort_by(|a, b| (a.order, &a.label).cmp(&(b.order, &b.label)));
+    let build_width = groups.iter().map(|g| width(&g.build)).max().unwrap_or(0);
+    let room = NAMES_WIDTH.saturating_sub(build_width).max(24);
+    let mut out = String::new();
+    let mut previous = "";
+    for group in &groups {
+        // A kind's later builds go under its name.
+        let label = if group.label == previous {
+            ""
+        } else {
+            &group.label
+        };
+        previous = &group.label;
+        if out.is_empty() {
+            out.push('\n');
         }
-    }
-    let order = |label: &str| {
-        KINDS
-            .iter()
-            .position(|(_, l)| *l == label)
-            .unwrap_or(KINDS.len())
-    };
-    kinds.sort_by_key(|(label, _)| order(label));
-    if !kinds.is_empty() {
-        out.push('\n');
-    }
-    for (label, ids) in kinds {
-        let _ = writeln!(
-            out,
-            "  {label:<12}{}   {}",
-            paint.dim(&format!("{:>3}", ids.len())),
-            names(&ids, paint)
-        );
+        let count = paint.dim(&format!("{:>3}", group.ids.len()));
+        let _ = write!(out, "  {label:<12}{count}   ");
+        if build_width > 0 {
+            let pad = " ".repeat(build_width - width(&group.build) + 3);
+            let build = if group.candidate {
+                paint.yellow(&group.build)
+            } else {
+                group.build.clone()
+            };
+            let _ = write!(out, "{build}{pad}");
+        }
+        let _ = writeln!(out, "{}", names(&group.ids, room, paint));
     }
     out
+}
+
+/// `storm status CELL COMPONENT`.
+pub(super) fn component(value: &Value, finish: &Finish) -> String {
+    let paint = finish.paint;
+    let bin = proofstorm_app::command_name();
+    let build = &value["component"];
+    let details = &build["details"];
+    let status = &value["status"];
+    let id = field(build, "id");
+    let cell = field(&value["cell"], "name");
+    let (state, detail) = if status["ready"] == true {
+        (format!("{} ready", paint.green("●")), None)
+    } else if status.is_object() {
+        let (failing, why, detail) = reason(status);
+        let dot = if failing {
+            paint.red("●")
+        } else {
+            paint.yellow("●")
+        };
+        let detail = detail.filter(|detail| *detail != why);
+        (format!("{dot} {why}"), detail)
+    } else {
+        (format!("{} not reported yet", paint.dim("●")), None)
+    };
+    let (name, candidate) = build_name(build);
+    let name = if candidate { paint.yellow(&name) } else { name };
+    let mut out = format!("  {}  {state} {} {name}\n", paint.bold(&id), paint.dim("·"));
+    if let Some(detail) = detail {
+        let _ = writeln!(out, "  {}", paint.dim(&detail));
+    }
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    // Inside the cell a component answers at its own ID.
+    for (port, number) in status["ports"].as_object().into_iter().flatten() {
+        let title = if rows.is_empty() { "Address" } else { "" };
+        rows.push((title, format!("{id}:{number}  {}", paint.dim(port))));
+    }
+    if let Some(base) = text(&details["candidate"]["base_version"]) {
+        rows.push((
+            "Treated as",
+            format!("{} {base}", field(build, "implementation")),
+        ));
+    }
+    if let Some(repository) = text(&details["repository"]) {
+        rows.push(("Source", repository));
+    }
+    if let Some(commit) = text(&details["source_commit"]) {
+        rows.push(("Commit", commit));
+    }
+    if let Some(url) = text(&details["candidate"]["pull_request_url"]) {
+        rows.push(("Pull request", url));
+    }
+    let overrides = details["unverified_native_overrides"].as_array();
+    for (index, flag) in overrides.into_iter().flatten().filter_map(text).enumerate() {
+        let title = if index == 0 { "Extra flags" } else { "" };
+        rows.push((title, format!("{flag}  {}", paint.yellow("unverified"))));
+    }
+    if !rows.is_empty() {
+        out.push('\n');
+    }
+    for (title, line) in rows {
+        let _ = writeln!(out, "  {}{line}", paint.dim(&format!("{title:<14}")));
+    }
+    let notes: Vec<String> = value["usage_notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(text)
+        // The catalog writes for agents; this is the command people have.
+        .map(|note| {
+            note.replace("component_exec_live", &format!("{bin} exec"))
+                .replace("cell_exec", &format!("{bin} exec"))
+        })
+        .collect();
+    if !notes.is_empty() {
+        let _ = writeln!(out, "\n  {}", paint.bold("How to use it"));
+        let room = finish.columns.clamp(40, 100) - 6;
+        for note in &notes {
+            for (index, line) in wrap(note, Some(room)).iter().enumerate() {
+                let lead = if index == 0 { "  · " } else { "    " };
+                let _ = writeln!(out, "{lead}{line}");
+            }
+        }
+        if notes
+            .iter()
+            .any(|note| note.contains("component_") || note.contains("workspace_"))
+        {
+            let tools = "Names like component_logs are tools agents use.";
+            let _ = writeln!(out, "    {}", paint.dim(tools));
+        }
+    }
+    out + &finish.next(&[
+        (
+            format!("{bin} exec {cell} {id} --public-output -- COMMAND"),
+            "run a command in it",
+        ),
+        (format!("{bin} status {cell}"), "the whole cell"),
+    ])
 }
 
 /// Something isn't ready: each such component with why, then the rest.
@@ -287,7 +467,7 @@ fn attention(components: &[Value], waiting: &[&Value], paint: Paint) -> String {
             out,
             "  {} {label:<width$}{}",
             paint.green("✓"),
-            names(&ready, paint)
+            names(&ready, NAMES_WIDTH, paint)
         );
     }
     out
@@ -363,14 +543,14 @@ fn phrase(reason: ComponentConditionReason) -> &'static str {
 }
 
 /// "chain, chain-30, chain-31" or "cln-cdk, cln-hub +7 more", within one line.
-fn names(ids: &[String], paint: Paint) -> String {
+fn names(ids: &[String], room: usize, paint: Paint) -> String {
     let mut shown: Vec<&str> = Vec::new();
     let mut used = 0;
     for (index, id) in ids.iter().enumerate() {
         let left = ids.len() - index - 1;
         let reserve = if left > 0 { 10 } else { 0 };
         let cost = width(id) + if shown.is_empty() { 0 } else { 2 };
-        if used + cost + reserve > NAMES_WIDTH && !shown.is_empty() {
+        if used + cost + reserve > room && !shown.is_empty() {
             break;
         }
         shown.push(id);
@@ -534,6 +714,101 @@ mod tests {
         assert!(text.contains("proofstorm connect qa COMPONENT --dir DIR"));
     }
 
+    fn build(id: &str, kind: &str, implementation: &str, version: &str) -> Value {
+        json!({"id": id, "kind": kind, "implementation": implementation,
+            "details": {"resolved_version": version}})
+    }
+
+    fn candidate(id: &str, kind: &str, implementation: &str, candidate: &str) -> Value {
+        let mut build = build(id, kind, implementation, &format!("candidate-{candidate}"));
+        build["details"]["candidate"] = json!({"id": candidate, "base_version": "0.21.3-beta"});
+        build
+    }
+
+    #[test]
+    fn versions_and_candidates_group_a_kinds_components() {
+        let components = json!([
+            build("chain", "bitcoin", "bitcoin-core", "32.1"),
+            build("a", "lightning", "lnd", "0.21.3-beta"),
+            candidate("b", "lightning", "lnd", "lnd-master"),
+            build("c", "lightning", "lnd", "0.21.3-beta"),
+        ]);
+        let expected = [
+            "  Bitcoin       1   bitcoin-core 32.1          chain",
+            "  Lightning     2   lnd 0.21.3-beta            a, c",
+            "                1   lnd candidate lnd-master   b",
+            "",
+        ]
+        .join("\n");
+        let ready: Vec<Value> = components
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| json!({"id": c["id"], "kind": c["kind"], "ready": true}))
+            .collect();
+        let text = status(
+            &json!({"cell": {"name": "qa"}, "components": components,
+                "runtime": {"phase": "ready", "components": ready}}),
+            &plain(),
+        );
+        assert!(text.contains(&expected), "{text}");
+        let text = preview(
+            &json!({"new_cell": "qa", "components": components, "link_count": 1}),
+            &plain(),
+        );
+        assert!(
+            text.starts_with(&format!(
+                "  qa  new cell · 4 components, 1 link\n\n{expected}\n  Checked only; nothing was created.\n"
+            )),
+            "{text}"
+        );
+        assert!(text.contains("proofstorm up FILE --name qa   create it"));
+    }
+
+    #[test]
+    fn one_component_shows_its_address_build_and_notes() {
+        let mut lnd = candidate("alice", "lightning", "lnd", "lnd-master");
+        lnd["details"]["repository"] = json!("https://github.com/lightningnetwork/lnd.git");
+        lnd["details"]["source_commit"] = json!("59dd7908b33710b511c960d848ecb24c47916c3a");
+        lnd["details"]["unverified_native_overrides"] = json!(["-one=1", "-two"]);
+        let value = json!({"cell": {"name": "qa"}, "component": lnd,
+            "status": {"ready": true, "ports": {"p2p": 9735, "rpc": 10009}},
+            "usage_notes": ["Invoke lncli through component_exec_live, not component_forensics."]});
+        assert_eq!(
+            component(&value, &plain()),
+            [
+                "  alice  ● ready · lnd candidate lnd-master",
+                "",
+                "  Address       alice:9735  p2p",
+                "                alice:10009  rpc",
+                "  Treated as    lnd 0.21.3-beta",
+                "  Source        https://github.com/lightningnetwork/lnd.git",
+                "  Commit        59dd7908b33710b511c960d848ecb24c47916c3a",
+                "  Extra flags   -one=1  unverified",
+                "                -two  unverified",
+                "",
+                "  How to use it",
+                "  · Invoke lncli through proofstorm exec, not component_forensics.",
+                "    Names like component_logs are tools agents use.",
+                "",
+                "  Next  proofstorm exec qa alice --public-output -- COMMAND   run a command in it",
+                "        proofstorm status qa                                  the whole cell",
+                "",
+            ]
+            .join("\n")
+        );
+        let waiting = component(
+            &json!({"cell": {"name": "qa"}, "component": build("m", "mint", "cdk", "0.18.3"),
+                "status": {"ready": false, "conditions": [{"condition_type": "dependencies_ready",
+                    "state": "false", "reason": "dependencies_unsatisfied", "message": "Waiting for alice"}]}}),
+            &plain(),
+        );
+        assert!(
+            waiting.starts_with("  m  ● waiting for alice · cdk 0.18.3\n"),
+            "{waiting}"
+        );
+    }
+
     #[test]
     fn a_blocked_cell_shows_only_what_needs_attention() {
         let value = json!({"cell": {"name": "demo"}, "runtime": {"phase": "blocked",
@@ -566,7 +841,7 @@ mod tests {
     #[test]
     fn long_name_lists_end_with_a_count() {
         let ids: Vec<String> = (1..=12).map(|i| format!("wallet-cdk-{i}")).collect();
-        let shown = names(&ids, Paint { color: false });
+        let shown = names(&ids, NAMES_WIDTH, Paint { color: false });
         assert!(
             shown.ends_with(" more") && shown.chars().count() <= NAMES_WIDTH + 2,
             "{shown}"

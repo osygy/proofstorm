@@ -112,18 +112,20 @@ fn bundled_cli(resources: &Path) -> Option<PathBuf> {
     None
 }
 
+fn path_cli(harness: super::Harness) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(harness.name()))
+        .find(|p| executable(p))
+}
+
 pub fn detect(project: &Path, cli: bool) -> Result<LaunchPlan> {
     ensure!(
         cli || cfg!(target_os = "macos"),
         "native Codex launch currently supports macOS; omit --desktop to use the CLI"
     );
     let apps = super::desktop::bundles(super::Harness::Codex);
-    let path_cli = std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("codex"))
-            .find(|p| executable(p))
-    });
+    let path_cli = path_cli(super::Harness::Codex);
     let bundled = codex_desktop(apps, path_cli.as_deref());
     let executable = if cli { path_cli.or_else(|| bundled.as_ref().map(|(_, cli)| cli.clone())) }
         else { bundled.as_ref().map(|(_, cli)| cli.clone()) }
@@ -212,6 +214,35 @@ pub fn installed(harness: super::Harness) -> bool {
         .any(|app| app.join("Contents/Info.plist").is_file())
 }
 
+/// Whether an agent is there to read a project's configuration. Writing it needs
+/// none, but an installed one must be able to use it: `OpenCode` 1.x cannot.
+pub(super) fn can_read(harness: super::Harness, project: &Path) -> Result<bool> {
+    readable(
+        installed(harness),
+        path_cli(harness).is_some(),
+        // Codex reads the same file in every version.
+        harness == super::Harness::Codex,
+        |cli| detect_for(harness, project, cli).map(drop),
+    )
+}
+
+pub(super) fn readable(
+    app: bool,
+    cli: bool,
+    any_version: bool,
+    check: impl Fn(bool) -> Result<()>,
+) -> Result<bool> {
+    if any_version || !(app || cli) {
+        return Ok(app || cli);
+    }
+    // Either one is enough. Report the CLI's problem unless only the app is there.
+    match (app.then(|| check(false)), cli.then(|| check(true))) {
+        (Some(Ok(())), _) | (_, Some(Ok(()))) => Ok(true),
+        (_, Some(Err(error))) | (Some(Err(error)), None) => Err(error),
+        (None, None) => Ok(false),
+    }
+}
+
 /// Select the terminal interface when `cli` is true, otherwise the native app.
 pub fn detect_for(harness: super::Harness, project: &Path, cli: bool) -> Result<LaunchPlan> {
     if harness == super::Harness::Codex {
@@ -220,18 +251,12 @@ pub fn detect_for(harness: super::Harness, project: &Path, cli: bool) -> Result<
     if !cli {
         return super::desktop::detect(harness, project);
     }
-    let executable = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join(harness.name()))
-        .find(|p| executable(p))
-        .with_context(|| {
-            format!(
-                "{} CLI is not installed or is not on PATH; install it before connecting",
-                harness.name()
-            )
-        })?;
+    let executable = path_cli(harness).with_context(|| {
+        format!(
+            "{} CLI is not installed or is not on PATH; install it before opening it",
+            harness.name()
+        )
+    })?;
     let version = capture(&executable, &["--version"])?;
     supported_version(harness, &version)?;
     let help = capture(&executable, &["--help"])?;

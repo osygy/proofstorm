@@ -48,6 +48,7 @@ mod tests {
             // A long agent ID makes twenty entries outgrow one response.
             principal_id: "a".repeat(600),
             components: vec!["wallet".into()],
+            command: None,
         }
     }
 

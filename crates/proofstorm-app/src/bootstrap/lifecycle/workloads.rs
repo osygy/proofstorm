@@ -734,7 +734,7 @@ mod tests {
         ] {
             assert!(idle(&json!({"status":{"phase":phase}})));
         }
-        for phase in ["Pending", "Running", "building", "pushing"] {
+        for phase in ["Pending", "Running", "building"] {
             assert!(!idle(&json!({"status":{"phase":phase}})));
         }
         assert!(!idle(&json!({})));

@@ -85,6 +85,7 @@ pub enum Action {
     },
     Status {
         name: String,
+        component: Option<String>,
         after: u64,
     },
     Environment {

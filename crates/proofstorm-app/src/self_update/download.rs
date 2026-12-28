@@ -8,13 +8,19 @@ pub(super) trait Download {
     async fn asset(&self, asset: &Asset, path: &Path, cancel: &mut Cancellation) -> Result<()>;
 }
 
+/// How long a transfer may go without receiving anything. A slow connection
+/// isn't a failed one, so only a stall ends a download early.
+const STALL: Duration = Duration::from_secs(30);
+/// Ends a release download that only trickles.
+const ASSET_SECONDS: u64 = 1800;
+
 pub struct Http(reqwest::Client);
 impl Http {
     pub fn new() -> Result<Self> {
         Ok(Self(
             reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(180))
+                .read_timeout(STALL)
                 .user_agent(concat!("proofstorm/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
                     if allowed_redirect(attempt.url(), attempt.previous().len()) {
@@ -86,7 +92,7 @@ impl Download for Http {
     }
     async fn asset(&self, asset: &Asset, path: &Path, cancel: &mut Cancellation) -> Result<()> {
         let fetch = async {
-            let mut response = self.get(&asset.url, 180).await?;
+            let mut response = self.get(&asset.url, ASSET_SECONDS).await?;
             ensure!(
                 response.content_length().is_none_or(|n| n == asset.bytes),
                 "asset content length differs from release metadata"
@@ -139,6 +145,58 @@ mod tests {
             let url = format!("https://{host}/asset").parse().unwrap();
             assert!(allowed_redirect(&url, 4));
             assert!(!allowed_redirect(&url, 5));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_download_finishes_and_a_stalled_one_ends() {
+        let stall = Duration::from_secs(1);
+        // Seven bytes 300 ms apart take longer in all than a stall may.
+        for (sent, success) in [(7, true), (3, false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let asset = Asset {
+                name: "asset".into(),
+                url: format!("http://{}/asset", listener.local_addr().unwrap()),
+                bytes: 7,
+                sha256: format!("{:x}", Sha256::digest(b"payload")),
+            };
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n")
+                    .await
+                    .unwrap();
+                for byte in &b"payload"[..sent] {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    socket.write_all(&[*byte]).await.unwrap();
+                }
+                // Hold the connection open: a stall, not a disconnect.
+                std::future::pending::<()>().await;
+            });
+            let root = tempfile::tempdir().unwrap();
+            let http = Http(
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .read_timeout(stall)
+                    .build()
+                    .unwrap(),
+            );
+            let result = tokio::time::timeout(
+                Duration::from_secs(20),
+                http.asset(
+                    &asset,
+                    &root.path().join("asset"),
+                    &mut Cancellation::new().unwrap(),
+                ),
+            )
+            .await
+            .expect("a stalled download must end");
+            assert_eq!(result.is_ok(), success, "{sent} bytes: {result:?}");
+            server.abort();
         }
     }
 

@@ -118,16 +118,6 @@
           "zmq_tx": 28335
         },
         "version": "31.2"
-      },
-      "ldk-payer": {
-        "backend_id": "ldk-server",
-        "component_id": "payer",
-        "kind": "lightning",
-        "ports": {
-          "p2p": 9735,
-          "rpc": 3536
-        },
-        "version": "0.1.0-50fe752"
       }
     },
     "operation_admission": [
@@ -190,12 +180,6 @@
         "id": "ldk-chain",
         "kind": "chain_backend",
         "to": "chain"
-      },
-      {
-        "from": "ldk",
-        "id": "ldk-payer",
-        "kind": "lightning_peer",
-        "to": "payer"
       }
     ],
     "revision_digest": "sha256:b2-golden-revision",

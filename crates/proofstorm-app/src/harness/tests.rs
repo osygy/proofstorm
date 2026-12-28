@@ -345,6 +345,33 @@ fn agent_paths_detect_alternate_files_links_and_back_up_correct_filename() {
 }
 
 #[test]
+fn configuring_needs_no_agent_but_refuses_one_that_cannot_read_it() {
+    let check = |app_ok: bool, cli_ok: bool| {
+        move |cli: bool| {
+            anyhow::ensure!(if cli { cli_ok } else { app_ok }, "cli={cli}");
+            Ok(())
+        }
+    };
+    let unused = |_: bool| -> anyhow::Result<()> { panic!("nothing to check") };
+    assert!(!launch::readable(false, false, false, unused).unwrap());
+    assert!(!launch::readable(false, false, true, unused).unwrap());
+    // Codex reads the file in every version.
+    assert!(launch::readable(true, false, true, unused).unwrap());
+    // Either one is enough.
+    assert!(launch::readable(true, true, false, check(true, false)).unwrap());
+    assert!(launch::readable(true, true, false, check(false, true)).unwrap());
+    // One that is installed but too old is refused with its own reason.
+    for (app, cli, reason) in [
+        (true, false, "cli=false"),
+        (false, true, "cli=true"),
+        (true, true, "cli=true"),
+    ] {
+        let error = launch::readable(app, cli, false, check(false, false)).unwrap_err();
+        assert_eq!(error.to_string(), reason);
+    }
+}
+
+#[test]
 fn literal_paths_versions_and_terminal_quoting_fail_safe() {
     for (harness, marker) in [
         (Harness::Opencode, "{env:HOME}"),

@@ -210,7 +210,7 @@ impl Cells {
         let activity = operations
             .into_iter()
             .map(|operation| {
-                let mut activity = Activity::from(operation);
+                let mut activity = Activity::with_command(operation);
                 activity.components.retain(|component| {
                     revision.is_some_and(|r| r.cell.components.iter().any(|c| &c.id == component))
                 });
@@ -500,9 +500,7 @@ fn component_views(
                     ComponentView {
                         protocol_observation: status.and_then(|s| s.protocol_observation.clone()),
                         details: r.lock.entries.iter().find(|e| e.component_id == c.id).map(
-                            |entry| {
-                                component_details(entry, &c.config, status.is_some_and(|s| s.ready))
-                            },
+                            |entry| component_details(entry, c, status.is_some_and(|s| s.ready)),
                         ),
                         id: c.id.clone(),
                         kind: c.kind,
@@ -577,11 +575,12 @@ fn empty_runtime(state: ObservationState, error: Option<&str>) -> RuntimeObserva
 
 /// Embedded resources follow the component's authored configuration; their
 /// defaults are disabled, so an omitted field never shows an embedded backend.
-fn component_details(
+pub(crate) fn component_details(
     entry: &proofstorm_core::LockEntry,
-    config: &std::collections::BTreeMap<String, serde_json::Value>,
+    component: &proofstorm_core::ComponentSpec,
     observed: bool,
 ) -> ComponentDetails {
+    let config = &component.config;
     let embedded = proofstorm_core::default_catalog()
         .entries
         .iter()
@@ -613,23 +612,50 @@ fn component_details(
                 .collect()
         })
         .unwrap_or_default();
+    let (repository, source_commit) = match (&entry.source, &entry.build_provenance) {
+        (Some(source), _) => (Some(&source.repository), Some(&source.commit_sha)),
+        (None, Some(build)) => (Some(&build.repository), Some(&build.commit_sha)),
+        (None, None) => (None, None),
+    };
+    // Bitcoin Core arguments are flags, so they are shown with secret values
+    // masked; env and TOML values may hold secrets, so only their names are.
+    let arguments = proofstorm_core::native_settings::override_arguments(component);
     ComponentDetails {
         resolved_version: entry.version.clone(),
         observed_version: observed.then(|| entry.version.clone()),
         image: entry.image.clone(),
         adapter_version: entry.adapter_version.clone(),
-        source_commit: entry
+        source_commit: source_commit.cloned(),
+        repository: repository.cloned(),
+        candidate: entry
             .source
             .as_ref()
-            .map(|s| s.commit_sha.clone())
-            .or_else(|| {
-                entry
-                    .build_provenance
+            .map(|source| proofstorm_view::CandidateOrigin {
+                id: source.candidate_id.clone(),
+                base_version: source.base_version.clone(),
+                pull_request_url: Some(source.pull_request_url.clone())
+                    .filter(|url| !url.is_empty()),
+                upstream: source
+                    .provenance
                     .as_ref()
-                    .map(|p| p.commit_sha.clone())
+                    .map(|p| p.profile.repository.clone()),
+                platform: source.provenance.as_ref().map(|p| p.platform.clone()),
             }),
+        release_artifact: entry
+            .build_provenance
+            .as_ref()
+            .map(|p| p.artifact_url.clone()),
         embedded,
-        unverified_native_overrides: entry.unverified_native_overrides.clone(),
+        unverified_native_overrides: if entry.unverified_native_overrides.is_empty()
+            || arguments.is_empty()
+        {
+            entry.unverified_native_overrides.clone()
+        } else {
+            arguments
+                .iter()
+                .map(|arg| proofstorm_view::mask_secret(arg))
+                .collect()
+        },
     }
 }
 
@@ -641,6 +667,14 @@ fn layout_identity(instance: &proofstorm_core::CellInstance) -> String {
 mod canvas_tests {
     use super::*;
     use proofstorm_core::{ComponentKind, LockEntry};
+
+    fn spec(implementation: &str, config: &serde_json::Value) -> proofstorm_core::ComponentSpec {
+        serde_json::from_value(serde_json::json!({
+            "id":"mint", "kind":"mint", "implementation":implementation,
+            "config_version":"test/v1", "control":"cell", "config":config
+        }))
+        .unwrap()
+    }
 
     fn lock(catalog_id: &str) -> LockEntry {
         serde_json::from_value(serde_json::json!({
@@ -656,9 +690,7 @@ mod canvas_tests {
 
     #[test]
     fn embedded_versions_never_inherit_parent_version() {
-        let config = |field: &str, value: &str| {
-            std::collections::BTreeMap::from([(field.to_owned(), serde_json::json!(value))])
-        };
+        let config = |field: &str, value: &str| spec("cdk", &serde_json::json!({field: value}));
         for (field, value, id, kind) in [
             (
                 "embedded_lightning",
@@ -682,9 +714,56 @@ mod canvas_tests {
             None
         );
         assert!(
-            component_details(&lock("cdk"), &std::collections::BTreeMap::new(), true)
+            component_details(&lock("cdk"), &spec("cdk", &serde_json::json!({})), true)
                 .embedded
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn candidate_details_carry_their_source_and_flag_values() {
+        let mut entry = lock("bitcoin-core");
+        entry.version = "candidate-shrincs-core".into();
+        entry.unverified_native_overrides = vec!["-testactivationheight".into()];
+        entry.source = Some(proofstorm_core::CandidateSource {
+            candidate_id: "shrincs-core".into(),
+            pull_request_url: String::new(),
+            repository: "https://github.com/shrincsnet/bitcoin-dev.git".into(),
+            commit_sha: "52785a92f5cbfa7af4be66354b151d7717b0b38f".into(),
+            base_version: Some("32.1".into()),
+            provenance: None,
+        });
+        let chain = spec(
+            "bitcoin-core",
+            &serde_json::json!({"native_args": [
+                "-testactivationheight=p2mr@1",
+                "-testactivationheight=hashcover@1",
+                "-torpassword=secret"
+            ]}),
+        );
+        let details = component_details(&entry, &chain, true);
+        assert_eq!(
+            details.repository.as_deref(),
+            Some("https://github.com/shrincsnet/bitcoin-dev.git")
+        );
+        let candidate = details.candidate.unwrap();
+        assert_eq!(candidate.id, "shrincs-core");
+        assert_eq!(candidate.base_version.as_deref(), Some("32.1"));
+        assert_eq!(candidate.pull_request_url, None);
+        assert_eq!(
+            details.unverified_native_overrides,
+            [
+                "-testactivationheight=p2mr@1",
+                "-testactivationheight=hashcover@1",
+                "-torpassword=••••"
+            ]
+        );
+        // Env and TOML overrides keep only their names.
+        entry.unverified_native_overrides = vec!["MINT_EXTRA".into()];
+        assert_eq!(
+            component_details(&entry, &spec("cdk", &serde_json::json!({})), true)
+                .unverified_native_overrides,
+            ["MINT_EXTRA"]
         );
     }
 

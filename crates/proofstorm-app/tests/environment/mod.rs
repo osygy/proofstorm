@@ -343,6 +343,11 @@ async fn environment_reads_are_passive_scoped_and_credential_free() {
     );
     assert_eq!(item.activity.items[0].native_exit_code, Some(7));
     assert_eq!(item.activity.items[0].components, vec!["chain"]);
+    // The entry names the program; an argument that is not a plain
+    // subcommand stays out.
+    let command = item.activity.items[0].command.as_ref().unwrap();
+    assert_eq!(command.program.as_deref(), Some("bitcoin-cli"));
+    assert_eq!(command.summary, "");
     assert_eq!(
         item.agents
             .items

@@ -375,6 +375,8 @@ fn releases_that_change_k3s_advise_recreating_instead_of_setup() {
         saved.trim_start_matches("docker.io/rancher/k3s:")
     ));
     let same = follow_ups(&installation, Some(&home), &info, true, false);
+    // Both keep running the previous release's program (PS-83).
+    assert!(same[0].message.contains("MCP sessions") && same[0].message.contains(" connect "));
     assert!(same.iter().all(|action| {
         action
             .command

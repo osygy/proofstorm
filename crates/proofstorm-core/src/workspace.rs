@@ -24,6 +24,8 @@ pub const MAX_ACTIVE_TASKS: usize = 16;
 pub const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_SOURCE_FILES: usize = 512;
 pub const MAX_FILE_WRITE_BYTES: usize = 8192;
+/// Most raw text one log or file read returns, and the default.
+pub const MAX_READ_BYTES: u32 = 8192;
 pub const LOG_SEGMENT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -127,11 +129,20 @@ pub enum TaskRequest {
         #[serde(default)]
         after: Option<String>,
     },
-    /// Explicitly read raw task output; it can contain secrets. Returns the recent bounded tail.
+    /// Explicitly read raw task output; it can contain secrets. Also returns the task's phase and `exit_code`.
     Logs {
         task_id: String,
         #[serde(default)]
         stream: LogStream,
+        /// Byte to start from, counted from the task's first output. 0 reads
+        /// from the beginning; a previous `next_offset` reads what came after.
+        /// Omit for the latest output.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        /// Return at most this many bytes. Default and maximum 8192; heavily escaped text gives less.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 1, max = MAX_READ_BYTES))]
+        max_bytes: Option<u32>,
     },
 }
 
@@ -163,6 +174,10 @@ pub enum FileRequest {
         path: String,
         #[serde(default)]
         offset: u64,
+        /// Return at most this many bytes. Default and maximum 8192; heavily escaped text gives less.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 1, max = MAX_READ_BYTES))]
+        max_bytes: Option<u32>,
     },
     /// List a directory. Pass `next_after` as after for more entries.
     List {
@@ -201,6 +216,14 @@ impl WorkspaceRequest {
             Self::Capture(request) => request.validate(),
             Self::ReleaseCapture { capture_id } => validate_task_id(capture_id),
             Self::Task(TaskRequest::Start(start)) => start.validate(),
+            Self::Task(TaskRequest::Logs {
+                max_bytes: Some(max),
+                ..
+            })
+            | Self::File(FileRequest::Read {
+                max_bytes: Some(max),
+                ..
+            }) if !(1..=MAX_READ_BYTES).contains(max) => Err("max_bytes must be 1..=8192"),
             Self::Task(
                 TaskRequest::Status { task_id }
                 | TaskRequest::Stop { task_id }

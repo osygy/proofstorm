@@ -2111,24 +2111,12 @@ fn validate_candidate_update(
             (current.phase, candidate.phase),
             (
                 CandidateBuildPhase::Pending,
-                CandidateBuildPhase::Resolving
-                    | CandidateBuildPhase::Building
-                    | CandidateBuildPhase::Succeeded
-                    | CandidateBuildPhase::Failed
-                    | CandidateBuildPhase::Cancelled
-            ) | (
-                CandidateBuildPhase::Resolving,
                 CandidateBuildPhase::Building
+                    | CandidateBuildPhase::Succeeded
                     | CandidateBuildPhase::Failed
                     | CandidateBuildPhase::Cancelled
             ) | (
                 CandidateBuildPhase::Building,
-                CandidateBuildPhase::Pushing
-                    | CandidateBuildPhase::Succeeded
-                    | CandidateBuildPhase::Failed
-                    | CandidateBuildPhase::Cancelled
-            ) | (
-                CandidateBuildPhase::Pushing,
                 CandidateBuildPhase::Succeeded
                     | CandidateBuildPhase::Failed
                     | CandidateBuildPhase::Cancelled

@@ -235,10 +235,6 @@ fn validate_links(
 /// Which component kinds each link kind may join.
 fn compatible_kinds(link: &LinkSpec, from: ComponentKind, to: ComponentKind) -> bool {
     match link.kind {
-        LinkKind::BitcoinPeer => from == ComponentKind::Bitcoin && to == ComponentKind::Bitcoin,
-        LinkKind::LightningPeer => {
-            from == ComponentKind::Lightning && to == ComponentKind::Lightning
-        }
         LinkKind::ChainBackend => {
             matches!(
                 from,
@@ -873,7 +869,7 @@ mod tests {
             .flat_map(|from| {
                 (1..=8).map(move |offset| LinkSpec {
                     id: format!("peer-{from}-{offset}"),
-                    kind: LinkKind::BitcoinPeer,
+                    kind: LinkKind::NetworkPath,
                     from: format!("chain-{from:03}"),
                     to: format!("chain-{:03}", (from + offset) % 150),
                     binding: None,

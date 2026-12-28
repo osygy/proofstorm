@@ -50,6 +50,7 @@ pub async fn observe(
     updated.error_code = status.error_code;
     updated.error_message = status.message;
     updated.diagnostics = status.diagnostics;
+    updated.failure = status.failure;
     if updated == candidate {
         return Ok(candidate);
     }

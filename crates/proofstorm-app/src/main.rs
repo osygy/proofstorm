@@ -25,6 +25,17 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
+/// A cell's status with what each component runs.
+fn show_cell(
+    output: &mut cli_output::Output,
+    cells: &Cells,
+    view: &proofstorm_app::cell::CellView,
+) -> Result<()> {
+    let mut value = serde_json::to_value(view)?;
+    value["components"] = serde_json::to_value(cells.component_builds(view)?)?;
+    output.show(&value)
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "CLI command dispatch keeps argument-to-application mappings together"
@@ -257,10 +268,12 @@ async fn run() -> Result<()> {
         command,
         Command::Gui { .. } | Command::GuiStart { .. } | Command::GuiServe { .. } | Command::Stop
     ) {
-        let home = args
-            .home
-            .as_ref()
-            .context("GUI requires an installed --home; run setup first")?;
+        let home = args.home.as_ref().with_context(|| {
+            format!(
+                "GUI requires an installed --home; run {} setup",
+                proofstorm_app::command_name()
+            )
+        })?;
         anyhow::ensure!(
             args.context.is_none()
                 && args.kubeconfig.is_none()
@@ -321,10 +334,12 @@ async fn run() -> Result<()> {
         ..
     } = &command
     {
-        let home = args
-            .home
-            .as_ref()
-            .context("attachment requires an installed --home; run setup first")?;
+        let home = args.home.as_ref().with_context(|| {
+            format!(
+                "attachment requires an installed --home; run {} setup",
+                proofstorm_app::command_name()
+            )
+        })?;
         anyhow::ensure!(
             args.context.is_none()
                 && args.kubeconfig.is_none()
@@ -552,7 +567,10 @@ async fn run() -> Result<()> {
             cursor,
             *limit,
         )?;
-        let items: Vec<proofstorm_view::Activity> = items.into_iter().map(Into::into).collect();
+        let items: Vec<proofstorm_view::Activity> = items
+            .into_iter()
+            .map(proofstorm_view::Activity::with_command)
+            .collect();
         return output.show(&serde_json::json!({"items":items,"next_cursor":next_cursor}));
     }
     store
@@ -600,6 +618,10 @@ async fn run() -> Result<()> {
         } => {
             let spec = spec.context("cell spec was read before startup")?;
             let name = name.as_deref().unwrap_or(&spec.name);
+            if preview && !delete_data && delete_retained.is_empty() && cells.is_new(name)? {
+                output.show(&cells.preview_new(name, &spec)?)?;
+                return Ok(());
+            }
             if preview {
                 output.show(&cells.plan_edit(name, &spec, delete_data, &delete_retained)?)?;
                 return Ok(());
@@ -638,7 +660,7 @@ async fn run() -> Result<()> {
             if let Some(waited) = waited? {
                 view.runtime = Some(waited.status);
             }
-            output.show(&view)?;
+            show_cell(&mut output, &cells, &view)?;
             if wait != 0
                 && !view
                     .runtime
@@ -672,7 +694,15 @@ async fn run() -> Result<()> {
                 })
                 .await?,
         )?,
-        Command::Status { name, after } => output.show(&cells.inspect(&name, after).await?)?,
+        Command::Status {
+            name,
+            component: Some(component),
+            ..
+        } => output.show(&cells.component_report(&name, &component).await?)?,
+        Command::Status { name, after, .. } => {
+            let view = cells.inspect(&name, after).await?;
+            show_cell(&mut output, &cells, &view)?;
+        }
         Command::Sync { name, watch } => loop {
             if let Some(installation) = &environment.installation {
                 proofstorm_app::bootstrap::lifecycle::ensure_available(&installation.home)?;
@@ -681,7 +711,8 @@ async fn run() -> Result<()> {
             output.stop();
             output = cli_output::Output::new(args.json, "sync", Some("Syncing cell activity"));
             cells.sync(&name).await?;
-            output.show(&cells.inspect(&name, 0).await?)?;
+            let view = cells.inspect(&name, 0).await?;
+            show_cell(&mut output, &cells, &view)?;
             if !watch {
                 break;
             }

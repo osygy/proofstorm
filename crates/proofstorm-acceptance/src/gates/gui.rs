@@ -58,9 +58,18 @@ pub fn run(context: &GateContext) -> Result<()> {
             .prefix("gui project with spaces ")
             .tempdir_in(context.work())?;
         let project = project.path();
+        // Hold the usual port, unless another program already does.
+        let usual = std::net::TcpListener::bind("127.0.0.1:7867");
         let mut command = context.command(&["--json", "gui", "start", "--allow-development"])?;
         command.current_dir(project);
         let first = process::json(command, 240)?;
+        ensure!(
+            first["listen"] != "127.0.0.1:7867"
+                && first["busy_port"] == 7867
+                && context.cli(&["gui", "status"])?["busy_port"] == 7867,
+            "GUI did not say its usual port was busy"
+        );
+        drop(usual);
         let bytes = fs::read(&path)?;
         let record: Value = serde_json::from_slice(&bytes)?;
         ensure!(
@@ -187,9 +196,10 @@ pub fn run(context: &GateContext) -> Result<()> {
             "GUI did not move to the chosen address"
         );
         context.cli(&["gui", "stop"])?;
+        let kept = context.cli(&["gui", "start", "--allow-development"])?;
         ensure!(
-            context.cli(&["gui", "start", "--allow-development"])?["listen"] == listen.as_str(),
-            "chosen address not kept"
+            kept["listen"] == listen.as_str() && kept["busy_port"].is_null(),
+            "chosen address not kept, or reported as a busy port"
         );
         Ok(())
     })();
@@ -210,7 +220,7 @@ pub fn run(context: &GateContext) -> Result<()> {
     );
     context.record(
         "gui.json",
-        &json!({"passed":true,"http_and_lifecycle":true,"session_rotation":true,"viewer_any_host":true,"actions_local_only":true,"listen_kept":true,
+        &json!({"passed":true,"http_and_lifecycle":true,"session_rotation":true,"viewer_any_host":true,"actions_local_only":true,"listen_kept":true,"busy_port_reported":true,
         "browser_visual_test":"not_run","native_app_launch":"not_run","model_tool_call":false}),
     )
 }

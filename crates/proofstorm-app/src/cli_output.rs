@@ -90,6 +90,7 @@ impl Output {
                     .ok()
                     .and_then(|now| i64::try_from(now.as_secs()).ok())
                     .unwrap_or(0),
+                columns: columns_of(std::io::stdout()),
             };
             if self.welcome && self.command == "setup" && value["ready"] == true && art_fits() {
                 // The intro's READY line replaces the success line.
@@ -224,6 +225,8 @@ pub struct Finish {
     paint: Paint,
     /// Unix seconds, for "15 days ago".
     now: i64,
+    /// Terminal width, for wrapping paragraphs.
+    columns: usize,
 }
 
 impl Default for Finish {
@@ -233,6 +236,7 @@ impl Default for Finish {
             warnings: 0,
             paint: Paint { color: false },
             now: 0,
+            columns: 80,
         }
     }
 }
@@ -314,6 +318,17 @@ fn shared(value: &Value) -> String {
     }
 }
 
+/// Says so when the GUI took another port because its usual one was busy: a
+/// proxy or bookmark for the usual port won't reach it.
+fn busy_port(port: &Value, url: &str) -> Option<String> {
+    let port = port.as_u64()?;
+    let listen = url.strip_prefix("http://")?;
+    Some(format!(
+        "Port {port} was busy, so the GUI took another. To keep this one: {} gui start --listen {listen}",
+        proofstorm_app::command_name()
+    ))
+}
+
 fn config_summary(value: &Value, bin: &str) -> String {
     use std::fmt::Write;
     let mut text = String::new();
@@ -359,19 +374,24 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
         }
         "gui" if value["link"] == true => format!("{}\n", field(value, "url")),
         "gui" => format!(
-            "GUI {}: {}\n{}Stop the GUI: {bin} gui stop\n",
+            "GUI {}: {}\n{}{}Stop the GUI: {bin} gui stop\n",
             match value["browser"].as_str() {
                 Some("existing_tab_focused") => "focused",
                 Some("opened_default_browser") => "opened",
                 _ => "ready",
             },
             field(value, "url"),
+            busy_port(&value["busy_port"], field(value, "url"))
+                .map_or_else(String::new, |note| note + "\n"),
             shared(value)
         ),
         "gui-status" => {
             let mut text = format!("GUI {}.\n", field(value, "state"));
             if let Some(url) = value["url"].as_str() {
                 let _ = writeln!(text, "{url}");
+                if let Some(note) = busy_port(&value["busy_port"], url) {
+                    let _ = writeln!(text, "{note}");
+                }
             }
             text.push_str(&shared(value));
             text
@@ -393,7 +413,15 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
             if let Some(backup) = value["backup"].as_str() {
                 let _ = writeln!(text, "Backup: {backup}");
             }
-            text.push_str("Open a new agent session to load the tools.\n");
+            if value["agent_found"] == false {
+                let _ = writeln!(
+                    text,
+                    "Note: {} was not found on this machine. Install it, then open it in this project to load the tools.",
+                    field(value, "harness")
+                );
+            } else {
+                text.push_str("Open a new agent session to load the tools.\n");
+            }
             text
         }
         "init" => "Local permissions configured.\n".into(),
@@ -416,6 +444,8 @@ fn human(command: &str, value: &Value, finish: &Finish) -> String {
                 field(&value["cell"], "name")
             ),
         },
+        "up" if value["new_cell"].is_string() => cells::preview(value, finish),
+        "status" if value["component"].is_object() => cells::component(value, finish),
         "up" | "down" | "status" | "sync" if value.get("cell").is_some() => {
             cells::status(value, finish)
         }
@@ -495,7 +525,12 @@ fn setup_summary(value: &Value, bin: &str, finish: &Finish) -> String {
         return finish.success("Tools prepared; the runtime isn't started", "took")
             + &finish.next(&[(format!("{bin} setup"), "start the runtime")]);
     }
-    finish.success("Proofstorm is ready", "set up in") + &setup_next(bin, finish)
+    let restarting = if value["cells_may_restart"] == true {
+        "    Running cells may restart for about a minute while they pick up the new release.\n"
+    } else {
+        ""
+    };
+    finish.success("Proofstorm is ready", "set up in") + restarting + &setup_next(bin, finish)
 }
 
 fn setup_next(bin: &str, finish: &Finish) -> String {
@@ -509,7 +544,18 @@ fn setup_next(bin: &str, finish: &Finish) -> String {
 }
 
 fn runtime_summary(command: &str, value: &Value, bin: &str, finish: &Finish) -> String {
-    let gui = || finish.next(&[(format!("{bin} gui"), "open the browser GUI")]);
+    // Only when this start brought the GUI back.
+    let restored = value["gui_url"].as_str().map_or_else(String::new, |url| {
+        let mut text = format!(
+            "    {}\n",
+            finish.paint.dim(&format!("GUI is back at {url}"))
+        );
+        if let Some(note) = busy_port(&value["gui_busy_port"], url) {
+            let _ = writeln!(text, "    {note}");
+        }
+        text
+    });
+    let gui = || restored.clone() + &finish.next(&[(format!("{bin} gui"), "open the browser GUI")]);
     if command == "runtime-stop" {
         finish.success("Proofstorm stopped; cell data is kept", "stopped in")
             + &finish.next(&[(format!("{bin} start"), "resume")])
@@ -534,10 +580,11 @@ fn runtime_summary(command: &str, value: &Value, bin: &str, finish: &Finish) -> 
             paint.yellow("!"),
             paint.bold("Proofstorm is running, but some services aren't ready"),
             unready.join(", ")
-        ) + &finish.next(&[
-            (format!("{bin} ls"), "see which cells are affected"),
-            (format!("{bin} start"), "retry"),
-        ])
+        ) + &restored
+            + &finish.next(&[
+                (format!("{bin} ls"), "see which cells are affected"),
+                (format!("{bin} start"), "retry"),
+            ])
     }
 }
 
@@ -712,6 +759,31 @@ mod tests {
     }
 
     #[test]
+    fn ops_ls_names_what_ran_or_the_kind_of_operation() {
+        let exec = |id: &str, command: Value| {
+            json!({"id":id,"kind":"component_exec_live","phase":"succeeded","components":["alice"],
+                "native_exit_code":0,"cleanup_verified":true,"completed_at_unix":0,"command":command})
+        };
+        let listed = human(
+            "ops-list",
+            &json!({"items":[
+                exec("one", json!({"program":"lncli","summary":"getinfo"})),
+                exec("two", json!({"program":"sh","summary":""})),
+                {"id":"three","kind":"component_restart","phase":"succeeded","components":["alice"],"completed_at_unix":0},
+            ]}),
+        );
+        assert!(
+            listed.starts_with(
+                "  OPERATION   COMPONENT   COMMAND             RESULT        WHEN\n  \
+                 one         alice       lncli getinfo       ✓ succeeded   just now\n  \
+                 two         alice       sh                  ✓ succeeded   just now\n  \
+                 three       alice       component restart   ✓ succeeded   just now\n"
+            ),
+            "{listed}"
+        );
+    }
+
+    #[test]
     fn public_output_is_shown_and_private_output_is_only_counted() {
         // Every exec receipt carries private_output byte counts; only the mode
         // says whether the output itself was kept back.
@@ -872,6 +944,12 @@ mod tests {
             ),
             "\n  ✓ Proofstorm is ready · set up in 0.0s\n\n  Next  proofstorm gui                 open the browser GUI\n        proofstorm agent open claude   open it in Claude Code, Codex or OpenCode\n"
         );
+        // After an update, cells show as pending until they restart (PS-83).
+        let updated = human("setup", &json!({"ready":true,"cells_may_restart":true}));
+        assert!(
+            updated.contains("set up in 0.0s\n    Running cells may restart for about a minute"),
+            "{updated}"
+        );
         assert!(human("setup", &json!({"prepared":true})).contains("isn't started"));
         assert!(
             human(
@@ -881,6 +959,39 @@ mod tests {
             .starts_with("GUI ready:")
         );
         assert!(human("stop", &json!({"stopped":false})).contains("not running"));
+        let started = json!({"ready":true,"gui_running":true,"gui_url":"http://127.0.0.1:7867"});
+        assert!(
+            human("runtime-start", &started).contains("    GUI is back at http://127.0.0.1:7867\n")
+        );
+        assert!(!human("runtime-start", &json!({"ready":true})).contains("back at"));
+    }
+
+    #[test]
+    fn a_gui_off_its_usual_port_says_why_and_how_to_keep_the_port() {
+        let url = "http://127.0.0.1:50123";
+        let note = format!(
+            "Port 7867 was busy, so the GUI took another. To keep this one: {} gui start --listen 127.0.0.1:50123\n",
+            proofstorm_app::command_name()
+        );
+        for (command, value) in [
+            ("gui", json!({"url":url,"busy_port":7867})),
+            (
+                "gui-status",
+                json!({"state":"running","url":url,"busy_port":7867}),
+            ),
+            (
+                "runtime-start",
+                json!({"ready":true,"gui_url":url,"gui_busy_port":7867}),
+            ),
+        ] {
+            let text = human(command, &value);
+            assert!(text.contains(&note), "{command}: {text}");
+        }
+        let usual = json!({"url":"http://127.0.0.1:7867","busy_port":null});
+        assert!(!human("gui", &usual).contains("busy"));
+        // Scripts read only the link.
+        let link = json!({"link":true,"url":url,"busy_port":7867});
+        assert_eq!(human("gui", &link), format!("{url}\n"));
     }
 
     #[test]
@@ -895,6 +1006,16 @@ mod tests {
             &json!({"changes_applied":false,"attachment":{"project":"/project","entry":{"command":"/bin/mcp"}}}),
         );
         assert!(preview.contains("changes applied: false") && preview.contains("/bin/mcp"));
+    }
+    #[test]
+    fn configuring_a_missing_agent_says_it_was_not_found() {
+        let mut attached = json!({"attached":true,"harness":"claude","config":"/project/.mcp.json","agent_found":true});
+        let found = human("attach", &attached);
+        assert!(found.contains("Open a new agent session") && !found.contains("not found"));
+        attached["agent_found"] = json!(false);
+        let missing = human("attach", &attached);
+        assert!(missing.contains("Config: /project/.mcp.json"));
+        assert!(missing.contains("claude was not found on this machine"));
     }
     #[test]
     fn gui_link_prints_only_the_link_and_says_when_others_can_view() {

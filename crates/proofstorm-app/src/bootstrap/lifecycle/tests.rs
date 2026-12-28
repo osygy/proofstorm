@@ -10,6 +10,7 @@ fn journal(installation: &Installation, phase: Phase) -> Journal {
         workloads_stopped: false,
         tools_running: true,
         addresses: BTreeMap::new(),
+        gui: false,
     }
 }
 
@@ -92,11 +93,11 @@ fn addresses_are_read_from_the_runtime_network_only() {
 }
 
 #[test]
-fn journals_written_before_address_pinning_still_load() {
+fn journals_from_earlier_releases_still_load() {
     let journal: Journal = serde_json::from_value(json!({"format_version": 1, "installation_id": "a",
         "phase": "stopped", "controller": null, "workloads": null, "workloads_stopped": true, "tools_running": false}))
     .unwrap();
-    assert!(journal.addresses.is_empty());
+    assert!(journal.addresses.is_empty() && !journal.gui);
 }
 
 #[tokio::test]
@@ -168,4 +169,33 @@ fn a_stopped_runtime_is_only_told_to_start() {
             "{phase:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_gui_stopped_while_the_runtime_is_stopped_stays_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let installation = Installation::initialize(&root.path().join("home"), None, None).unwrap();
+    let home = &installation.home;
+    let recorded = || read(home).unwrap().unwrap();
+    for phase in [Phase::Stopping, Phase::Stopped, Phase::Starting] {
+        let mut record = journal(&installation, phase);
+        record.gui = true;
+        save(home, &record).unwrap();
+        // The transition's own shutdown keeps the GUI for the next start.
+        crate::gui::shut_down(home).await.unwrap();
+        assert!(recorded().gui);
+        // A transition under way would save its own copy, so the user retries.
+        let transition = Installation::lock(home).unwrap();
+        assert!(crate::gui::stop(home).await.is_err());
+        assert!(recorded().gui);
+        drop(transition);
+        crate::gui::stop(home).await.unwrap();
+        assert!(!recorded().gui && recorded().phase == phase && recorded().tools_running);
+    }
+    // Without a saved GUI, or a stopped runtime, there is nothing to change.
+    let _held = Installation::lock(home).unwrap();
+    crate::gui::stop(home).await.unwrap();
+    fs::remove_file(home.join(JOURNAL)).unwrap();
+    crate::gui::stop(home).await.unwrap();
+    assert!(read(home).unwrap().is_none());
 }

@@ -190,8 +190,6 @@ pub struct ComponentSpec {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum LinkKind {
-    BitcoinPeer,
-    LightningPeer,
     ChainBackend,
     ArkBackend,
     SparkBackend,
@@ -203,13 +201,10 @@ pub enum LinkKind {
 
 impl LinkKind {
     /// Backend links point at a component this one depends on and carry a
-    /// typed binding; peer and network-path links do neither.
+    /// typed binding; network-path links do neither.
     #[must_use]
     pub const fn is_backend(self) -> bool {
-        !matches!(
-            self,
-            Self::BitcoinPeer | Self::LightningPeer | Self::NetworkPath
-        )
+        !matches!(self, Self::NetworkPath)
     }
 }
 

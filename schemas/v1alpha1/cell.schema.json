@@ -338,8 +338,6 @@
     },
     "LinkKind": {
       "enum": [
-        "bitcoin_peer",
-        "lightning_peer",
         "chain_backend",
         "ark_backend",
         "spark_backend",

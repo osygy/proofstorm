@@ -147,10 +147,11 @@ mod tests {
     #[test]
     fn publication_order_and_prerelease_flags_cannot_advance_the_window() {
         let releases: Vec<Release> = serde_json::from_value(json!([
-            {"tag_name":"v0.22.0-beta","draft":true,"prerelease":false},
-            {"tag_name":"v0.22.0-beta","draft":false,"prerelease":true},
-            {"tag_name":"v0.23.0-beta.rc1","draft":false,"prerelease":false},
+            {"tag_name":"v0.23.0-beta","draft":true,"prerelease":false},
+            {"tag_name":"v0.23.0-beta","draft":false,"prerelease":true},
+            {"tag_name":"v0.24.0-beta.rc1","draft":false,"prerelease":false},
             {"tag_name":"v0.19.3-beta","draft":false,"prerelease":false},
+            {"tag_name":"v0.22.0-beta","draft":false,"prerelease":false},
             {"tag_name":"v0.21.8-beta","draft":false,"prerelease":false},
             {"tag_name":"v0.20.8-beta","draft":false,"prerelease":false}
         ]))
@@ -158,7 +159,7 @@ mod tests {
         let result = proposal("lnd", &releases, default_catalog());
         assert_eq!(
             result["proposed_versions"],
-            json!(["0.21.8-beta", "0.20.8-beta", "0.19.3-beta"])
+            json!(["0.22.0-beta", "0.21.8-beta", "0.20.8-beta"])
         );
         assert_eq!(result["qualify"], json!([]));
         assert_eq!(result["retire_after_qualification"], json!([]));

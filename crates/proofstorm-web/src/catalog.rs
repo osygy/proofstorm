@@ -180,7 +180,7 @@ fn CatalogRow(entry: Value, expanded: RwSignal<BTreeSet<String>>) -> impl IntoVi
 }
 
 #[component]
-fn CopyText(text: String, label: &'static str) -> impl IntoView {
+pub(crate) fn CopyText(text: String, label: &'static str) -> impl IntoView {
     let text = StoredValue::new(text);
     let status = RwSignal::new(String::new());
     view! {
@@ -238,39 +238,49 @@ fn BuildPanel() -> impl IntoView {
         }
     });
     let _interval = StoredValue::new_local(interval);
+    let ids = Memo::new(move |_| {
+        page.with(|page| {
+            items(page.as_ref())
+                .iter()
+                .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+    });
+    let next = Memo::new(move |_| {
+        page.with(|page| page.as_ref()?["next_cursor"].as_str().map(str::to_owned))
+    });
     view! {
         <section class="catalog-panel" aria-label="Candidate builds"><h1>"Candidate builds"</h1><p>"Source builds and their recorded results. Only successful builds appear in Images. Runtime readiness and experiment results are separate evidence."</p>
             <div class="catalog-filters"><input class="search" aria-label="Search builds" placeholder="Search candidate, component or source…" on:input=move |ev| { cursor.set(None); search.set(event_target_value(&ev)); } />
-                <select aria-label="Build phase" on:change=move |ev| { cursor.set(None); phase.set(event_target_value(&ev)); }><option value="">"All phases"</option><option value="pending">"Pending"</option><option value="resolving">"Resolving"</option><option value="building">"Building"</option><option value="pushing">"Pushing"</option><option value="succeeded">"Succeeded"</option><option value="failed">"Failed"</option><option value="cancelled">"Cancelled"</option></select>
+                <select aria-label="Build phase" on:change=move |ev| { cursor.set(None); phase.set(event_target_value(&ev)); }><option value="">"All phases"</option><option value="pending">"Pending"</option><option value="building">"Building"</option><option value="succeeded">"Succeeded"</option><option value="failed">"Failed"</option><option value="cancelled">"Cancelled"</option></select>
                 <button on:click=move |_| { cursor.set(None); refresh.update(|n| *n = n.wrapping_add(1)); }>"Refresh"</button>
             </div>
             <Show when=move || loading.get() && page.with(Option::is_none)><p role="status">"Loading builds…"</p></Show>
             {move || error.get().map(|message| view! { <p class="notice warning" role="alert">{message}<button on:click=move |_| { cursor.set(None); refresh.update(|n| *n = n.wrapping_add(1)); }>"Restart search"</button></p> })}
-            {move || page.get().map(|page| {
-                let items = page["items"].as_array().cloned().unwrap_or_default();
-                let next = page["next_cursor"].as_str().map(str::to_owned);
-                let empty = items.is_empty();
-                view! {
-                    <div class="catalog-grid">{items.into_iter().map(|record| {
-                        let id = record["id"].as_str().unwrap_or_default().to_owned();
-                        let title = id.clone();
-                        let status = record["phase"].as_str().unwrap_or("Unknown").to_owned();
-                        let implementation = record["implementation"].as_str().unwrap_or_default().to_owned();
-                        let sha = record["commit_sha"].as_str().unwrap_or_default().to_owned();
-                        let message = record["message"].as_str().unwrap_or_default().to_owned();
-                        view! { <article class="catalog-card"><span class="catalog-origin candidate">{status}</span><h2>{title}</h2><p>{implementation}</p><p class="catalog-image">{sha}</p><p>{message}</p><CandidateDetails id /></article> }
-                    }).collect_view()}</div>
-                    <Show when=move || empty><p>"No matching builds in this page. Follow the next page if available."</p></Show>
-                    {next.map(|next| view! { <button on:click=move |_| cursor.set(Some(next.clone()))>"Next page"</button> })}
-                    <Show when=move || cursor.get().is_some()><button on:click=move |_| cursor.set(None)>"First page"</button></Show>
-                }
-            })}
+            // Keyed by build, so a refresh updates a card without closing its details.
+            <div class="catalog-grid"><For each=move || ids.get() key=|id| id.clone() children=move |id| {
+                let title = id.clone();
+                let wanted = id.clone();
+                let record = Memo::new(move |_| page.with(|page| items(page.as_ref()).iter().find(|item| item["id"] == wanted.as_str()).cloned().unwrap_or_default()));
+                let text = move |key: &'static str| move || record.with(|record| record[key].as_str().unwrap_or_default().to_owned());
+                view! { <article class="catalog-card"><span class="catalog-origin candidate">{text("phase")}</span><h2>{title}</h2><p>{text("implementation")}</p><p class="catalog-image">{text("commit_sha")}</p><p>{text("message")}</p><CandidateDetails id tick=refresh /></article> }
+            } /></div>
+            <Show when=move || page.with(Option::is_some) && ids.with(Vec::is_empty)><p>"No matching builds in this page. Follow the next page if available."</p></Show>
+            {move || next.get().map(|next| view! { <button on:click=move |_| cursor.set(Some(next.clone()))>"Next page"</button> })}
+            <Show when=move || cursor.get().is_some()><button on:click=move |_| cursor.set(None)>"First page"</button></Show>
         </section>
     }
 }
 
+fn items(page: Option<&Value>) -> &[Value] {
+    page.and_then(|page| page["items"].as_array())
+        .map_or(&[], Vec::as_slice)
+}
+
+/// `tick` counts the panel's refreshes; an open log follows them until the
+/// build finishes and its saved log replaces the live one.
 #[component]
-fn CandidateDetails(id: String) -> impl IntoView {
+fn CandidateDetails(id: String, #[prop(optional)] tick: Option<RwSignal<u64>>) -> impl IntoView {
     let id = StoredValue::new(id);
     let open = RwSignal::new(false);
     let path = RwSignal::new("/provenance".to_owned());
@@ -306,9 +316,23 @@ fn CandidateDetails(id: String) -> impl IntoView {
             }
         });
     });
+    Effect::new(move |_| {
+        let Some(tick) = tick else {
+            return;
+        };
+        tick.get();
+        let unfinished = page.with_untracked(|page| {
+            page.as_ref()
+                .is_none_or(|page| page["live"].as_bool().unwrap_or_default())
+        });
+        if open.get_untracked() && path.get_untracked() == "/diagnostics" && unfinished {
+            digest.set(None);
+            refresh.update(|n| *n = n.wrapping_add(1));
+        }
+    });
     view! {
         <button aria-expanded=move || open.get() on:click=move |_| open.update(|v| *v = !*v)>"Build details"</button>
-        <Show when=move || open.get()><select aria-label="Build evidence" on:change=move |ev| { digest.set(None); offset.set(0); page.set(None); path.set(event_target_value(&ev)); }><option value="/provenance">"Source and recipe"</option><option value="/diagnostics">"Retained build diagnostics"</option><option value="">"Complete build record"</option></select>
+        <Show when=move || open.get()><select aria-label="Build evidence" on:change=move |ev| { digest.set(None); offset.set(0); page.set(None); path.set(event_target_value(&ev)); }><option value="/provenance">"Source and recipe"</option><option value="/diagnostics">"Build logs"</option><option value="">"Complete build record"</option></select>
             <button on:click=move |_| { digest.set(None); offset.set(0); refresh.update(|n| *n = n.wrapping_add(1)); }>"Refresh evidence"</button>
             {move || error.get().map(|message| view! { <p class="notice warning" role="alert">{message}</p> })}
             {move || page.get().map(|value| {

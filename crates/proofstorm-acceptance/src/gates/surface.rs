@@ -56,7 +56,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         "catalog_config_schema_read",
         json!({"id":entry["id"],"version":entry["version"],"pointer":"/properties/fallback_fee"}),
     )?;
-    let create = json!({"name":NAME,"request_id":"surface-create","cell":{"api_version":"proofstorm/v1alpha1","name":NAME,"components":[component("chain"),component("peer")],"links":[{"id":"peering","kind":"bitcoin_peer","from":"chain","to":"peer"}]}});
+    let create = json!({"name":NAME,"request_id":"surface-create","cell":{"api_version":"proofstorm/v1alpha1","name":NAME,"components":[component("chain"),component("peer")],"links":[{"id":"peering","kind":"network_path","from":"chain","to":"peer"}]}});
     let preview = client.call("cell_plan", create.clone())?;
     let reviewed = cell::review(&mut client, &preview)?;
     ensure!(

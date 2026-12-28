@@ -9,8 +9,8 @@ pub(super) const COCO: &str = "44e5101cbea370132af6e68f88e01b47e39431c4";
 const NUTSHELL: &str = "18539020b4fa473ad8ad440e210720d2aaf8401a";
 /// The commit of Bitcoin Core's `v32.1` tag, the profile's baseline.
 const BITCOIN: &str = "f0de87f040621468b956f01f526a43a010310501";
-/// The commit of LND's `v0.21.8-beta` tag, the profile's baseline.
-const LND: &str = "59dd7908b33710b511c960d848ecb24c47916c3a";
+/// The commit of LND's `v0.22.0-beta` tag, the profile's baseline.
+const LND: &str = "116a9f6049b8d537ed6d0cfb04336501b7daf447";
 /// Upstream's release build tags (`make/release_flags.mk`), which the
 /// released image reports too.
 const LND_RELEASE_TAGS: &[&str] = &[
@@ -179,6 +179,12 @@ fn source_cases(context: &GateContext, client: &mut McpClient) -> Result<()> {
     ensure!(
         failed["phase"] == "failed" && failed["image"].is_null(),
         "missing source was not a build failure: {failed}"
+    );
+    ensure!(
+        failed["failure"]["container"] == "source"
+            && failed["failure"]["log_tail"].is_string()
+            && expect::string(&failed, "/message")?.starts_with("The source step failed"),
+        "failure is not a plain message with typed details: {failed}"
     );
     let catalog = client.call(
         "catalog_list",
@@ -538,6 +544,42 @@ fn lnd_version(context: &GateContext, namespace: &str, receipt: &Value) -> Resul
     Ok(())
 }
 
+/// A build that is still running answers log reads with its newest lines, and
+/// says so plainly before it has written any.
+fn live_logs(context: &GateContext, client: &mut McpClient, id: &str) -> Result<()> {
+    let uri = format!("proofstorm://candidate-build/{id}/logs");
+    for _ in 0..150 {
+        let response = client.response("resources/read", json!({"uri":uri}))?;
+        if let Some(error) = response.get("error") {
+            ensure!(
+                error["data"]["code"] == "candidate_logs_pending",
+                "running build refused a log read: {error}"
+            );
+        } else {
+            let page: Value =
+                serde_json::from_str(expect::string(&response, "/result/contents/0/text")?)?;
+            ensure!(
+                page["live"] == true && !expect::string(&page, "/text")?.is_empty(),
+                "running build returned no live log: {page}"
+            );
+            let receipt = client.call(
+                "candidate_wait",
+                json!({"candidate_id":id,"timeout_seconds":1}),
+            )?;
+            ensure!(
+                receipt["started_at_unix"].is_i64() && receipt["elapsed_seconds"].is_u64(),
+                "running build reports no progress: {receipt}"
+            );
+            return context.record(
+                &format!("{id}-live-logs.json"),
+                &json!({"page":page,"receipt":receipt}),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    anyhow::bail!("candidate {id} never showed a live log");
+}
+
 fn build(context: &GateContext, client: &mut McpClient, implementation: &str) -> Result<Value> {
     if implementation == "cocod-wallet" {
         source_cases(context, client)?;
@@ -565,6 +607,7 @@ fn build(context: &GateContext, client: &mut McpClient, implementation: &str) ->
     if implementation == "cocod-wallet" {
         active_build_drain(context, client)?;
     }
+    live_logs(context, client, &id)?;
     let receipt = wait(context, client, &id)?;
     ensure!(
         receipt["phase"] == "succeeded",

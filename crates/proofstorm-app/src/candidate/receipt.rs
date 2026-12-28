@@ -5,10 +5,7 @@ pub fn receipt(candidate: &CandidateBuild, timed_out: bool) -> CandidateBuildRec
     let next_tool = match candidate.phase {
         CandidateBuildPhase::Succeeded => "cell_plan",
         CandidateBuildPhase::Failed | CandidateBuildPhase::Cancelled => "none",
-        CandidateBuildPhase::Pending
-        | CandidateBuildPhase::Resolving
-        | CandidateBuildPhase::Building
-        | CandidateBuildPhase::Pushing => "candidate_wait",
+        CandidateBuildPhase::Pending | CandidateBuildPhase::Building => "candidate_wait",
     };
     let version = candidate.version.clone().unwrap_or_default();
     CandidateBuildReceipt {
@@ -31,9 +28,15 @@ pub fn receipt(candidate: &CandidateBuild, timed_out: bool) -> CandidateBuildRec
             .collect(),
         commit_sha: candidate.commit_sha.clone().unwrap_or_default(),
         phase: candidate.phase,
+        started_at_unix: candidate.started_at_unix,
+        elapsed_seconds: candidate.started_at_unix.map(|started| {
+            let end = candidate.completed_at_unix.unwrap_or_else(super::now_unix);
+            u64::try_from(end - started).unwrap_or(0)
+        }),
         image: candidate.image.clone(),
         error_code: candidate.error_code.clone(),
         message: candidate.error_message.clone(),
+        failure: candidate.failure.clone(),
         logs_resource_uri: format!("proofstorm://candidate-build/{}/logs", candidate.id),
         build_profile_notes: candidate.provenance.as_ref().map_or_else(
             || vec!["Legacy build: exact recipe evidence was not recorded.".into()],

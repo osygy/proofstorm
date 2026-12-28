@@ -5,6 +5,9 @@ use super::{Finish, cells::ago, screen::Paint};
 use serde_json::Value;
 use std::fmt::Write as _;
 
+/// Room for a command in `ops ls`; workspace calls name whole paths.
+const COMMAND_WIDTH: usize = 40;
+
 /// How an operation ended, as people read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mark {
@@ -182,6 +185,60 @@ fn output(receipt: &Value, paint: Paint) -> String {
     out
 }
 
+/// One `ops ls` row.
+struct Row {
+    id: String,
+    components: String,
+    command: String,
+    mark: Mark,
+    result: String,
+    when: String,
+}
+
+impl Row {
+    fn read(item: &Value, now: i64) -> Self {
+        let (mark, result) = outcome(item);
+        let components: Vec<&str> = item["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        Self {
+            id: field(item, "id"),
+            components: components.join(", "),
+            command: ran(item),
+            mark,
+            result,
+            when: item["completed_at_unix"]
+                .as_i64()
+                .or_else(|| item["accepted_at_unix"].as_i64())
+                .map_or_else(|| "—".into(), |at| ago(now, at)),
+        }
+    }
+}
+
+/// The program and subcommand an operation ran, never its arguments, or the
+/// kind of operation. `ops show` has the whole command.
+fn ran(item: &Value) -> String {
+    let command = &item["command"];
+    let words: Vec<String> = ["program", "summary"]
+        .iter()
+        .filter_map(|part| text(&command[*part]))
+        .collect();
+    if words.is_empty() {
+        return field(item, "kind").replace('_', " ");
+    }
+    let words = clean(&words.join(" "))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if words.chars().count() <= COMMAND_WIDTH {
+        return words;
+    }
+    words.chars().take(COMMAND_WIDTH - 1).collect::<String>() + "…"
+}
+
 /// `ops ls`.
 pub(super) fn list(value: &Value, finish: &Finish) -> String {
     let paint = finish.paint;
@@ -190,50 +247,42 @@ pub(super) fn list(value: &Value, finish: &Finish) -> String {
     if items.is_empty() {
         return format!("  {}\n", paint.bold("No recorded operations"));
     }
-    let rows: Vec<(String, String, Mark, String, String)> = items
+    let rows: Vec<Row> = items
         .iter()
-        .map(|item| {
-            let (mark, phrase) = outcome(item);
-            let components: Vec<&str> = item["components"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            let when = item["completed_at_unix"]
-                .as_i64()
-                .or_else(|| item["accepted_at_unix"].as_i64())
-                .map_or_else(|| "—".into(), |at| ago(finish.now, at));
-            (field(item, "id"), components.join(", "), mark, phrase, when)
-        })
+        .map(|item| Row::read(item, finish.now))
         .collect();
-    let width = |pick: fn(&(String, String, Mark, String, String)) -> &str, title: &str| {
+    let width = |pick: fn(&Row) -> &str, title: &str| {
         rows.iter()
             .map(|row| pick(row).chars().count())
             .max()
             .unwrap_or(0)
             .max(title.len())
     };
-    let id_width = width(|row| &row.0, "OPERATION");
-    let component_width = width(|row| &row.1, "COMPONENT");
-    let result_width = width(|row| &row.3, "RESULT") + 2;
+    let id_width = width(|row| &row.id, "OPERATION");
+    let component_width = width(|row| &row.components, "COMPONENT");
+    let command_width = width(|row| &row.command, "COMMAND");
+    let result_width = width(|row| &row.result, "RESULT") + 2;
     let mut out = format!(
         "  {}\n",
         paint.dim(&format!(
-            "{:id_width$}   {:component_width$}   {:result_width$}   WHEN",
-            "OPERATION", "COMPONENT", "RESULT"
+            "{:id_width$}   {:component_width$}   {:command_width$}   {:result_width$}   WHEN",
+            "OPERATION", "COMPONENT", "COMMAND", "RESULT"
         ))
     );
-    for (id, component, mark, phrase, when) in &rows {
-        let pad = " ".repeat(result_width - 2 - phrase.chars().count());
+    for row in &rows {
+        let pad = " ".repeat(result_width - 2 - row.result.chars().count());
         let _ = writeln!(
             out,
-            "  {id:id_width$}   {component:component_width$}   {} {phrase}{pad}   {}",
-            mark.icon(paint),
-            if when == "—" {
-                paint.dim(when)
+            "  {:id_width$}   {:component_width$}   {:command_width$}   {} {}{pad}   {}",
+            row.id,
+            row.components,
+            row.command,
+            row.mark.icon(paint),
+            row.result,
+            if row.when == "—" {
+                paint.dim(&row.when)
             } else {
-                when.clone()
+                row.when.clone()
             }
         );
     }

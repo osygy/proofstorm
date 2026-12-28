@@ -10,7 +10,7 @@ usage() {
 }
 
 install_prefix="${HOME:?HOME is required}/.local"
-install_version="0.1.0-alpha.20"
+install_version="0.1.0-alpha.21"
 artifact_dir=""
 archive_name=""
 allow_development=false
@@ -81,9 +81,10 @@ if [ -n "$artifact_dir" ]; then
 else
   release_url="https://github.com/osygy/proofstorm/releases/download/v$install_version"
   printf 'Downloading Proofstorm %s…\n' "$install_version" >&2
+  # Give up on a stall (under 1 KB/s for 30 seconds), not on a slow connection.
   download() {
     download_status=0
-    download_http=$(curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 --max-filesize 536870912 --silent --show-error --proto '=https' --proto-redir '=https' \
+    download_http=$(curl --fail --location --retry 3 --connect-timeout 15 --speed-limit 1000 --speed-time 30 --max-time 1800 --max-filesize 536870912 --silent --show-error --proto '=https' --proto-redir '=https' \
       "$release_url/$1" --output "$install_scratch/$2" --write-out '%{http_code}' 2> "$install_scratch/download-error") || download_status=$?
     [ "$download_status" -eq 0 ] && [ "$download_http" = 200 ]
   }

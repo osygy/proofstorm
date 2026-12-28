@@ -172,6 +172,7 @@ fn file_access_is_atomic_bounded_and_refuses_traversal() {
         &FileRequest::Read {
             path: "src/nested/script.sh".into(),
             offset: 0,
+            max_bytes: Some(1024),
         },
     )
     .unwrap();
@@ -182,6 +183,7 @@ fn file_access_is_atomic_bounded_and_refuses_traversal() {
         &FileRequest::Read {
             path: "src/nested/script.sh".into(),
             offset: 2048,
+            max_bytes: Some(1024),
         },
     )
     .unwrap();
@@ -264,6 +266,7 @@ fn file_read_pages_preserve_utf8_across_boundaries() {
         &FileRequest::Read {
             path: "src/unicode".into(),
             offset: 0,
+            max_bytes: Some(1024),
         },
     )
     .unwrap();
@@ -273,6 +276,7 @@ fn file_read_pages_preserve_utf8_across_boundaries() {
         &FileRequest::Read {
             path: "src/unicode".into(),
             offset: 1022,
+            max_bytes: Some(1024),
         },
     )
     .unwrap();

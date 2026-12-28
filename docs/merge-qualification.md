@@ -178,7 +178,7 @@ Failed, missing, duplicate, skipped or stale evidence cannot qualify a merge.
 - CLN uses the 26.06.10 security point release
   ([upstream release notes](https://github.com/ElementsProject/lightning/releases/tag/v26.06.10)).
   Historical release receipts for 26.06.9 and 26.06.7 are not evidence for 26.06.10.
-- LND uses 0.21.8-beta and 0.20.8-beta, which include the 0.21.6/0.20.7 MPTCP
+- LND uses 0.22.0-beta, 0.21.8-beta and 0.20.8-beta, which include the 0.21.6/0.20.7 MPTCP
   listener mitigation for CVE-2026-98432
   ([upstream release notes](https://github.com/lightningnetwork/lnd/releases/tag/v0.21.6-beta)).
 

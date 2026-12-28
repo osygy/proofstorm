@@ -7,6 +7,8 @@ use proofstorm_core::{
     CellOperation, ComponentConditionReason, ComponentConditionState, ComponentConditionType,
     ComponentKind, InstancePhase, LinkKind, OperationKind, OperationPhase,
 };
+mod command;
+pub use command::*;
 mod display;
 pub use display::*;
 mod navigation;
@@ -16,6 +18,22 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use telemetry::*;
+
+/// Whether a host name is `localhost` or a loopback address: the only names
+/// by which the GUI serves its launcher and connections.
+#[must_use]
+pub fn loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// The workspace a store uses unless told otherwise. The GUI leaves it out of
+/// its header: it names nothing the person chose.
+pub const DEFAULT_WORKSPACE: &str = "local-cell";
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -172,10 +190,32 @@ pub struct ComponentDetails {
     pub image: String,
     pub adapter_version: String,
     pub source_commit: Option<String>,
+    /// The repository the running build's source came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// Set when the component runs a candidate build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<CandidateOrigin>,
+    /// The upstream release artifact a catalog build was checked against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_artifact: Option<String>,
     pub embedded: Vec<EmbeddedResourceView>,
-    /// Native config overrides running unverified.
+    /// Native config overrides running unverified: Bitcoin Core arguments
+    /// with their values (password-like values masked); otherwise env names
+    /// or TOML paths, whose values may hold secrets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_native_overrides: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+/// Where a candidate build came from and what it is treated as.
+pub struct CandidateOrigin {
+    pub id: String,
+    /// The built-in release whose version rules apply to the candidate.
+    pub base_version: Option<String>,
+    pub pull_request_url: Option<String>,
+    /// The implementation's own repository, `owner/name`.
+    pub upstream: Option<String>,
+    pub platform: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 /// A logical resource sharing its parent component's process; it is not another workload.
@@ -327,10 +367,26 @@ pub struct Activity {
     pub cleanup_verified: Option<bool>,
     pub principal_id: String,
     pub components: Vec<String>,
+    /// What an exec ran, from its request; environment views and `storm ops ls` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandSummary>,
+}
+impl Activity {
+    /// The activity with a summary of the command it ran, for environment
+    /// views (the GUI).
+    #[must_use]
+    pub fn with_command(op: CellOperation) -> Self {
+        let command = command_summary(&op.request);
+        Self {
+            command,
+            ..Self::from(op)
+        }
+    }
 }
 impl From<CellOperation> for Activity {
     fn from(op: CellOperation) -> Self {
         Self {
+            command: None,
             revision_digest: op.revision_digest,
             native_exit_code: op
                 .artifact

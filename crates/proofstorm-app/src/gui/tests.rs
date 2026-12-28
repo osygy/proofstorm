@@ -102,6 +102,7 @@ async fn status_does_not_create_locks_or_remove_stale_records() {
         status(&installation.home).await.unwrap()["state"],
         "stopped"
     );
+    assert!(!wanted(&installation.home).unwrap());
     assert_eq!(files(), before);
     let record = Record {
         format_version: 1,
@@ -119,6 +120,8 @@ async fn status_does_not_create_locks_or_remove_stale_records() {
     let result = status(&installation.home).await.unwrap();
     assert_eq!(result["state"], "unresponsive");
     assert!(!result.to_string().contains(&record.token));
+    // A GUI that died without `gui stop` is one storm start brings back.
+    assert!(wanted(&installation.home).unwrap());
     assert_eq!(files(), before);
     assert_eq!(
         state::record(&installation.home, &installation.id)
@@ -736,6 +739,24 @@ fn project_links_roundtrip_paths_and_carry_no_credentials() {
     earlier.as_object_mut().unwrap().remove("address");
     let earlier: Record = serde_json::from_value(earlier).unwrap();
     assert_eq!(earlier.listen().to_string(), "127.0.0.1:1234");
+}
+
+#[test]
+fn only_a_gui_pushed_off_its_usual_port_reports_it_busy() {
+    let home = tempfile::tempdir().unwrap();
+    let at = |port: u16| -> Record {
+        serde_json::from_value(serde_json::json!({
+            "format_version":1,"installation_id":"fixture","instance":"a".repeat(32),
+            "token":"b".repeat(64),"executable":"/fixture/bin/proofstorm","pid":1,"port":port}))
+        .unwrap()
+    };
+    assert_eq!(state::busy_port(home.path(), &at(50123)), Some(7867));
+    assert_eq!(state::busy_port(home.path(), &at(7867)), None);
+    // Reserved, but not listening yet.
+    assert_eq!(state::busy_port(home.path(), &at(0)), None);
+    // The user chose this port.
+    state::choose_listen(home.path(), Some(at(50123).listen())).unwrap();
+    assert_eq!(state::busy_port(home.path(), &at(50123)), None);
 }
 
 #[test]

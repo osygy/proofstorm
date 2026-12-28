@@ -142,8 +142,9 @@ impl Installation {
     pub fn load(home: &Path) -> Result<Self> {
         let home = home.canonicalize().with_context(|| {
             format!(
-                "installation home {} is missing; run setup first",
-                home.display()
+                "installation home {} is missing; run {} setup",
+                home.display(),
+                crate::command_name()
             )
         })?;
         let path = home.join(MANIFEST);

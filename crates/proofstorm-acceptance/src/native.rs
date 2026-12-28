@@ -259,6 +259,32 @@ impl<'a> Session<'a> {
         unreachable!()
     }
 
+    /// Open a channel from an LND node once it has caught up with the chain.
+    /// LND 0.22 can report a confirmed balance before that, and refuses to open.
+    pub fn open_channel(
+        &mut self,
+        node: &str,
+        id: &str,
+        peer: &str,
+        local_sat: u64,
+        push_sat: u64,
+    ) -> Result<Value> {
+        self.poll(
+            node,
+            &format!("{id}-synced"),
+            &format!("{LND} getinfo"),
+            |info| Ok((info["synced_to_chain"] == true).then_some(())),
+        )?;
+        self.json(
+            node,
+            id,
+            &format!(
+                "{LND} openchannel --node_key={} --local_amt={local_sat} --push_amt={push_sat}",
+                quote(peer)
+            ),
+        )
+    }
+
     pub fn mine(&mut self, chain: &str, id: &str, count: u64) -> Result<()> {
         self.execute(chain, id, &format!(
             "set -eu; address=$({BITCOIN} getnewaddress); {BITCOIN} generatetoaddress {count} \"$address\" >/dev/null"
@@ -323,13 +349,12 @@ pub fn bootstrap(
             quote(pubkey)
         ),
     )?;
-    let opened = session.json(
+    let opened = session.open_channel(
         payer,
         &format!("{id}-open-channel"),
-        &format!(
-            "{LND} openchannel --node_key={} --local_amt={channel_sat} --push_amt={push_sat}",
-            quote(pubkey)
-        ),
+        pubkey,
+        channel_sat,
+        push_sat,
     )?;
     expect::string(&opened, "/funding_txid")?;
     session.mine(chain, &format!("{id}-confirm-channel"), 6)?;

@@ -50,27 +50,27 @@ recipes and existing unversioned receipt interpretation remain unchanged.
 
 The release inventory reviewed on 2026-09-16, with CDK refreshed on 2026-09-18,
 Lightning and CDK patches refreshed on 2026-10-19 and again on 2026-11-12, the
-Bitcoin window advanced to 32 on 2026-11-12, and the CDK support floor applied:
+Bitcoin window advanced to 32 on 2026-11-12, the LND window to 0.22 on 2026-12-22, and the CDK support floor applied:
 
 | Implementation | Release families to qualify/retain |
 | --- | --- |
 | Bitcoin Core | 32.1, 31.2, 30.4 |
 | Core Lightning | 26.06.10, 26.04.1, 25.12.1 |
-| LND | 0.21.8-beta, 0.20.8-beta, 0.19.3-beta |
+| LND | 0.22.0-beta, 0.21.8-beta, 0.20.8-beta |
 | Nutshell mint and wallet | 0.22.1, 0.21.0 |
 | CDK mint presets and CLI wallet | 0.18.3; add a second family when 0.19 qualifies |
 
 The catalog supports all three families in each window: Bitcoin Core 32.1
 (preferred), 31.2 and 30.4; CLN 26.06.10 (preferred), 26.04.1 and 25.12.1; and LND
-0.21.8-beta (preferred), 0.20.8-beta and 0.19.3-beta. CDK and Nutshell mints claim
+0.22.0-beta (preferred), 0.21.8-beta and 0.20.8-beta. CDK and Nutshell mints claim
 every supported LND and CLN family.
 
-LND 0.20 and 0.19 cannot run on Bitcoin Core 32. They detect Taproot from the
+LND 0.20 and older cannot run on Bitcoin Core 32. They detect Taproot from the
 `taproot` deployment in `getdeploymentinfo`, which Bitcoin Core 32 removed
 (bitcoin/bitcoin#26201, with no `-deprecatedrpc` switch), and refuse to start.
 LND 0.21 checks `script_flags` instead (lightningnetwork/lnd#10683, not backported).
 Those LND entries therefore declare only Bitcoin Core 31.2 and 30.4, the compat
-matrix records the two pairs as excluded, and qualification pairs each Lightning
+matrix records the 0.20 pair as excluded, and qualification pairs each Lightning
 release with the newest Bitcoin Core it declares.
 
 Bitcoin Core 32 also caps simultaneous RPC clients at 16 by default
@@ -89,6 +89,9 @@ A store test pins today's refusal.
 CLN 26.06.8, 26.06.9 and 26.06.10 are upstream security point releases.
 LND 0.21.6-beta and 0.20.7-beta disable MPTCP listeners by default as a
 mitigation for CVE-2026-98432; the LND patches have no database migrations.
+LND 0.22 opens channels only with peers that support anchors, and an invoice reads
+`ACCEPTED` until its HTLCs are final, then `SETTLED`. LND 0.19.3-beta left the
+window when 0.22 joined it; it is deprecated and retained for existing locks.
 Bitcoin Core 31.1, CLN 26.06.9 and 26.06.7, LND 0.21.4-beta, 0.21.3-beta,
 0.20.5-beta and 0.20.4-beta, and Redis 8.10.2 and 8.10.1 are deprecated and
 retained for existing locks. Mint compatibility lists are qualification
@@ -128,7 +131,7 @@ configuration interface and wallet are outside the support and qualification sco
 The `Component image qualification` workflow runs these builds and contracts on
 native Linux AMD64 and ARM64 runners when relevant pull requests change, or by
 manual dispatch. It also runs the Bitcoin/Lightning release pairings (18, less the
-two recorded LND exclusions) and the two Nutshell mint and wallet families on
+recorded LND 0.20 exclusion) and the two Nutshell mint and wallet families on
 Bitcoin Core 31.2 against every selected Lightning release,
 plus the CDK 0.18 wallet against both Nutshell mints with the preferred LND release.
 It saves exact image receipts, helper identity, version probes and structured

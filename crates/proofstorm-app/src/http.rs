@@ -128,7 +128,8 @@ async fn handle(
             &cells,
             request.uri().path(),
             request.uri().query().unwrap_or_default(),
-        )),
+        )
+        .await),
         "/v1/events" => Ok(event_stream(cells, events, telemetry, streams)),
         "/v1/system" => {
             if !can_observe(&cells) {
@@ -374,7 +375,7 @@ fn event_stream(
     response
 }
 
-fn catalog_route(cells: &Cells, path: &str, query: &str) -> Response<Body> {
+async fn catalog_route(cells: &Cells, path: &str, query: &str) -> Response<Body> {
     match path {
         "/v1/catalog" => read_response(crate::catalog::http_read(cells, query)),
         "/v1/candidates" => {
@@ -388,9 +389,19 @@ fn catalog_route(cells: &Cells, path: &str, query: &str) -> Response<Body> {
                 )
             }))
         }
-        _ => read_response(crate::catalog::http_selectors(query).and_then(|query| {
-            crate::candidate::read(&cells.store, &cells.workspace, &cells.principal, &query)
-        })),
+        _ => read_response(match crate::catalog::http_selectors(query) {
+            Ok(query) => {
+                crate::candidate::read_or_tail(
+                    Some(&cells.runtime),
+                    &cells.store,
+                    &cells.workspace,
+                    &cells.principal,
+                    &query,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        }),
     }
 }
 

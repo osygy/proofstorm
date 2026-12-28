@@ -14,7 +14,6 @@ fn cell() -> CellSpec {
         "name": "demo",
         "components": [
             component("chain", "bitcoin", "bitcoin-core"),
-            component("other-chain", "bitcoin", "bitcoin-core"),
             component("lnd", "lightning", "lnd"),
             component("cln", "lightning", "cln"),
             component("mint", "mint", "cdk"),
@@ -24,8 +23,7 @@ fn cell() -> CellSpec {
         "links": [
             link("lnd-chain", "chain_backend", "lnd", "chain"),
             link("cln-chain", "chain_backend", "cln", "chain"),
-            link("chains", "bitcoin_peer", "chain", "other-chain"),
-            link("lnd-cln", "lightning_peer", "lnd", "cln"),
+            link("lnd-cln", "network_path", "lnd", "cln"),
             link("mint-lnd", "payment_backend", "mint", "lnd"),
             {"id": "mint-db", "kind": "database_backend", "from": "mint", "to": "db",
                 "binding": {"type": "database", "role": "primary"}},
@@ -55,9 +53,9 @@ fn a_component_brings_all_its_endpoints_and_a_suffix_narrows_to_one() {
 }
 
 #[test]
-fn links_follow_dependencies_transitively_but_never_peers() {
+fn links_follow_dependencies_transitively_but_never_network_paths() {
     // mint → lnd → chain, and mint → db. Keycloak has nothing to connect; the
-    // CLN peer of LND and the chain's Bitcoin peer are not dependencies.
+    // CLN that LND only has a network path to is not a dependency.
     assert_eq!(
         selected(&["mint"], true),
         [

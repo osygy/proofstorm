@@ -170,3 +170,32 @@ fn a_stopped_runtime_is_only_told_to_start() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_gui_stopped_while_the_runtime_is_stopped_stays_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let installation = Installation::initialize(&root.path().join("home"), None, None).unwrap();
+    let home = &installation.home;
+    let recorded = || read(home).unwrap().unwrap();
+    for phase in [Phase::Stopping, Phase::Stopped, Phase::Starting] {
+        let mut record = journal(&installation, phase);
+        record.gui = true;
+        save(home, &record).unwrap();
+        // The transition's own shutdown keeps the GUI for the next start.
+        crate::gui::shut_down(home).await.unwrap();
+        assert!(recorded().gui);
+        // A transition under way would save its own copy, so the user retries.
+        let transition = Installation::lock(home).unwrap();
+        assert!(crate::gui::stop(home).await.is_err());
+        assert!(recorded().gui);
+        drop(transition);
+        crate::gui::stop(home).await.unwrap();
+        assert!(!recorded().gui && recorded().phase == phase && recorded().tools_running);
+    }
+    // Without a saved GUI, or a stopped runtime, there is nothing to change.
+    let _held = Installation::lock(home).unwrap();
+    crate::gui::stop(home).await.unwrap();
+    fs::remove_file(home.join(JOURNAL)).unwrap();
+    crate::gui::stop(home).await.unwrap();
+    assert!(read(home).unwrap().is_none());
+}

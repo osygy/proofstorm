@@ -4,7 +4,7 @@ mod tests;
 mod workloads;
 
 use super::{docker, process, teardown};
-use crate::installation::Installation;
+use crate::installation::{Installation, InstallationGuard};
 use crate::report::Report::{self, Detail, Plan, Step, Warning};
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{Flock, FlockArg};
@@ -71,6 +71,21 @@ fn save(home: &Path, journal: &Journal) -> Result<()> {
     process::save(&home.join(JOURNAL), &serde_json::to_vec(journal)?)?;
     File::open(home)?.sync_all()?;
     Ok(())
+}
+
+/// Keep the next start from bringing the GUI back. The returned lock holds off
+/// a transition, which would save its own copy of the record, until the caller
+/// has stopped the GUI. Nothing is locked when no record asks for the GUI.
+pub(crate) fn forget_gui(home: &Path) -> Result<Option<InstallationGuard>> {
+    if !read(home)?.is_some_and(|journal| journal.gui) {
+        return Ok(None);
+    }
+    let guard = Installation::lock(home)?;
+    if let Some(mut journal) = read(home)? {
+        journal.gui = false;
+        save(home, &journal)?;
+    }
+    Ok(Some(guard))
 }
 
 /// Checked by long-lived clients for each runtime call, not just at startup.
@@ -330,7 +345,7 @@ async fn transition(
     // Existing connection processes observe the marker and close their tunnels.
     let _access = exclusive(home, Instant::now() + window).await?;
     progress(Detail("Stopping GUI"));
-    crate::gui::stop(home).await?;
+    crate::gui::shut_down(home).await?;
     let result = if start {
         resume(&installation, &mut journal, window, progress).await
     } else {

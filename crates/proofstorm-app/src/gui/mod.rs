@@ -353,7 +353,15 @@ pub async fn status(home: &Path) -> Result<Value> {
         "url":started.then(|| record.url()),"listen":started.then(|| record.listen()),"busy_port":state::busy_port(home, &record)}))
 }
 
+/// Stop the GUI until the user starts it again, also when a stopped runtime
+/// would bring it back.
 pub async fn stop(home: &Path) -> Result<Value> {
+    let _installation = crate::bootstrap::lifecycle::forget_gui(home)?;
+    shut_down(home).await
+}
+
+/// End the GUI process without changing whether `storm start` brings it back.
+pub(crate) async fn shut_down(home: &Path) -> Result<Value> {
     let installation = Installation::load(home)?;
     let _control = state::lease(&installation.home, "gui-control-lock.sqlite3")?;
     let Some(record) = state::record(&installation.home, &installation.id)? else {

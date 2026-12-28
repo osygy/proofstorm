@@ -250,7 +250,7 @@ pub async fn run(home: &Path, expected_id: &str, progress: &dyn Fn(Report)) -> R
     save(&pending, &journal)?;
     if !journal.runtime_removed {
         progress(Detail("Stopping GUI"));
-        crate::gui::stop(home).await?;
+        crate::gui::shut_down(home).await?;
         let _state = Installation::lock_state(home, None, Duration::ZERO)?;
         ensure!(
             Installation::load(home)? == journal.previous,

@@ -206,12 +206,13 @@ pub fn run(context: &GateContext) -> Result<()> {
     let listen = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
         .to_string();
-    for cycle in 0..3 {
+    for cycle in 0..4 {
         eprintln!("Runtime suspension cycle {}...", cycle + 1);
         context.cli(&["gui", "start", "--allow-development", "--listen", &listen])?;
-        // A GUI the user stopped stays stopped; one that storm stop shut down returns.
-        let returns = cycle != 2;
-        if !returns {
+        // A GUI the user stopped, before or after storm stop, stays stopped;
+        // one that only storm stop shut down returns.
+        let returns = cycle < 2;
+        if cycle == 2 {
             context.cli(&["gui", "stop"])?;
         }
         // This asynchronous command must settle before services stop.
@@ -239,6 +240,9 @@ pub fn run(context: &GateContext) -> Result<()> {
             context.cli(&["gui", "status"])?["state"] == "stopped",
             "GUI still running"
         );
+        if cycle == 3 {
+            context.cli(&["gui", "stop"])?;
+        }
         let denied = client.call_error("cell_exec", json!({"name":"suspend-test","component":"chain","request_id":format!("denied-{cycle}"),"argv":["true"]}))?;
         ensure!(
             denied["data"]["code"] == "runtime_suspended",
@@ -367,7 +371,7 @@ pub fn run(context: &GateContext) -> Result<()> {
     }
     restart_notice(context)?;
     context.cli(&["rm", "suspend-test"])?;
-    context.record("runtime-lifecycle.json", &json!({"passed":true,"cycles":3,"persistent_mcp":true,
+    context.record("runtime-lifecycle.json", &json!({"passed":true,"cycles":4,"persistent_mcp":true,
         "wallet_and_chain_preserved":true,"stopped_component_preserved":true,"same_volumes_and_identities":true,
         "active_call_fence":true,"partial_start_retry":true,"stopped_containers_verified":true,
         "addresses_pinned":true,"reversed_start_order":true,"gui_restored":true,"setup_restart_notice":true}))

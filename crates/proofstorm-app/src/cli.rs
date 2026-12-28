@@ -165,7 +165,9 @@ enum Command {
         /// Execution deadline in seconds (1–300).
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=300))]
         timeout: u32,
-        /// Include stdout/stderr in the recorded result.
+        /// Show the command's output and keep it in the cell's activity and
+        /// exports. Off by default because output can hold secrets. With
+        /// --json it is at `artifact.content.stdout`.
         #[arg(long)]
         public_output: bool,
         /// Command and arguments.

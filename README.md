@@ -29,8 +29,9 @@ conflicts with an existing executable.
 
 Get the current public release from [proofstorm.com](https://proofstorm.com/).
 
-On **Linux x86-64**, install Docker Engine with Buildx and make sure
-`docker info` works as your normal user. Then:
+On **Linux x86-64**, install Docker Engine with Buildx. On a **Mac with Apple
+Silicon**, install Docker Desktop. Make sure `docker info` works as your normal
+user. Then:
 
 ```sh
 curl -fsSL https://proofstorm.com/install | sh
@@ -38,6 +39,14 @@ export PATH="$HOME/.local/bin:$PATH"
 storm setup
 storm doctor
 ```
+
+The installer checks the download against its published SHA-256 checksum. On a Mac,
+Gatekeeper doesn't check files downloaded with `curl`, and the binaries aren't
+signed or notarized by Apple yet.
+
+Every alpha is marked as a pre-release, so GitHub's "latest release" link doesn't
+lead to one. Pick a version from the
+[release list](https://github.com/osygy/proofstorm/releases) instead.
 
 From your desired directory, launch an installed, authenticated coding agent:
 
@@ -119,6 +128,20 @@ compatibility details.
 | Workspace | `workspace` | Custom scripts, files and services |
 
 
+### Candidate builds
+
+A candidate is a component built from source, to test a change before it's released.
+Bitcoin Core, LND, the CDK and Nutshell mints, and all three wallets can be built this
+way. Your coding agent does it; there's no `storm` command for it. For example:
+
+> Build LND from https://github.com/lightningnetwork/lnd/pull/NUMBER and add it to my
+> cell as a second node.
+
+The source can be a GitHub pull request, a release tag or a full commit hash. A commit
+can also come from a fork that shares the official project's history. A large build can
+take 20 minutes or more on an older machine. Compatibility rules come from a released
+version, so they're unverified for the candidate.
+
 ### Connecting nodes to each other
 
 Links wire a component to what it depends on, such as a mint to its Lightning node.
@@ -136,6 +159,14 @@ file, set both of these:
 
 - on the node: `"config": {"native_args": ["-addnode=chain:18444"]}`
 - on the cell: `"policy": {"allow": ["bitcoin.native_config_override"]}`
+
+### Spending Bitcoin and ecash
+
+- **Bitcoin Core starts with no wallet loaded.** Run `bitcoin-cli createwallet NAME`
+  before anything that needs one, such as `getnewaddress`.
+- **CDK and Nutshell mints charge an input fee.** `input_fee_ppk` defaults to 100, which
+  is 0.1 sat per proof spent, rounded up. So a melt usually costs about 1 sat more than
+  its `fee_paid`. Set `input_fee_ppk` to 0 on the mint when you need exact sums.
 
 ### Mint authentication
 
@@ -168,24 +199,25 @@ PostgreSQL independently of primary storage. Its issuance settings are
 Proofstorm doesn't size your cells. It sets generous ceilings, and you can move or remove
 each one. Caps use one shape, `{cpu, memory}: {request, limit}`, wherever they appear.
 
-A component's `resources` apply to its main container:
+A component's `resources` apply to its main container. In the cell file, which is JSON:
 
-```yaml
-components:
-  - id: wallet-nut
-    resources: { cpu: { limit: none }, memory: { limit: 2Gi } }
+```json
+"resources": {"cpu": {"limit": "none"}, "memory": {"limit": "2Gi"}}
 ```
 
 A cell's `policy.resources.defaults` covers what its components don't set. An optional
 `quota` caps the cell's totals; without one there's no quota.
 
-```yaml
-policy:
-  resources:
-    defaults:
-      cpu: { request: 100m }
-      memory: { request: 128Mi, limit: 512Mi }
-    quota: { cpu: "20", memory: 64Gi, pods: 500, volumes: 50 }
+```json
+"policy": {
+  "resources": {
+    "defaults": {
+      "cpu": {"request": "100m"},
+      "memory": {"request": "128Mi", "limit": "512Mi"}
+    },
+    "quota": {"cpu": "20", "memory": "64Gi", "pods": 500, "volumes": 50}
+  }
+}
 ```
 
 The quota counts every pod and volume claim in the cell's namespace: one pod per

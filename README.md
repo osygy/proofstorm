@@ -119,6 +119,24 @@ compatibility details.
 | Workspace | `workspace` | Custom scripts, files and services |
 
 
+### Connecting nodes to each other
+
+Links wire a component to what it depends on, such as a mint to its Lightning node.
+They don't connect Bitcoin or Lightning nodes to each other: use the nodes' own
+commands, with the component name as the host. The GUI shows the connections it finds.
+
+```sh
+bitcoin-cli addnode chain:18444 add
+lncli connect PUBKEY@cln:9735
+lightning-cli connect PUBKEY lnd 9735
+```
+
+Bitcoin Core forgets `addnode` when it restarts. To keep a connection in the cell
+file, set both of these:
+
+- on the node: `"config": {"native_args": ["-addnode=chain:18444"]}`
+- on the cell: `"policy": {"allow": ["bitcoin.native_config_override"]}`
+
 ### Mint authentication
 
 Enable CDK NUT-21/22 authentication with an `authentication_backend` link from

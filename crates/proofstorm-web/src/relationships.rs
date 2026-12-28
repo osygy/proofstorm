@@ -66,7 +66,6 @@ pub fn edges(cell: &EnvironmentCell, usage: Option<&CellUsage>, now: i64) -> Vec
             kind(&l.from) != Some(ComponentKind::Workspace)
                 && kind(&l.to) != Some(ComponentKind::Workspace)
                 && resource_parents.get(&l.to) != Some(&l.from)
-                && !matches!(l.kind, LinkKind::LightningPeer | LinkKind::BitcoinPeer)
                 && !matches!(
                     (kind(&l.from), kind(&l.to)),
                     (
@@ -401,7 +400,7 @@ mod tests {
         serde_json::from_value(json!({"id":"cell","layout_id":"cell:one","journal_read_at_unix":10,
             "runtime":{"state":"available","fetched_at_unix":10},
             "components":{"items":[component("alice","lightning"),component("bob","lightning"),component("wallet","wallet"),component("mint","mint")]},
-            "links":{"items":[{"id":"peer","from":"alice","to":"bob","kind":"lightning_peer"},{"id":"declared-wallet","from":"wallet","to":"mint","kind":"network_path"}]},
+            "links":{"items":[{"id":"peer","from":"alice","to":"bob","kind":"network_path"},{"id":"declared-wallet","from":"wallet","to":"mint","kind":"network_path"}]},
             "agents":{"items":[]},"activity":{"items":[]}})).unwrap()
     }
     fn balance(id: &str) -> ComponentBalance {

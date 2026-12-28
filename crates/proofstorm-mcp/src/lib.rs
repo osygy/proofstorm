@@ -61,7 +61,7 @@ use kube::{
 };
 use proofstorm_core::{
     CandidateBuild, Capability, CatalogResponse, CellInstanceStatus, CellOperation, CellSpec,
-    ComponentKind, InstancePhase, InventoryEntry, LinkKind, NetworkFaultBackend, OperationArtifact,
+    ComponentKind, InstancePhase, InventoryEntry, NetworkFaultBackend, OperationArtifact,
     OperationKind, OperationPhase, TeardownReceipt as CoreTeardownReceipt, ValidationIssue,
     digest_json, network_policy_fault_backend, validate_cell,
 };
@@ -1920,7 +1920,11 @@ fn topology_summary(cell: &CellSpec) -> TopologySummary {
     let mut warnings = Vec::new();
     if components.is_empty() {
         warnings.push("empty_topology: the cell contains no components".into());
-    } else if components.len() > 1 && links.is_empty() {
+    } else if components.len() > 1
+        && links.is_empty()
+        // Bitcoin nodes connect to each other natively, not through links.
+        && components.iter().any(|c| c.kind != ComponentKind::Bitcoin)
+    {
         warnings.push("disconnected_topology: multiple components have no links".into());
     }
     if backend_link_count != bound_backend_link_count {
@@ -1928,31 +1932,6 @@ fn topology_summary(cell: &CellSpec) -> TopologySummary {
             "unbound_backend_links: {bound_backend_link_count}/{backend_link_count} carry typed bindings"
         ));
     }
-    let payment_backends = links
-        .iter()
-        .filter(|link| link.kind == LinkKind::PaymentBackend)
-        .map(|link| link.to.as_str())
-        .collect::<BTreeSet<_>>();
-    let intermediary_lightning = components.iter().any(|component| {
-        component.kind == ComponentKind::Lightning
-            && !payment_backends.contains(component.id.as_str())
-    });
-    let direct_backend_peers = links
-        .iter()
-        .filter(|link| {
-            link.kind == LinkKind::LightningPeer
-                && payment_backends.contains(link.from.as_str())
-                && payment_backends.contains(link.to.as_str())
-        })
-        .map(|link| link.id.as_str())
-        .collect::<Vec<_>>();
-    if intermediary_lightning && !direct_backend_peers.is_empty() {
-        warnings.push(format!(
-            "direct_mint_backend_peer: link(s) {} bypass the available forwarding node; routing-fee experiments need backend <-> router <-> backend with no direct backend peer",
-            direct_backend_peers.iter().take(16).copied().collect::<Vec<_>>().join(",")
-        ));
-    }
-
     TopologySummary {
         component_count: u32::try_from(components.len()).unwrap_or(u32::MAX),
         link_count: u32::try_from(links.len()).unwrap_or(u32::MAX),
@@ -4094,35 +4073,6 @@ mod tests {
         let reordered = cell_validation_result(&authored);
         assert_eq!(first.component_ids, reordered.component_ids);
         assert_eq!(first_digest, topology_summary(&authored).topology_digest);
-    }
-
-    #[test]
-    fn topology_receipt_warns_when_a_direct_backend_link_bypasses_a_router() {
-        let authored = serde_json::from_value::<CellSpec>(serde_json::json!({
-            "api_version": API_VERSION,
-            "name": "routing-hazard",
-            "components": [
-                {"id":"mint-a","kind":"mint","implementation":"nutshell","version":"0.20.3","config_version":"nutshell-mint/0.20/v1","control":"target","config":{}},
-                {"id":"mint-b","kind":"mint","implementation":"nutshell","version":"0.20.3","config_version":"nutshell-mint/0.20/v1","control":"target","config":{}},
-                {"id":"backend-a","kind":"lightning","implementation":"lnd","version":"0.20","config_version":"lnd/0.20/v1","control":"cell","config":{}},
-                {"id":"backend-b","kind":"lightning","implementation":"cln","version":"26.06","config_version":"cln/26.06/v1","control":"cell","config":{}},
-                {"id":"router","kind":"lightning","implementation":"lnd","version":"0.20","config_version":"lnd/0.20/v1","control":"cell","config":{}}
-            ],
-            "links": [
-                {"id":"pay-a","kind":"payment_backend","from":"mint-a","to":"backend-a","binding":{"type":"payment","method":"bolt11","unit":"sat"}},
-                {"id":"pay-b","kind":"payment_backend","from":"mint-b","to":"backend-b","binding":{"type":"payment","method":"bolt11","unit":"sat"}},
-                {"id":"direct","kind":"lightning_peer","from":"backend-a","to":"backend-b"}
-            ],
-            "policy": {}
-        }))
-        .expect("typed cell");
-        let summary = topology_summary(&authored);
-        assert!(
-            summary
-                .warnings
-                .iter()
-                .any(|warning| warning.starts_with("direct_mint_backend_peer:"))
-        );
     }
 
     fn assert_optional_tracking(service: &ProofstormMcp) {

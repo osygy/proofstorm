@@ -383,7 +383,7 @@ async fn failed_patch_batches_leave_no_draft_or_preview_and_preserve_the_desired
         (json!([{"op":"remove_component", "id":"chain"}]), "cell_plan_invalid"),
         (json!([{"op":"update_component", "component":unknown_implementation}]), "cell_plan_invalid"),
         (json!([{"op":"set_policy", "policy":{"limits":{"max_components":1}}}]), "cell_plan_invalid"),
-        (json!([{"op":"remove_link", "id":"mint-chain"}, {"op":"add_link", "link":{"id":"mint-chain", "kind":"bitcoin_peer", "from":"mint", "to":"chain"}}]), "cell_plan_invalid"),
+        (json!([{"op":"remove_link", "id":"mint-chain"}, {"op":"add_link", "link":{"id":"mint-chain", "kind":"chain_backend", "from":"chain", "to":"mint", "network":"regtest"}}]), "cell_plan_invalid"),
     ].into_iter().enumerate() {
         let request_id = format!("invalid-{index}");
         let error = mcp.prepare_submission(request(json!({

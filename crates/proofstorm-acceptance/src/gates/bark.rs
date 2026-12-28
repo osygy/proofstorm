@@ -49,7 +49,6 @@ fn document() -> Result<Value> {
     ]);
     document["links"].as_array_mut().context("links")?.extend([
         json!({"id":"peer-chain","kind":"chain_backend","from":"peer","to":"chain","binding":{"type":"chain","network":"regtest"}}),
-        json!({"id":"cln-peer","kind":"lightning_peer","from":"cln","to":"peer"}),
     ]);
     document["policy"] = json!({"allow":["component.exec_live","component.control"],"limits":{"max_components":8,"max_links":16,"max_config_bytes":65536}});
     Ok(document)

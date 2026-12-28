@@ -18,7 +18,7 @@ fn component(id: &str) -> ComponentSpec {
 fn link(id: &str, to: &str) -> LinkSpec {
     LinkSpec {
         id: id.into(),
-        kind: LinkKind::BitcoinPeer,
+        kind: LinkKind::NetworkPath,
         from: "a".into(),
         to: to.into(),
         binding: None,

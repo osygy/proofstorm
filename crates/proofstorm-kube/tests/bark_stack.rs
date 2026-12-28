@@ -271,10 +271,10 @@ fn descriptors_and_bindings_are_checked_again_at_rendering() {
 }
 
 #[test]
-fn peer_and_network_links_do_not_become_backend_requirements() {
+fn network_links_do_not_become_backend_requirements() {
     use proofstorm_core::{ComponentKind, LinkKind, LinkSpec, TargetDescriptorContract};
     for (backend, kind) in [
-        ("cln-hold", LinkKind::LightningPeer),
+        ("cln-hold", LinkKind::NetworkPath),
         ("bark-server", LinkKind::NetworkPath),
     ] {
         let mut plan = bark::stack_plan(backend);

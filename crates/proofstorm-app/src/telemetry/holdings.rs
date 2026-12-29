@@ -15,7 +15,7 @@ pub(super) fn project(
             ("balance_sat", "Spendable"),
             ("reserved_sat", "Reserved"),
             ("pending_sat", "Pending"),
-            ("pending_spent_sat", "Pending spent"),
+            ("pending_spent_sat", MintHolding::HANDED_OUT),
         ],
         "cocod-wallet" => &[
             ("balance_sat", "Spendable"),
@@ -132,7 +132,7 @@ mod tests {
                 .iter()
                 .map(MintHolding::held_sat)
                 .sum::<u64>(),
-            24
+            30
         );
         assert!(
             !serde_json::to_string(&observation)

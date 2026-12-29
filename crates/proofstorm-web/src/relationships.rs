@@ -27,6 +27,33 @@ pub struct Edge {
     pub stale: bool,
     pub lane: usize,
 }
+impl Edge {
+    /// The same line without its amounts, which change far more often than
+    /// where lines run.
+    pub fn bare(&self) -> Self {
+        Self {
+            kind: match self.kind {
+                EdgeKind::Channel { .. } => EdgeKind::Channel {
+                    capacity: 0,
+                    local: 0,
+                    remote: 0,
+                    active: true,
+                },
+                EdgeKind::Holding { .. } => EdgeKind::Holding { sat: 0 },
+                EdgeKind::Declared => EdgeKind::Declared,
+                EdgeKind::BitcoinPeer => EdgeKind::BitcoinPeer,
+            },
+            stale: false,
+            ..self.clone()
+        }
+    }
+}
+pub fn channel_edge(channel: &str) -> String {
+    format!("channel:{channel}")
+}
+pub fn holding_edge(wallet: &str, mint: &str) -> String {
+    format!("holding:{wallet}:{mint}")
+}
 #[allow(
     clippy::too_many_lines,
     reason = "single projection reconciles declared links and two independently sampled relationship kinds"
@@ -204,7 +231,7 @@ pub fn edges(cell: &EnvironmentCell, usage: Option<&CellUsage>, now: i64) -> Vec
                     )
                 };
                 let edge = Edge {
-                    id: format!("channel:{}", channel.id()),
+                    id: channel_edge(channel.id()),
                     from,
                     to,
                     kind: EdgeKind::Channel {
@@ -239,27 +266,15 @@ pub fn edges(cell: &EnvironmentCell, usage: Option<&CellUsage>, now: i64) -> Vec
         if kind(&balance.component) == Some(ComponentKind::Wallet)
             && let Some(observation) = &balance.holdings
         {
-            let mut held = BTreeMap::<String, u64>::new();
-            for holding in &observation.mints {
-                if let Some(mint) = holding
-                    .mint
-                    .as_ref()
-                    .filter(|id| kind(id) == Some(ComponentKind::Mint))
-                {
-                    *held.entry(mint.clone()).or_default() = held
-                        .get(mint)
-                        .copied()
-                        .unwrap_or(0)
-                        .saturating_add(holding.held_sat());
-                }
-            }
             result.extend(
-                held.into_iter()
-                    .filter(|(_, sat)| *sat > 0)
+                observation
+                    .by_mint()
+                    .into_iter()
+                    .filter(|(mint, sat)| *sat > 0 && kind(mint) == Some(ComponentKind::Mint))
                     .map(|(mint, sat)| Edge {
-                        id: format!("holding:{}:{}", balance.component, mint),
+                        id: holding_edge(&balance.component, mint),
                         from: balance.component.clone(),
-                        to: mint,
+                        to: mint.into(),
                         kind: EdgeKind::Holding { sat },
                         stale: crate::model::observation_freshness(
                             observation.observed_at_unix,
@@ -336,6 +351,7 @@ mod tests {
             funding_outpoint: point.into(),
             peer_pubkey: peer.into(),
             active: true,
+            pending: false,
             capacity_msat: 100_000,
             local_msat: local,
             remote_msat: remote,
@@ -402,7 +418,7 @@ mod tests {
         assert!(
             result
                 .iter()
-                .any(|e| e.kind == EdgeKind::Holding { sat: 10 })
+                .any(|e| e.kind == EdgeKind::Holding { sat: 910 })
         );
         let first = result.iter().find(|e| e.id == "channel:point:0").unwrap();
         assert_eq!(first.from, "alice");
@@ -440,7 +456,23 @@ mod tests {
             .as_mut()
             .unwrap();
         held.error = None;
+        // A payment in progress keeps its line. A token handed out does not.
         held.mints[0].amounts.retain(|a| a.label == "Pending");
+        assert!(
+            edges(&cell(), Some(&usage), 10)
+                .iter()
+                .any(|e| e.kind == EdgeKind::Holding { sat: 900 })
+        );
+        let held = &mut usage
+            .balances
+            .iter_mut()
+            .find(|b| b.component == "wallet")
+            .unwrap()
+            .holdings
+            .as_mut()
+            .unwrap()
+            .mints[0];
+        held.amounts[0].label = "Pending spent".into();
         assert!(
             edges(&cell(), Some(&usage), 10)
                 .iter()

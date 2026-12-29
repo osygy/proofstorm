@@ -45,6 +45,13 @@ pub(super) fn outpoint(value: &str) -> Option<String> {
     (txid.len() == 64 && txid.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| format!("{}:{index}", txid.to_ascii_lowercase()))
 }
+/// Whether a channel lists unsettled payments. No list means none.
+fn in_flight(payments: &Value) -> Option<bool> {
+    if payments.is_null() {
+        return Some(false);
+    }
+    Some(!payments.as_array()?.is_empty())
+}
 fn lnd(c: &Value) -> Option<ObservedChannel> {
     checked(ObservedChannel {
         channel_id: None,
@@ -52,6 +59,7 @@ fn lnd(c: &Value) -> Option<ObservedChannel> {
         funding_outpoint: outpoint(c["channel_point"].as_str()?)?,
         peer_pubkey: pubkey(c["remote_pubkey"].as_str()?)?,
         active: c["active"].as_bool()?,
+        pending: in_flight(&c["pending_htlcs"])?,
         capacity_msat: integer(&c["capacity"])?.checked_mul(1000)?,
         local_msat: integer(&c["local_balance"])?.checked_mul(1000)?,
         remote_msat: integer(&c["remote_balance"])?.checked_mul(1000)?,
@@ -70,6 +78,7 @@ fn cln(c: &Value) -> Option<ObservedChannel> {
         ))?,
         peer_pubkey: pubkey(c["peer_id"].as_str()?)?,
         active: c["peer_connected"].as_bool()?,
+        pending: in_flight(&c["htlcs"])?,
         capacity_msat: capacity,
         local_msat: local,
         remote_msat: capacity.checked_sub(local)?,
@@ -123,6 +132,23 @@ mod tests {
         assert_eq!(result.channels.len(), 1);
         assert_eq!(result.channels[0].remote_msat, 3999);
         assert_eq!(result.channels[0].funding_outpoint, point);
+    }
+    #[test]
+    fn payments_in_flight_are_flagged_from_either_implementation() {
+        let peer = format!("02{}", "a".repeat(64));
+        let point = format!("{}:1", "b".repeat(64));
+        for (payments, pending) in [
+            (json!([]), false),
+            (Value::Null, false),
+            (json!([{"amount":"50000"}]), true),
+        ] {
+            let lnd = json!({"channels":[{"channel_point":point,"remote_pubkey":peer,"active":true,"capacity":"10","local_balance":"6","remote_balance":"3","pending_htlcs":payments}]});
+            let lnd = project("lnd", &json!({"identity_pubkey":peer}), &lnd).unwrap();
+            assert_eq!(lnd.channels[0].pending, pending);
+            let cln = json!({"channels":[{"state":"CHANNELD_NORMAL","funding_txid":"b".repeat(64),"funding_outnum":1,"peer_id":peer,"peer_connected":true,"total_msat":10000,"to_us_msat":6001,"htlcs":payments}]});
+            let cln = project("cln", &json!({"id":peer}), &cln).unwrap();
+            assert_eq!(cln.channels[0].pending, pending);
+        }
     }
     #[test]
     fn funding_outpoint_matches_ldk_wire_order_with_nonzero_output() {

@@ -1,4 +1,5 @@
 //! Fixed, passive commands. Raw RPC output and errors never enter the public view.
+use super::Reading;
 use futures::{StreamExt, stream};
 use k8s_openapi::api::core::v1::Pod;
 use kube::{Api, ResourceExt, api::AttachParams};
@@ -7,36 +8,42 @@ use proofstorm_view::{
     BalanceAmount, BitcoinObservation, ComponentBalance, HoldingsObservation, LightningObservation,
 };
 use serde_json::Value;
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 use tokio::io::AsyncReadExt;
 
+/// Whether a passive reader exists for this component.
+pub(super) fn readable(component: &proofstorm_core::ComponentSpec) -> bool {
+    matches!(
+        observation_kind(component),
+        "bitcoin-core"
+            | "lnd"
+            | "cln"
+            | "cdk-ldk"
+            | "ldk-server"
+            | "cdk-cli-wallet"
+            | "cocod-wallet"
+            | "nutshell-wallet"
+    )
+}
+
+/// Read every readable component, or those of them named in `only`.
 pub(super) async fn sample(
     revision: &proofstorm_kube::CellRevision,
     pods: &Api<Pod>,
     inventory: &[Pod],
-) -> Vec<ComponentBalance> {
+    only: Option<&BTreeSet<String>>,
+) -> Vec<Reading> {
     stream::iter(
         revision
             .cell
             .components
             .iter()
-            .filter(|c| {
-                matches!(
-                    observation_kind(c),
-                    "bitcoin-core"
-                        | "lnd"
-                        | "cln"
-                        | "cdk-ldk"
-                        | "ldk-server"
-                        | "cdk-cli-wallet"
-                        | "cocod-wallet"
-                        | "nutshell-wallet"
-                )
-            })
+            .filter(|c| readable(c) && only.is_none_or(|only| only.contains(&c.id)))
             .cloned()
             .collect::<Vec<_>>(),
     )
     .map(|component| async move {
+        let started_ms = super::now_ms();
         let entry = revision
             .lock
             .entries
@@ -98,7 +105,11 @@ pub(super) async fn sample(
             )
             .await;
         }
-        result
+        Reading {
+            started_ms,
+            finished_ms: super::now_ms(),
+            balance: result,
+        }
     })
     .buffer_unordered(4)
     .collect()

@@ -1,8 +1,8 @@
 //! Selective directory reads shared by MCP and HTTP; the GUI keeps its full view.
 use super::{
-    Activity, Capability, Cells, EnvironmentEntry, Error, ObservationState, Page, ProofstormCell,
-    StoreError, bound_page_bytes, component_views, link_views, now, observe_resource, prober,
-    resources, section_page,
+    Activity, Cells, EnvironmentEntry, Error, ObservationState, Page, ProofstormCell, StoreError,
+    bound_page_bytes, component_views, link_views, now, observe_resource, prober, resources,
+    section_page,
 };
 use proofstorm_core::{CellInstance, digest_json};
 use serde::Serialize;
@@ -32,14 +32,7 @@ impl Cells {
             bound_page_bytes(&mut view, maximum_bytes)?;
             return serialize(&view);
         }
-        for cap in [
-            Capability::CellRead,
-            Capability::CellStatus,
-            Capability::ActivityRead,
-        ] {
-            self.store
-                .authorize(&self.workspace, &self.principal, cap)?;
-        }
+        self.authorize_viewer()?;
         let started = now();
         let (candidates, unavailable) = self.directory_candidates(query).await?;
         self.directory_page(query, maximum_bytes, started, candidates, unavailable)

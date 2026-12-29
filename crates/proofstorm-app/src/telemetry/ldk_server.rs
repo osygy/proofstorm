@@ -74,6 +74,7 @@ fn project(info: &Value, response: &Value) -> Option<LightningObservation> {
             ))?,
             peer_pubkey: pubkey(c["counterparty_node_id"].as_str()?)?,
             active: c["is_usable"].as_bool()?,
+            pending: false,
             capacity_msat: integer(&c["channel_value_sats"])?.checked_mul(1000)?,
             local_msat: integer(&c["outbound_capacity_msat"])?,
             remote_msat: integer(&c["inbound_capacity_msat"])?,

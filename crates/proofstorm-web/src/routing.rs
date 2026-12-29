@@ -13,8 +13,26 @@ type Point = (f64, f64);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Geometry {
     pub path: String,
+    /// Evenly timed steps along the line, both ends included.
+    pub points: Vec<Point>,
     /// Left, top, right and bottom of the line.
     pub bounds: (f64, f64, f64, f64),
+}
+impl Geometry {
+    fn new(path: String, at: impl Fn(f64) -> Point) -> Self {
+        let points = (0..=PIECES)
+            .map(|piece| at(f64::from(piece) / f64::from(PIECES)))
+            .collect::<Vec<_>>();
+        let (x, y) = points[0];
+        let bounds = points.iter().fold((x, y, x, y), |edge, &(x, y)| {
+            (edge.0.min(x), edge.1.min(y), edge.2.max(x), edge.3.max(y))
+        });
+        Self {
+            path,
+            points,
+            bounds,
+        }
+    }
 }
 
 /// Bends to try, as the distance from the straight line over its length.
@@ -146,24 +164,17 @@ impl Curve {
         self.part(leaves(from, &|u| u), leaves(to, &|u| 1.0 - u))
     }
     fn geometry(&self) -> Geometry {
-        let bounds = (0..=PIECES)
-            .map(|piece| self.at(f64::from(piece) / f64::from(PIECES)))
-            .fold((self.0.0, self.0.1, self.0.0, self.0.1), |edge, (x, y)| {
-                (edge.0.min(x), edge.1.min(y), edge.2.max(x), edge.3.max(y))
-            });
         let round = |value: f64| (value * 10.0).round() / 10.0;
-        Geometry {
-            path: format!(
-                "M {} {} Q {} {} {} {}",
-                round(self.0.0),
-                round(self.0.1),
-                round(self.1.0),
-                round(self.1.1),
-                round(self.2.0),
-                round(self.2.1)
-            ),
-            bounds,
-        }
+        let path = format!(
+            "M {} {} Q {} {} {} {}",
+            round(self.0.0),
+            round(self.0.1),
+            round(self.1.0),
+            round(self.1.1),
+            round(self.2.0),
+            round(self.2.1)
+        );
+        Geometry::new(path, |u| self.at(u))
     }
 }
 
@@ -252,14 +263,6 @@ fn between_columns(from: Frame, to: Frame, lane: usize) -> Geometry {
     let offset = f64::from(u32::try_from(lane).unwrap_or(0)) * 48.0;
     let left = |card: &Frame| (card.center.0 - card.half.0, card.center.1);
     let right = |card: &Frame| (card.center.0 + card.half.0, card.center.1);
-    let bounds = |a: Point, b: Point, c: Point| {
-        (
-            a.0.min(b.0).min(c.0),
-            a.1.min(b.1).min(c.1),
-            a.0.max(b.0).max(c.0),
-            a.1.max(b.1).max(c.1),
-        )
-    };
     let apart = left(&to).0 - left(&from).0;
     if apart.abs() > 280.0 {
         let (start, end) = if apart > 0.0 {
@@ -271,20 +274,29 @@ fn between_columns(from: Frame, to: Frame, lane: usize) -> Geometry {
             f64::midpoint(start.0, end.0),
             f64::midpoint(start.1, end.1) - offset,
         );
-        Geometry {
-            path: format!(
-                "M {} {} Q {} {} {} {} T {} {}",
-                start.0,
-                start.1,
-                middle.0,
-                start.1 - offset,
-                middle.0,
-                middle.1,
-                end.0,
-                end.1
-            ),
-            bounds: bounds(start, middle, end),
-        }
+        // Two halves, the second mirrored.
+        let halves = [
+            Curve(start, (middle.0, start.1 - offset), middle),
+            Curve(middle, (middle.0, 2.0 * middle.1 - start.1 + offset), end),
+        ];
+        let path = format!(
+            "M {} {} Q {} {} {} {} T {} {}",
+            start.0,
+            start.1,
+            middle.0,
+            start.1 - offset,
+            middle.0,
+            middle.1,
+            end.0,
+            end.1
+        );
+        Geometry::new(path, |u| {
+            if u < 0.5 {
+                halves[0].at(u * 2.0)
+            } else {
+                halves[1].at(u * 2.0 - 1.0)
+            }
+        })
     } else {
         let (start, end, route) = if apart.abs() < 100.0 {
             let (start, end) = (left(&from), left(&to));
@@ -293,17 +305,19 @@ fn between_columns(from: Frame, to: Frame, lane: usize) -> Geometry {
             let (start, end) = (right(&from), right(&to));
             (start, end, start.0.max(end.0) + 140.0 + offset)
         };
-        let middle = (
-            (start.0 + 6.0 * route + end.0) / 8.0,
-            f64::midpoint(start.1, end.1),
+        let path = format!(
+            "M {} {} C {route} {}, {route} {}, {} {}",
+            start.0, start.1, start.1, end.1, end.0, end.1
         );
-        Geometry {
-            path: format!(
-                "M {} {} C {route} {}, {route} {}, {} {}",
-                start.0, start.1, start.1, end.1, end.0, end.1
-            ),
-            bounds: bounds(start, middle, end),
-        }
+        Geometry::new(path, |u| {
+            // Both pull points share the route's x, and each its end's y.
+            let (a, d) = ((1.0 - u).powi(3), u.powi(3));
+            let (b, c) = (3.0 * (1.0 - u).powi(2) * u, 3.0 * (1.0 - u) * u * u);
+            (
+                a * start.0 + (b + c) * route + d * end.0,
+                (a + b) * start.1 + (c + d) * end.1,
+            )
+        })
     }
 }
 
@@ -393,6 +407,25 @@ pub(crate) mod tests {
         let boxes = [card(0.0, 0.0), card(0.0, 0.0)];
         let geometry = trace(&boxes, 0, 1, 0).0.geometry();
         assert!(!geometry.path.contains("NaN"), "{}", geometry.path);
+    }
+    #[test]
+    fn the_steps_along_a_line_start_and_end_at_its_cards() {
+        let boxes = [card(0.0, 0.0), card(900.0, 200.0)];
+        for (line, from, to) in [
+            (trace(&boxes, 0, 1, 0).0.geometry(), 0.0, 900.0),
+            (between_columns(boxes[0], boxes[1], 1), 0.0, 900.0),
+            (between_columns(boxes[0], card(0.0, 400.0), 0), 0.0, 0.0),
+        ] {
+            let (first, last) = (line.points[0], line.points[line.points.len() - 1]);
+            assert!((first.0 - from).abs() <= 131.0 && (last.0 - to).abs() <= 131.0);
+            assert!(line.path.starts_with(&format!("M {}", first.0.round())));
+            // No step jumps: the pieces join up.
+            assert!(
+                line.points
+                    .windows(2)
+                    .all(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1) < 160.0)
+            );
+        }
     }
     #[test]
     fn columns_keep_their_own_lines() {

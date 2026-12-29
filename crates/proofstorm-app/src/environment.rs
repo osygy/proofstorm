@@ -6,7 +6,6 @@ use crate::{Error, cell::Cells};
 pub use directory::EnvironmentReadQuery;
 use futures::{StreamExt, stream};
 use kube::{Api, ResourceExt};
-use proofstorm_core::Capability;
 use proofstorm_kube::ProofstormCell;
 use proofstorm_store::{EnvironmentEntry, StoreError};
 pub use resources::{Endpoint, ResourceDemand};
@@ -24,14 +23,7 @@ impl Cells {
         query
             .validate()
             .map_err(|message| Error::problem("invalid_page", message))?;
-        for cap in [
-            Capability::CellRead,
-            Capability::CellStatus,
-            Capability::ActivityRead,
-        ] {
-            self.store
-                .authorize(&self.workspace, &self.principal, cap)?;
-        }
+        self.authorize_viewer()?;
         let started = now();
         let live = self.runtime.current_instance_ids(&self.workspace).await?;
         let (entries, next_cursor) = if let Some(id) = &query.instance_id {
@@ -209,13 +201,7 @@ impl Cells {
             .last_instance_activity(&self.workspace, &self.principal, id)?;
         let activity = operations
             .into_iter()
-            .map(|operation| {
-                let mut activity = Activity::with_command(operation);
-                activity.components.retain(|component| {
-                    revision.is_some_and(|r| r.cell.components.iter().any(|c| &c.id == component))
-                });
-                activity
-            })
+            .map(|operation| Activity::in_cell(operation, revision.map(|r| &r.cell)))
             .collect();
         Ok((
             Page {

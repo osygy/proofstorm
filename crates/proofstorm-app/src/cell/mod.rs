@@ -155,6 +155,20 @@ impl Cells {
         Ok(())
     }
 
+    /// What it takes to look at cells and what happens in them.
+    pub(crate) fn authorize_viewer(&self) -> Result<(), Error> {
+        self.authorize(&[
+            Capability::CellRead,
+            Capability::CellStatus,
+            Capability::ActivityRead,
+        ])
+    }
+
+    /// Balances come from commands run inside the components.
+    pub(crate) fn may_see_balances(&self) -> bool {
+        self.authorize(&[Capability::ComponentExecLive]).is_ok()
+    }
+
     fn instance(&self, cell: &CellHandle) -> Result<CellInstance, Error> {
         Ok(self
             .store

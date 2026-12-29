@@ -69,7 +69,7 @@ pub fn RelationshipPanel(
                     </div>}
                 } />
                 <small>{move ||holdings.get().map(|o|view!{<FreshnessStatus unix=o.observed_at_unix failed=o.error.is_some() />})}</small>
-                <p class="inspector-note">"Connections show spendable and reserved holdings. Pending amounts are listed separately."</p>
+                <p class="inspector-note">"A connection counts everything still in the wallet, also what a payment in progress has set aside. “Pending spent” has left it."</p>
             </div>
             </InspectorSection>
         </Show>

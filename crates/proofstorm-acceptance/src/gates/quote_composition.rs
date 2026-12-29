@@ -1,12 +1,16 @@
 //! Native invoice/payment composition with independent command receipts and
 //! exact passive settlement observations.
 
-use std::time::Duration;
+use std::{
+    fs,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-use crate::{GateContext, cell, json as expect, native::omit_native_request_source};
+use crate::{GateContext, cell, http, json as expect, native::omit_native_request_source};
 
 fn cell_document() -> Value {
     json!({
@@ -37,13 +41,120 @@ fn assert_no_invoice(value: &Value, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Listens like an open page does. Without one, the GUI doesn't hurry to read
+/// a balance again after an action.
+fn open_page(url: &str) -> Result<Child> {
+    Command::new("curl")
+        .args(["-q", "--noproxy", "*", "--silent", "--no-buffer"])
+        .arg(format!("{url}/v1/events"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("start the page that stays open")
+}
+
+/// Makes the 200 sat payment `pay` with the GUI open, and checks that the live
+/// view reports it: the channel, the direction and the amount.
+fn live_payment(
+    context: &GateContext,
+    instance: &str,
+    pay: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let record = context.installation.home.join("gui-process.json");
+    ensure!(
+        !record.exists(),
+        "gate requires its owned GUI to be stopped"
+    );
+    context.cli(&["gui", "start", "--allow-development"])?;
+    let mut page = None;
+    let outcome = (|| {
+        let record: Value = serde_json::from_slice(&fs::read(&record)?)?;
+        let port = record["port"].as_u64().context("GUI port missing")?;
+        let url = format!("http://127.0.0.1:{port}");
+        page = Some(open_page(&url)?);
+        // A move needs a reading from before the payment.
+        let started = Instant::now();
+        let id = loop {
+            let system = http::get_json(&format!("{url}/v1/system"))?;
+            let read = system["cells"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|cell| cell["name"] == instance)
+                .filter(|cell| {
+                    cell["balances"].as_array().is_some_and(|balances| {
+                        ["payer-lnd", "mint-lnd"].iter().all(|node| {
+                            balances.iter().any(|balance| {
+                                balance["component"] == *node
+                                    && balance["lightning"]["channels"]
+                                        .as_array()
+                                        .is_some_and(|channels| !channels.is_empty())
+                            })
+                        })
+                    })
+                });
+            if let Some(cell) = read {
+                break expect::string(cell, "/id")?.to_owned();
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(60),
+                "the GUI did not read the channel: {system}"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        pay()?;
+        let paid = Instant::now();
+        loop {
+            let live = http::get_json(&format!("{url}/v1/live?instance_id={id}"))?;
+            assert_no_invoice(&live, "live view")?;
+            let payments = live["moves"]
+                .as_array()
+                .context("live moves missing")?
+                .iter()
+                .filter(|change| change["kind"] == "channel")
+                .collect::<Vec<_>>();
+            if let [payment] = payments[..] {
+                ensure!(
+                    payment["from"] == "payer-lnd"
+                        && payment["to"] == "mint-lnd"
+                        && payment["msat"] == 200_000,
+                    "the live view reported another payment: {payment}"
+                );
+                eprintln!(
+                    "The live view reported the payment {} ms after it was recorded",
+                    paid.elapsed().as_millis()
+                );
+                return Ok(());
+            }
+            ensure!(
+                payments.is_empty(),
+                "one payment was reported as several: {live}"
+            );
+            ensure!(
+                paid.elapsed() < Duration::from_secs(20),
+                "the live view did not report the payment: {live}"
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    })();
+    if let Some(mut page) = page {
+        page.kill()?;
+        page.wait()?;
+    }
+    let stopped = context.cli(&["gui", "stop"]);
+    outcome?;
+    stopped?;
+    Ok(())
+}
+
 pub fn run(context: &GateContext) -> Result<()> {
     let run = &context.run_id;
-    let workspace = format!("quote-composition-{run}");
-
     let instance = format!("quote-composition-instance-{run}");
 
-    let mut client = context.default_session(&workspace, "quote-agent")?;
+    // The GUI shows this workspace only.
+    let workspace = proofstorm_app::config::DEFAULT_WORKSPACE;
+    let mut client = context.default_session(workspace, "quote-agent")?;
 
     let preview = client.call(
         "cell_plan",
@@ -123,20 +234,23 @@ pub fn run(context: &GateContext) -> Result<()> {
         &external_quote,
         200,
     )?;
-    let external_payment = native.projected(
-        "payer-lnd",
-        "external-lightning-pay",
-        &format!(
-            "{} payinvoice --force --json {}",
-            crate::native::LND,
-            crate::native::quote(expect::string(&external_invoice, "/payment_request")?)
-        ),
-        &json!({"mode":"json_fields","fields":["status","value_sat"]}),
-    )?;
-    anyhow::ensure!(
-        external_payment == json!({"status":"SUCCEEDED","value_sat":"200"}),
-        "external payment did not settle"
-    );
+    live_payment(context, &instance, || {
+        let external_payment = native.projected(
+            "payer-lnd",
+            "external-lightning-pay",
+            &format!(
+                "{} payinvoice --force --json {}",
+                crate::native::LND,
+                crate::native::quote(expect::string(&external_invoice, "/payment_request")?)
+            ),
+            &json!({"mode":"json_fields","fields":["status","value_sat"]}),
+        )?;
+        ensure!(
+            external_payment == json!({"status":"SUCCEEDED","value_sat":"200"}),
+            "external payment did not settle"
+        );
+        Ok(())
+    })?;
 
     let claim_content = native.nutshell_claim(
         "recipient-wallet",
@@ -184,7 +298,7 @@ pub fn run(context: &GateContext) -> Result<()> {
         bail!("quote composition cell teardown was not verified: {closed}");
     }
     println!(
-        "Quote composition acceptance passed: native invoices, wallet and external payments, claims, retries, balances and receipt non-disclosure are verified"
+        "Quote composition acceptance passed: native invoices, wallet and external payments, claims, retries, balances, the live view and receipt non-disclosure are verified"
     );
     Ok(())
 }

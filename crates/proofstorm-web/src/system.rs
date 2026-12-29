@@ -149,51 +149,10 @@ pub fn BlockHeight(
 }
 #[component]
 pub fn NodeBalance(
-    telemetry: RwSignal<Option<SystemView>>,
-    cell: RwSignal<Option<EnvironmentCell>>,
+    reading: Memo<crate::readings::Reading>,
     data: Memo<Option<crate::canvas_model::CanvasNode>>,
 ) -> impl IntoView {
-    let displayed = Memo::new(move |_| {
-        let Some((cell, node)) = cell.get().zip(data.get()) else {
-            return ("—".into(), "Balance".into());
-        };
-        let observation = balance(telemetry, &cell.id, &node.owner);
-        if node.kind == ComponentKind::Bitcoin {
-            (
-                observation
-                    .as_ref()
-                    .and_then(|b| b.block_height)
-                    .map_or_else(|| "—".into(), sat),
-                "Block height".into(),
-            )
-        } else if matches!(node.kind, ComponentKind::Wallet | ComponentKind::Lightning) {
-            let amount = observation.as_ref().and_then(|b| {
-                b.amounts
-                    .iter()
-                    .find(|a| a.label == "Spendable" || a.label == "Local")
-                    .or_else(|| b.amounts.first())
-            });
-            (
-                amount.map_or_else(|| "—".into(), |a| format!("{} sat", sat(a.sat))),
-                amount.map_or_else(|| "Balance".into(), |a| a.label.clone()),
-            )
-        } else {
-            let memory = telemetry
-                .get()
-                .and_then(|s| s.cells.into_iter().find(|l| l.id == cell.id))
-                .and_then(|l| {
-                    let processes = l
-                        .processes
-                        .iter()
-                        .filter(|p| p.component.as_deref() == Some(node.owner.as_str()))
-                        .collect::<Vec<_>>();
-                    (!processes.is_empty())
-                        .then(|| UsageTotals::from_processes(processes.into_iter()))
-                })
-                .and_then(|t| t.memory_bytes);
-            (crate::model::memory(memory), "Memory".into())
-        }
-    });
+    let displayed = Memo::new(move |_| reading.with(|r| r.value.clone()));
     let pulse = crate::motion::pulse(displayed);
     let face = move || data.with(|n| n.as_ref().map(|n| (n.face(), n.width())));
     // Where the reading goes, and where its label ends if there is room for one.
@@ -202,10 +161,20 @@ pub fn NodeBalance(
         Some((Face::Main, width)) => (11.0, 46.0, (width > 180.0).then_some(width - 11.0)),
         _ => (17.0, 111.0, Some(243.0)),
     };
+    // Only a full card has room for all the words.
+    let label = move || {
+        reading.with(|r| {
+            if r.label == crate::readings::HELD && face().is_some_and(|(f, _)| f != Face::Full) {
+                "Held".into()
+            } else {
+                r.label.clone()
+            }
+        })
+    };
     view! {<g class=move ||format!("node-balance {}",pulse.get())>
         <Show when=move ||face().is_some_and(|(face, _)|face==Face::Full)><line x1="17" y1="87" x2="243" y2="87"/></Show>
-        <text class="node-amount" x=move ||place().0 y=move ||place().1>{move ||displayed.get().0}</text>
-        {move ||place().2.map(|x|view!{<text class="node-balance-label" x=x y=move ||place().1 text-anchor="end">{move ||displayed.get().1}</text>})}
+        <text class="node-amount" x=move ||place().0 y=move ||place().1>{move ||displayed.get()}</text>
+        {move ||place().2.map(|x|view!{<text class="node-balance-label" x=x y=move ||place().1 text-anchor="end">{label}</text>})}
     </g>}
 }
 #[component]

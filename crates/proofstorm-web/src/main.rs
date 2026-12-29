@@ -1,9 +1,13 @@
 #[cfg(target_arch = "wasm32")]
+mod activity;
+#[cfg(target_arch = "wasm32")]
 mod app;
 mod arrange;
 #[cfg(target_arch = "wasm32")]
 mod board;
 mod board_model;
+#[cfg(target_arch = "wasm32")]
+mod browser;
 #[cfg(target_arch = "wasm32")]
 mod canvas_input;
 mod canvas_model;
@@ -19,6 +23,8 @@ mod connections;
 #[cfg(target_arch = "wasm32")]
 mod edges;
 #[cfg(target_arch = "wasm32")]
+mod effects;
+#[cfg(target_arch = "wasm32")]
 mod freshness;
 #[cfg(target_arch = "wasm32")]
 mod graph;
@@ -27,20 +33,26 @@ mod gui;
 #[cfg(target_arch = "wasm32")]
 mod inspector;
 mod layout;
+mod live;
 mod model;
 #[cfg(target_arch = "wasm32")]
 mod motion;
 #[cfg(target_arch = "wasm32")]
 mod navigation;
+mod readings;
 #[cfg(target_arch = "wasm32")]
 mod relationship_panel;
 mod relationships;
+mod rewind;
 mod routing;
 #[cfg(target_arch = "wasm32")]
 mod system;
 #[cfg(target_arch = "wasm32")]
 mod theme;
+mod timeline;
 mod topology;
+#[cfg(target_arch = "wasm32")]
+mod watch;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

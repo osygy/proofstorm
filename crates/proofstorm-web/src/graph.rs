@@ -2,11 +2,14 @@ use crate::{
     canvas_model::{self, CanvasNode, Face},
     layout::{self, Focus, Layout},
     model::health,
+    readings::Reading,
+    relationships::Edge,
     system::NodeBalance,
+    watch::{Scene, Watch},
 };
 use leptos::prelude::*;
-use proofstorm_view::{EnvironmentCell, SystemView};
-use std::time::Duration;
+use proofstorm_view::EnvironmentCell;
+use std::{collections::BTreeMap, time::Duration};
 use wasm_bindgen::JsCast;
 
 /// How long a new canvas waits for balances, whose lines shape the layout.
@@ -24,15 +27,11 @@ struct Drag {
     moved: bool,
 }
 
-fn storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
-}
 fn saved_layout(key: &str) -> Option<Layout> {
-    serde_json::from_str(&storage()?.get_item(key).ok()??).ok()
+    serde_json::from_str(&crate::browser::saved(key)?).ok()
 }
 fn save_layout(key: &str, layout: &Layout) -> Option<()> {
-    let encoded = serde_json::to_string(layout).ok()?;
-    storage()?.set_item(key, &encoded).ok()
+    crate::browser::save(key, &serde_json::to_string(layout).ok()?)
 }
 
 #[component]
@@ -41,48 +40,50 @@ fn save_layout(key: &str, layout: &Layout) -> Option<()> {
     reason = "canvas owns pointer gestures and persistence"
 )]
 pub fn Graph(
-    cell: RwSignal<Option<EnvironmentCell>>,
+    scene: Scene,
+    watch: Watch,
     selected: RwSignal<String>,
     zoom: RwSignal<f64>,
     pan: RwSignal<(f64, f64)>,
-    telemetry: RwSignal<Option<SystemView>>,
 ) -> impl IntoView {
-    let nodes = Memo::new(move |_| {
-        cell.get()
-            .map(|l| canvas_model::nodes(&l))
-            .unwrap_or_default()
-    });
-    let relationships = Memo::new(move |_| {
+    let Scene {
+        cell,
+        telemetry,
+        nodes,
+        relationships,
+        focus,
+    } = scene;
+    let readings = Memo::new(move |_| {
         let now = crate::freshness::now();
-        cell.get()
-            .map(|cell| {
-                let system = telemetry.get();
-                let usage = system
-                    .as_ref()
-                    .and_then(|s| s.cells.iter().find(|l| l.id == cell.id));
-                crate::relationships::edges(&cell, usage, now)
+        cell.with(|cell| {
+            let Some(cell) = cell else {
+                return BTreeMap::new();
+            };
+            telemetry.with(|system| {
+                let usage = system.as_ref().and_then(|system| system.cell(&cell.id));
+                let components = cell.components.items.iter();
+                crate::readings::readings(components.map(|c| (c.id.as_str(), c.kind)), usage, now)
             })
-            .unwrap_or_default()
+        })
     });
     let layout = RwSignal::new(Layout::default());
     // The nodes at the size the layout draws them. Empty until it is ready.
     let cards = RwSignal::new(Vec::<CanvasNode>::new());
+    // Working out where lines run is slow in a big cell, and amounts don't
+    // matter for it.
+    let wiring = Memo::new(move |_| {
+        relationships.with(|edges| edges.iter().map(Edge::bare).collect::<Vec<_>>())
+    });
     let routes = Memo::new(move |_| {
         cards.with(|cards| {
-            relationships.with(|edges| {
+            wiring.with(|edges| {
                 layout.with(|layout| crate::routing::routes(cards, edges, &layout.positions))
             })
         })
     });
     let territories = Memo::new(move |_| {
         cards.with(|cards| {
-            relationships
-                .with(|edges| layout.with(|layout| layout::territories(cards, edges, layout)))
-        })
-    });
-    let focus = Memo::new(move |_| {
-        cards.with(|cards| {
-            relationships.with(|edges| selected.with(|selected| Focus::new(selected, cards, edges)))
+            wiring.with(|edges| layout.with(|layout| layout::territories(cards, edges, layout)))
         })
     });
     let camera = RwSignal::new((0.0, 0.0, 900.0, 500.0));
@@ -169,7 +170,8 @@ pub fn Graph(
             }
             return;
         }
-        if dragging.get() {
+        // A line that wasn't there yet must not move or save anything.
+        if dragging.get() || watch.replaying.get() {
             return;
         }
         let was_empty = cards.with_untracked(Vec::is_empty);
@@ -269,13 +271,14 @@ pub fn Graph(
                     <For each=move ||cards.get() key=|node|node.id.clone() children=move |node| {
                         let id=node.id;
                         let data=Memo::new(move |_|cards.with(|cards|cards.iter().find(|n|n.id==id).cloned()));
-                        view!{<CanvasTile data cell selected layout focus telemetry suppress_click
+                        view!{<CanvasTile data cell selected layout focus readings watch suppress_click
                             on_move=move |id:&str,delta|{let moving=followers(id);cards.with_untracked(|cards|layout.update(|l|l.drag(id,&moving,delta,cards)));}
                             on_drop=move |id:&str|{let moving=followers(id);cards.with_untracked(|cards|relationships.with_untracked(|edges|layout.update(|l|l.drop_card(id,&moving,cards,edges))));save();} />}
                     } />
+                    <crate::effects::Effects watch cards relationships routes layout focus />
                 </g>
             </svg>
-            <div class="graph-toolbar"><button aria-label="Zoom out" on:click=move |_|{interacted.set(true);zoom.update(|z|*z=(*z/1.2).max(crate::canvas_navigation::MIN_ZOOM));}>"−"</button><span>{move ||format!("{:.0}%",zoom.get()*100.0)}</span><button aria-label="Zoom in" on:click=move |_|{interacted.set(true);zoom.update(|z|*z=(*z*1.2).min(crate::canvas_navigation::MAX_ZOOM));}>"+"</button><button on:click=move |_|fit()>"Fit to cell"</button><button title="Arrange every card again, including the ones you moved" on:click=move |_|{layout.set(Layout::default());update();fit();}>"Auto-arrange"</button></div>
+            <div class="graph-toolbar"><button class="pause" title="Freeze the canvas. The cell keeps running." aria-pressed=move ||watch.paused.get().to_string() on:click=move |_|watch.toggle_pause()>{move ||if watch.paused.get(){"Resume"}else{"Pause"}}</button><button aria-label="Zoom out" on:click=move |_|{interacted.set(true);zoom.update(|z|*z=(*z/1.2).max(crate::canvas_navigation::MIN_ZOOM));}>"−"</button><span>{move ||format!("{:.0}%",zoom.get()*100.0)}</span><button aria-label="Zoom in" on:click=move |_|{interacted.set(true);zoom.update(|z|*z=(*z*1.2).min(crate::canvas_navigation::MAX_ZOOM));}>"+"</button><button on:click=move |_|fit()>"Fit to cell"</button><button title="Arrange every card again, including the ones you moved" on:click=move |_|{layout.set(Layout::default());update();fit();}>"Auto-arrange"</button></div>
             <Show when=move ||save_error.get()><div class="layout-notice" role="status">"Layout could not be saved in this browser."</div></Show>
             <div class="graph-legend"><span>"Pinch to zoom · scroll to pan · drag or arrow keys to arrange"</span></div>
         </div>
@@ -289,18 +292,40 @@ fn CanvasTile(
     selected: RwSignal<String>,
     layout: RwSignal<Layout>,
     focus: Memo<Option<Focus>>,
-    telemetry: RwSignal<Option<SystemView>>,
+    readings: Memo<BTreeMap<String, Reading>>,
+    watch: Watch,
     suppress_click: RwSignal<bool>,
     on_move: impl Fn(&str, (f64, f64)) + Copy + Send + Sync + 'static,
     on_drop: impl Fn(&str) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let status = move || {
-        data.get()
-            .and_then(|node| {
-                cell.get()
-                    .and_then(|l| l.components.items.into_iter().find(|c| c.id == node.owner))
+        data.with(|node| {
+            let owner = &node.as_ref()?.owner;
+            cell.with(|cell| {
+                let mut components = cell.as_ref()?.components.items.iter();
+                components.find(|c| c.id == *owner).map(health)
             })
-            .map_or("unknown", |c| health(&c))
+        })
+        .unwrap_or("unknown")
+    };
+    let reading = Memo::new(move |_| {
+        data.with(|n| {
+            let owner = &n.as_ref()?.owner;
+            readings.with(|readings| readings.get(owner).cloned())
+        })
+        .unwrap_or_default()
+    });
+    let doing = move || {
+        data.with(|n| {
+            let id = &n.as_ref()?.id;
+            watch.actions.with(|actions| {
+                actions.get(id).map(|action| match &action.state {
+                    crate::live::State::Failed(how) => format!(", last action: {how}"),
+                    _ => ", action running".into(),
+                })
+            })
+        })
+        .unwrap_or_default()
     };
     let face = Memo::new(move |_| data.with(|n| n.as_ref().map_or(Face::Full, CanvasNode::face)));
     let position = Memo::new(move |_| {
@@ -317,7 +342,7 @@ fn CanvasTile(
         data.with(|n| {
             n.as_ref().map(|n| {
                 format!(
-                    "graph-node type-{} face-{}{}{}{}",
+                    "graph-node type-{} face-{}{}{}{}{}",
                     canvas_model::appearance(n.kind).0,
                     match n.face() {
                         Face::Full => "full",
@@ -337,6 +362,11 @@ fn CanvasTile(
                     },
                     if focus.with(|f| f.as_ref().is_some_and(|f| !f.card(&n.id))) {
                         " dimmed"
+                    } else {
+                        ""
+                    },
+                    if reading.with(|r| r.stale) {
+                        " stale-reading"
                     } else {
                         ""
                     },
@@ -386,7 +416,7 @@ fn CanvasTile(
     view! {
         <g data-node-id=move ||data.get().map(|n|n.id) class=class
             transform=move ||{let p=position.get();format!("translate({} {})",p.0,p.1)}
-            role="button" tabindex="0" aria-label=move ||data.get().map(|n|format!("Inspect {}{}",n.name,n.parent.map(|p|format!(" in {p}")).unwrap_or_default()))
+            role="button" tabindex="0" aria-label=move ||data.get().map(|n|format!("Inspect {}{}{}",n.name,n.parent.map(|p|format!(" in {p}")).unwrap_or_default(),doing()))
             on:click=move |_|{if !suppress_click.get_untracked()&&let Some(n)=data.get_untracked(){selected.set(n.id);}}
             on:keydown=move |event| {
                 let Some(node)=data.get_untracked() else{return;};
@@ -413,14 +443,14 @@ fn CanvasTile(
             </Show>
             <Show when=move ||embedded()&&face.get()==Face::Chip><text class="node-impl" x="27" y="34">"Embedded"</text></Show>
             <Show when=move ||!embedded()>
-                <Show when=move ||face.get()!=Face::Dot><NodeBalance telemetry cell data /></Show>
+                <Show when=move ||face.get()!=Face::Dot><NodeBalance reading data /></Show>
                 <circle class=move ||format!("status-dot {}",status()) cx=move ||match face.get(){Face::Full=>241.0,Face::Dot=>width()-1.0,_=>width()-12.0}
                     cy=move ||match face.get(){Face::Full=>127.0,Face::Main=>17.0,Face::Chip=>14.0,Face::Dot=>1.0} r=move ||if face.get()==Face::Full{4.0}else{3.5} />
             </Show>
         </g>
     }
 }
-fn short(value: &str, max: usize) -> String {
+pub fn short(value: &str, max: usize) -> String {
     if value.chars().count() > max {
         format!("{}…", value.chars().take(max - 1).collect::<String>())
     } else {

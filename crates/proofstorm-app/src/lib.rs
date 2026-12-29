@@ -25,6 +25,7 @@ pub mod installation;
 pub mod installer;
 pub mod journal;
 pub mod lifecycle;
+mod live;
 pub mod observer;
 pub mod platform;
 pub mod query;

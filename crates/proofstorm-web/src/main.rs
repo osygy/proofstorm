@@ -1,5 +1,6 @@
 #[cfg(target_arch = "wasm32")]
 mod app;
+mod arrange;
 #[cfg(target_arch = "wasm32")]
 mod board;
 mod board_model;
@@ -25,6 +26,7 @@ mod graph;
 mod gui;
 #[cfg(target_arch = "wasm32")]
 mod inspector;
+mod layout;
 mod model;
 #[cfg(target_arch = "wasm32")]
 mod motion;
@@ -33,10 +35,12 @@ mod navigation;
 #[cfg(target_arch = "wasm32")]
 mod relationship_panel;
 mod relationships;
+mod routing;
 #[cfg(target_arch = "wasm32")]
 mod system;
 #[cfg(target_arch = "wasm32")]
 mod theme;
+mod topology;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

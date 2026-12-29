@@ -222,7 +222,7 @@ main{min-width:0;min-height:0;display:flex;flex-direction:column;position:relati
 @keyframes value-change-a{0%,100%{filter:brightness(1)}25%{filter:brightness(1.8)}}
 @keyframes value-change-b{0%,100%{filter:brightness(1)}25%{filter:brightness(1.8)}}
 .graph-node .node-body,.graph-node .type-icon,.observed-edge{animation:component-arrive .32s ease-out}.value-change-a{animation:value-change-a .8s ease-out}.value-change-b{animation:value-change-b .8s ease-out}.observed-edge path{fill:none}.channel-track{stroke:var(--line);stroke-width:7;stroke-linecap:round}.channel-local,.channel-remote{stroke-width:5;stroke-linecap:butt;transition:stroke-dasharray .6s ease}.channel-local{stroke:var(--channel-local,#b8a0ec)}.channel-remote{stroke:var(--channel-remote,#82afe8)}.holding-path{stroke:var(--channel-remote,#82afe8);stroke-width:2;opacity:.7}.edge-hit{stroke:transparent;stroke-width:20;pointer-events:stroke;cursor:pointer;outline:none}.observed-edge:hover .channel-track,.observed-edge:focus-within .channel-track{stroke:var(--muted)}.observed-edge:hover .holding-path,.observed-edge:focus-within .holding-path{opacity:1;stroke-width:3}.stale-edge .channel-local,.stale-edge .channel-remote,.inactive-edge .channel-local,.inactive-edge .channel-remote{opacity:.3}.stale-edge .channel-track,.inactive-edge .channel-track{stroke-dasharray:2 2}.stale-edge .holding-path{stroke:var(--pending);stroke-dasharray:5 5;opacity:.5}.observation-warning{color:var(--pending)!important}.mint-holding,.channel-detail{padding:12px 0;border-bottom:1px solid var(--line)}.mint-holding>strong,.channel-detail>strong{font-size:12px}.channel-detail>small{float:right}.holdings-panel>small,.channels-panel>small{display:block;margin-top:12px}.inspector-note{font-size:11px!important;color:var(--muted)!important;line-height:1.6;margin-top:12px!important}
-@media(prefers-reduced-motion:reduce){.graph-node .node-body,.graph-node .type-icon,.observed-edge,.value-change-a,.value-change-b{animation:none}.channel-local,.channel-remote{transition:none}}
+@media(prefers-reduced-motion:reduce){.graph-node .node-body,.graph-node .type-icon,.observed-edge,.value-change-a,.value-change-b{animation:none}.channel-local,.channel-remote,.graph-node,.connection,.observed-edge,.territory{transition:none}}
 
 :root[data-theme=light]{--channel-local:#7953b0;--channel-remote:#386ca8}
 @media(prefers-color-scheme:light){:root:not([data-theme=dark]){--channel-local:#7953b0;--channel-remote:#386ca8}}
@@ -275,6 +275,16 @@ button:disabled:hover { background: inherit; }
 .graph-node .component-group { rx: var(--radius); }
 .graph-node .node-kind { letter-spacing: .08em; }
 .graph-toolbar { border-radius:var(--radius); box-shadow: none; }
+/* Smaller cards, for cells with more of them. */
+.face-main .node-name{font-size:16px}.face-chip .node-name{font-size:14.5px}.face-main .node-amount{font-size:15px}.face-chip .node-amount{font-size:12.5px}.face-main .node-impl,.face-chip .node-impl{font-size:10.5px}.face-main .node-balance-label{font-size:10.5px}
+.graph-node.face-dot .node-body{fill:color-mix(in srgb,var(--type) 22%,var(--panel))}.face-dot .node-name{font-size:12px;text-anchor:middle;paint-order:stroke;stroke:var(--canvas);stroke-width:5px;stroke-linejoin:round;opacity:0;pointer-events:none}
+.face-dot:hover .node-name,.face-dot:focus-visible .node-name,.face-dot.active .node-name{opacity:1}
+.cards-small .channel-track{stroke-width:5}.cards-small .channel-local,.cards-small .channel-remote{stroke-width:3.5}
+.territory{fill:var(--type);stroke:var(--type);stroke-width:14;stroke-linejoin:round;opacity:.07;pointer-events:none}
+/* While a card is selected, what it doesn't connect to steps back. */
+.graph-node,.connection,.observed-edge,.territory{transition:opacity .15s ease}
+.graph-node.dimmed{opacity:.3}.connection.dimmed,.observed-edge.dimmed{opacity:.12}.territory.dimmed{opacity:.03}
+.graph-node.dimmed:hover,.graph-node.dimmed:focus-visible{opacity:1}
 .graph-toolbar button:hover { color: var(--text); }
 .drawer-tabs { gap: 8px; }
 .drawer-tabs>button { font-family: var(--font-mono); text-transform: uppercase; font-size: 10px; letter-spacing: .08em; }

@@ -278,103 +278,16 @@ pub fn edges(cell: &EnvironmentCell, usage: Option<&CellUsage>, now: i64) -> Vec
     result.sort_by(|a, b| a.id.cmp(&b.id));
     let mut lanes = BTreeMap::new();
     for edge in &mut result {
-        let lane = lanes
-            .entry((edge.from.clone(), edge.to.clone()))
-            .or_insert(0);
+        // Both directions share the lanes between two cards.
+        let mut ends = [edge.from.clone(), edge.to.clone()];
+        ends.sort();
+        let lane = lanes.entry(ends).or_insert(0);
         edge.lane = *lane;
         *lane += 1;
     }
     result
 }
 
-#[derive(Clone, Default, PartialEq)]
-pub struct Geometry {
-    pub path: String,
-    pub extent: (f64, f64),
-}
-#[cfg(test)]
-pub fn geometry(from: (f64, f64), to: (f64, f64), lane: usize) -> Geometry {
-    sized_geometry(from, (260.0, 144.0), to, (260.0, 144.0), lane)
-}
-pub fn node_geometry(
-    from: &crate::canvas_model::CanvasNode,
-    to: &crate::canvas_model::CanvasNode,
-    positions: &crate::canvas_model::Positions,
-    lane: usize,
-) -> Geometry {
-    sized_geometry(
-        crate::canvas_model::world_position(from, positions),
-        (from.width(), from.height()),
-        crate::canvas_model::world_position(to, positions),
-        (to.width(), to.height()),
-        lane,
-    )
-}
-fn sized_geometry(
-    from: (f64, f64),
-    from_size: (f64, f64),
-    to: (f64, f64),
-    to_size: (f64, f64),
-    lane: usize,
-) -> Geometry {
-    let offset = f64::from(u32::try_from(lane).unwrap_or(0)) * 48.0;
-    if (to.0 - from.0).abs() > 280.0 {
-        let (start, end) = if to.0 > from.0 {
-            (
-                (from.0 + from_size.0, from.1 + from_size.1 / 2.0),
-                (to.0, to.1 + to_size.1 / 2.0),
-            )
-        } else {
-            (
-                (from.0, from.1 + from_size.1 / 2.0),
-                (to.0 + to_size.0, to.1 + to_size.1 / 2.0),
-            )
-        };
-        let middle = (
-            f64::midpoint(start.0, end.0),
-            f64::midpoint(start.1, end.1) - offset,
-        );
-        Geometry {
-            path: format!(
-                "M {} {} Q {} {} {} {} T {} {}",
-                start.0,
-                start.1,
-                middle.0,
-                start.1 - offset,
-                middle.0,
-                middle.1,
-                end.0,
-                end.1
-            ),
-            extent: middle,
-        }
-    } else {
-        let same_column = (from.0 - to.0).abs() < 100.0;
-        let (start, end, route) = if same_column {
-            (
-                (from.0, from.1 + from_size.1 / 2.0),
-                (to.0, to.1 + to_size.1 / 2.0),
-                from.0.min(to.0) - 140.0 - offset,
-            )
-        } else {
-            (
-                (from.0 + from_size.0, from.1 + from_size.1 / 2.0),
-                (to.0 + to_size.0, to.1 + to_size.1 / 2.0),
-                from.0.max(to.0) + 400.0 + offset,
-            )
-        };
-        Geometry {
-            path: format!(
-                "M {} {} C {route} {}, {route} {}, {} {}",
-                start.0, start.1, start.1, end.1, end.0, end.1
-            ),
-            extent: (
-                (start.0 + 6.0 * route + end.0) / 8.0,
-                f64::midpoint(start.1, end.1),
-            ),
-        }
-    }
-}
 pub fn msat(value: u64) -> String {
     let whole = crate::model::sat(value / 1000);
     let remainder = value % 1000;
@@ -537,12 +450,6 @@ mod tests {
         assert!(edges(&cell(), Some(&usage), 10).is_empty());
     }
     #[test]
-    fn parallel_channels_have_separate_paths() {
-        let a = geometry((380.0, 40.0), (380.0, 280.0), 0);
-        let b = geometry((380.0, 40.0), (380.0, 280.0), 1);
-        assert!((a.extent.0 - b.extent.0).abs() >= 36.0);
-    }
-    #[test]
     fn newer_peer_observation_retires_stale_closed_channel() {
         let mut usage = usage();
         for balance in &mut usage.balances {
@@ -626,15 +533,19 @@ mod tests {
             child
         );
         let items = crate::canvas_model::nodes(&cell);
-        let from = items.iter().find(|n| n.id == "alice").unwrap();
-        let to = items.iter().find(|n| n.id == child).unwrap();
         let positions = crate::canvas_model::Positions::from([
             ("alice".into(), (0.0, 0.0)),
             ("mint".into(), (680.0, 0.0)),
             (child, (14.0, 164.0)),
         ]);
-        let path = node_geometry(from, to, &positions, 0).path;
-        assert!(path.ends_with("694 208"), "{path}");
+        let edge = result.iter().find(|e| e.id == "channel:shared-id");
+        let edge = Edge {
+            lane: 0,
+            ..edge.unwrap().clone()
+        };
+        let path = &crate::routing::routes(&items, &[edge], &positions)["channel:shared-id"].path;
+        // It ends on the nested card's left side, not on its owner's.
+        assert!(path.contains(" 694 "), "{path}");
     }
     #[test]
     fn runtime_bitcoin_peers_deduplicate_and_retire_when_disconnected() {

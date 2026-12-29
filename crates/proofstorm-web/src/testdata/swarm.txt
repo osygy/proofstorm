@@ -1,0 +1,71 @@
+btc bitcoin btc-2
+btc-2 bitcoin
+lnd-1 lightning btc cln-2~ lnd-3~ cln-4~
+cln-2 lightning btc lnd-5~ cln-6~
+lnd-3 lightning btc-2 lnd-7~ cln-8~
+cln-4 lightning btc cln-8~ lnd-9~
+lnd-5 lightning btc cln-6~
+cln-6 lightning btc-2
+lnd-7 lightning btc cln-10~
+cln-8 lightning btc
+lnd-9 lightning btc-2 cln-10~
+cln-10 lightning btc
+mint-1 mint lnd-1 db-1
+db-1 database
+mint-2 mint cln-2
+mint-3 mint lnd-3
+mint-4 mint cln-4 db-4
+db-4 database
+mint-5 mint lnd-5
+mint-6 mint cln-6
+mint-7 mint lnd-7 db-7
+db-7 database
+mint-8 mint cln-8
+mint-9 mint lnd-9
+mint-10 mint cln-10 db-10
+db-10 database
+mint-11 mint cln-2
+mint-12 mint lnd-5
+mint-13 mint cln-4 db-13
+db-13 database
+mint-14 mint lnd-3
+mint-15 mint lnd-1
+mint-16 mint cln-10 db-16 keycloak
+db-16 database
+keycloak identity
+wallet-1 wallet mint-2*
+wallet-2 wallet mint-1*
+wallet-3 wallet mint-14*
+wallet-4 wallet mint-10*
+wallet-5 wallet mint-12*
+wallet-6 wallet mint-3*
+wallet-7 wallet mint-5*
+wallet-8 wallet mint-11*
+wallet-9 wallet mint-5* mint-3*
+wallet-10 wallet mint-7* mint-8*
+wallet-11 wallet mint-15*
+wallet-12 wallet mint-11* mint-6*
+wallet-13 wallet mint-15*
+wallet-14 wallet mint-6* mint-16*
+wallet-15 wallet mint-15*
+wallet-16 wallet mint-6*
+wallet-17 wallet mint-9*
+wallet-18 wallet mint-4*
+wallet-19 wallet mint-1* mint-2*
+wallet-20 wallet mint-6*
+wallet-21 wallet mint-2*
+wallet-22 wallet mint-15*
+wallet-23 wallet mint-6*
+wallet-24 wallet mint-16*
+wallet-25 wallet mint-5*
+wallet-26 wallet mint-13*
+wallet-27 wallet mint-6*
+wallet-28 wallet mint-13* mint-11*
+wallet-29 wallet mint-11*
+wallet-30 wallet mint-3*
+wallet-31 wallet mint-11*
+wallet-32 wallet mint-13* mint-8*
+wallet-33 wallet mint-13* mint-6*
+wallet-34 wallet mint-5* mint-3*
+wallet-35 wallet mint-8*
+wallet-36 wallet mint-8* mint-11*

@@ -1,26 +1,31 @@
 use crate::{
-    canvas_model::{CanvasNode, Positions},
-    relationships::{self, Edge, EdgeKind},
+    canvas_model::CanvasNode,
+    relationships::{Edge, EdgeKind},
+    routing::Geometry,
 };
 use leptos::prelude::*;
+use std::collections::BTreeMap;
 #[component]
 pub fn ObservedEdge(
     data: Memo<Option<Edge>>,
-    nodes: Memo<Vec<CanvasNode>>,
-    positions: RwSignal<Positions>,
+    nodes: RwSignal<Vec<CanvasNode>>,
+    routes: Memo<BTreeMap<String, Geometry>>,
+    focus: Memo<Option<crate::layout::Focus>>,
     selected: RwSignal<String>,
 ) -> impl IntoView {
-    let geometry = Memo::new(move |_| {
-        data.get()
-            .and_then(|edge| {
-                let items = nodes.get();
-                let p = positions.get();
-                let from = items.iter().find(|n| n.id == edge.from)?;
-                let to = items.iter().find(|n| n.id == edge.to)?;
-                Some(relationships::node_geometry(from, to, &p, edge.lane))
-            })
-            .unwrap_or_default()
+    let path = Memo::new(move |_| {
+        data.with(|edge| {
+            let id = &edge.as_ref()?.id;
+            routes.with(|routes| routes.get(id).map(|route| route.path.clone()))
+        })
+        .unwrap_or_default()
     });
+    let dim = move || {
+        focus
+            .get()
+            .zip(data.get())
+            .is_some_and(|(focus, edge)| !focus.line(&edge))
+    };
     let amounts = Memo::new(move |_| data.get().map(|e| e.kind));
     let pulse = crate::motion::pulse(amounts);
     let channel = Memo::new(move |_| match amounts.get() {
@@ -38,19 +43,19 @@ pub fn ObservedEdge(
         }
     };
     view! {
-        <g class=move ||format!("observed-edge {} {} {}",if data.get().is_some_and(|e|e.stale){"stale-edge"}else{""},if data.get().is_some_and(|e|matches!(e.kind,EdgeKind::Channel{active:false,..})){"inactive-edge"}else{""},pulse.get())>
+        <g class=move ||format!("observed-edge {} {} {} {}",if dim(){"dimmed"}else{""},if data.get().is_some_and(|e|e.stale){"stale-edge"}else{""},if data.get().is_some_and(|e|matches!(e.kind,EdgeKind::Channel{active:false,..})){"inactive-edge"}else{""},pulse.get())>
             <Show when=move ||matches!(amounts.get(),Some(EdgeKind::Channel{..}))>
-                <path class="channel-track" pathLength="100" d=move ||geometry.get().path />
-                <path class="channel-local" pathLength="100" d=move ||geometry.get().path stroke-dasharray=move ||{let c=channel.get();format!("{} 100",percent(c.1,c.0))} />
-                <path class="channel-remote" pathLength="100" d=move ||geometry.get().path stroke-dasharray=move ||{let c=channel.get();let remote=percent(c.2,c.0);format!("0 {} {} 100",100.0-remote,remote)} />
+                <path class="channel-track" pathLength="100" d=move ||path.get() />
+                <path class="channel-local" pathLength="100" d=move ||path.get() stroke-dasharray=move ||{let c=channel.get();format!("{} 100",percent(c.1,c.0))} />
+                <path class="channel-remote" pathLength="100" d=move ||path.get() stroke-dasharray=move ||{let c=channel.get();let remote=percent(c.2,c.0);format!("0 {} {} 100",100.0-remote,remote)} />
             </Show>
             <Show when=move ||matches!(amounts.get(),Some(EdgeKind::BitcoinPeer))>
-                <path class="connection bitcoin-peer-path" d=move ||geometry.get().path />
+                <path class="connection bitcoin-peer-path" d=move ||path.get() />
             </Show>
             <Show when=move ||matches!(amounts.get(),Some(EdgeKind::Holding{..}))>
-                <path class="holding-path" d=move ||geometry.get().path />
+                <path class="holding-path" d=move ||path.get() />
             </Show>
-            <path class="edge-hit" d=move ||geometry.get().path role="button" tabindex="0"
+            <path class="edge-hit" d=move ||path.get() role="button" tabindex="0"
                 aria-label=move ||data.get().map(|e|{
                     let items=nodes.get();
                     let name=|id: &str|items.iter().find(|n|n.id==id).map_or_else(||id.to_owned(),|n|if n.is_embedded(){format!("{} in {}",n.name,n.owner)}else{n.name.clone()});

@@ -1,0 +1,26 @@
+btc bitcoin
+hub lightning btc alice~ bob~ carol~ dave~
+alice lightning btc bob~
+bob lightning btc
+carol lightning btc dave~
+dave lightning btc
+north-mint mint alice db-1
+db-1 database
+south-mint mint bob
+fast-mint mint carol db-3
+db-3 database
+test-mint mint dave
+usd-mint mint alice db-5
+db-5 database
+auth-mint mint carol keycloak
+keycloak identity
+ann wallet north-mint*
+ben wallet usd-mint* fast-mint*
+cat wallet north-mint* usd-mint*
+dan wallet north-mint* south-mint*
+eve wallet north-mint*
+fay wallet north-mint* south-mint*
+gus wallet north-mint* south-mint*
+hal wallet auth-mint*
+ivy wallet usd-mint*
+jon wallet auth-mint*

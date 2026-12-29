@@ -1,4 +1,5 @@
 use crate::{
+    canvas_model::Face,
     freshness::{FreshnessStatus, parse_timestamp},
     model::{block_height, cpu, cpu_amount, memory, process_group, sat},
 };
@@ -194,7 +195,18 @@ pub fn NodeBalance(
         }
     });
     let pulse = crate::motion::pulse(displayed);
-    view! {<g class=move ||format!("node-balance {}",pulse.get())><line x1="17" y1="87" x2="243" y2="87"/><text class="node-amount" x="17" y="111">{move ||displayed.get().0}</text><text class="node-balance-label" x="243" y="111" text-anchor="end">{move ||displayed.get().1}</text></g>}
+    let face = move || data.with(|n| n.as_ref().map(|n| (n.face(), n.width())));
+    // Where the reading goes, and where its label ends if there is room for one.
+    let place = move || match face() {
+        Some((Face::Chip, _)) => (27.0, 36.0, None),
+        Some((Face::Main, width)) => (11.0, 46.0, (width > 180.0).then_some(width - 11.0)),
+        _ => (17.0, 111.0, Some(243.0)),
+    };
+    view! {<g class=move ||format!("node-balance {}",pulse.get())>
+        <Show when=move ||face().is_some_and(|(face, _)|face==Face::Full)><line x1="17" y1="87" x2="243" y2="87"/></Show>
+        <text class="node-amount" x=move ||place().0 y=move ||place().1>{move ||displayed.get().0}</text>
+        {move ||place().2.map(|x|view!{<text class="node-balance-label" x=x y=move ||place().1 text-anchor="end">{move ||displayed.get().1}</text>})}
+    </g>}
 }
 #[component]
 pub fn BalancePanel(

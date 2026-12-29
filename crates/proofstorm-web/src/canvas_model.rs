@@ -5,12 +5,48 @@ use proofstorm_view::{ComponentView, EnvironmentCell};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const WIDTH: f64 = 260.0;
-pub const HEIGHT: f64 = 144.0;
 pub type Positions = BTreeMap<String, (f64, f64)>;
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub struct Layout {
-    pub positions: Positions,
+
+/// How a cell's cards are drawn, by how many it has. Later styles fit more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardStyle {
+    #[default]
+    Full,
+    Compact,
+    Small,
+    /// Too many to arrange by topology: full cards in one column per kind.
+    Columns,
+}
+impl CardStyle {
+    pub fn for_count(cards: usize) -> Self {
+        match cards {
+            0..=12 => Self::Full,
+            13..=40 => Self::Compact,
+            41..=150 => Self::Small,
+            _ => Self::Columns,
+        }
+    }
+    /// Pick this style's value: full (and columns), compact or small.
+    pub fn pick<T>(self, full: T, compact: T, small: T) -> T {
+        match self {
+            Self::Full | Self::Columns => full,
+            Self::Compact => compact,
+            Self::Small => small,
+        }
+    }
+}
+/// What one card has room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    /// Kind, name, build, reading and health.
+    Full,
+    /// Name, reading and build.
+    Main,
+    /// Name and reading.
+    Chip,
+    /// An icon. The name shows on hover, focus and selection.
+    Dot,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasNode {
@@ -23,6 +59,18 @@ pub struct CanvasNode {
     pub candidate: bool,
     pub kind: ComponentKind,
     pub children_height: f64,
+    pub style: CardStyle,
+}
+/// Kinds that others only use. In the layout nothing hangs off them.
+pub fn is_leaf(kind: ComponentKind) -> bool {
+    matches!(
+        kind,
+        ComponentKind::Wallet
+            | ComponentKind::Database
+            | ComponentKind::IdentityProvider
+            | ComponentKind::Oracle
+            | ComponentKind::Workspace
+    )
 }
 /// Track visible identities, independently of saved positions and live metrics.
 #[derive(Clone, Default)]
@@ -49,11 +97,54 @@ impl CanvasNode {
     pub fn is_embedded(&self) -> bool {
         self.id != self.owner
     }
+    pub fn face(&self) -> Face {
+        let nested = self.parent.is_some();
+        let owner = self.children_height > 0.0;
+        match self.style {
+            CardStyle::Full | CardStyle::Columns => Face::Full,
+            CardStyle::Compact if !nested && (owner || !is_leaf(self.kind)) => Face::Main,
+            CardStyle::Compact => Face::Chip,
+            CardStyle::Small if nested || owner || self.kind == ComponentKind::Mint => Face::Chip,
+            CardStyle::Small if is_leaf(self.kind) => Face::Dot,
+            CardStyle::Small => Face::Main,
+        }
+    }
+    pub fn size(&self) -> (f64, f64) {
+        let nested = self.parent.is_some();
+        match (self.face(), self.style) {
+            (Face::Full, _) if self.is_embedded() => (232.0, 88.0),
+            (Face::Full, _) => (260.0, 144.0),
+            (Face::Main, CardStyle::Small) => (164.0, 70.0),
+            (Face::Main, _) => (198.0, 78.0),
+            (Face::Chip, CardStyle::Small) if nested => (122.0, 40.0),
+            (Face::Chip, CardStyle::Small) => (134.0, 44.0),
+            (Face::Chip, _) if nested => (182.0, 44.0),
+            (Face::Chip, _) => (140.0, 44.0),
+            (Face::Dot, _) => (30.0, 30.0),
+        }
+    }
     pub fn height(&self) -> f64 {
-        if self.is_embedded() { 88.0 } else { HEIGHT }
+        self.size().1
     }
     pub fn width(&self) -> f64 {
-        if self.is_embedded() { 232.0 } else { WIDTH }
+        self.size().0
+    }
+    /// Space between a card and what is nested under it.
+    pub fn gap(&self) -> f64 {
+        self.style.pick(20.0, 8.0, 6.0)
+    }
+    /// How far the outline around a card and its nested cards sticks out.
+    pub fn outset(&self) -> f64 {
+        if self.children_height > 0.0 {
+            self.style.pick(12.0, 8.0, 6.0)
+        } else {
+            0.0
+        }
+    }
+    /// Everything this card covers, including its nested cards.
+    pub fn footprint(&self) -> (f64, f64) {
+        let outset = 2.0 * self.outset();
+        (self.width() + outset, group_height(self) + outset)
     }
     // Grouped workloads retain their component identity and their old standalone
     // position, but store their new relative position separately per parent.
@@ -131,6 +222,7 @@ pub fn nodes(cell: &EnvironmentCell) -> Vec<CanvasNode> {
                     .is_some_and(|d| d.candidate.is_some()),
                 kind: component.kind,
                 children_height: 0.0,
+                style: CardStyle::Full,
             }];
             result.extend(embedded.iter().map(|resource| CanvasNode {
                 id: embedded_id(&component.id, &resource.id),
@@ -141,23 +233,29 @@ pub fn nodes(cell: &EnvironmentCell) -> Vec<CanvasNode> {
                 candidate: false,
                 kind: resource.kind,
                 children_height: 0.0,
+                style: CardStyle::Full,
             }));
             result
         })
         .collect::<Vec<_>>();
-    let mut heights = BTreeMap::<String, f64>::new();
-    for node in &nodes {
-        if let Some(parent) = &node.parent {
-            *heights.entry(parent.clone()).or_default() += node.height() + 20.0;
-        }
-    }
-    for node in &mut nodes {
-        node.children_height = heights.get(&node.id).copied().unwrap_or_default();
-    }
+    restyle(&mut nodes, CardStyle::Full);
     // Paint wrappers before their children, even when a database precedes its
     // consumer in the API response.
     nodes.sort_by_key(|node| (node.parent.is_some(), !node.is_embedded()));
     nodes
+}
+/// Draw `nodes` in `style`, which decides every card's size.
+pub fn restyle(nodes: &mut [CanvasNode], style: CardStyle) {
+    let mut heights = BTreeMap::<String, f64>::new();
+    for node in nodes.iter_mut() {
+        node.style = style;
+        if let Some(parent) = &node.parent {
+            *heights.entry(parent.clone()).or_default() += node.height() + node.gap();
+        }
+    }
+    for node in nodes {
+        node.children_height = heights.get(&node.id).copied().unwrap_or_default();
+    }
 }
 pub fn selected_owner<'a>(cell: &'a EnvironmentCell, id: &str) -> Option<&'a ComponentView> {
     cell.components.items.iter().find(|c| {
@@ -168,13 +266,12 @@ pub fn selected_owner<'a>(cell: &'a EnvironmentCell, id: &str) -> Option<&'a Com
     })
 }
 pub fn group_height(node: &CanvasNode) -> f64 {
-    node.height()
-        + node.children_height
-        + if node.children_height > 0.0 {
-            20.0
-        } else {
-            0.0
-        }
+    let gap = if node.children_height > 0.0 {
+        node.gap()
+    } else {
+        0.0
+    };
+    node.height() + node.children_height + gap
 }
 pub fn world_position(node: &CanvasNode, positions: &Positions) -> (f64, f64) {
     let local = positions
@@ -186,50 +283,37 @@ pub fn world_position(node: &CanvasNode, positions: &Positions) -> (f64, f64) {
         (parent.0 + local.0, parent.1 + local.1)
     })
 }
-pub fn ensure_positions(nodes: &[CanvasNode], positions: &mut Positions) {
-    positions
-        .retain(|_, p| p.0.is_finite() && p.1.is_finite() && p.0.abs() < 1e7 && p.1.abs() < 1e7);
-    for node in nodes.iter().filter(|n| n.parent.is_none()) {
-        if positions.contains_key(&node.id) {
+/// Stack nested cards under their owner, keeping the ones already placed.
+pub fn place_nested(nodes: &[CanvasNode], positions: &mut Positions) {
+    let mut offsets = BTreeMap::<&str, f64>::new();
+    for node in nodes {
+        let Some(owner) = owner(node, nodes) else {
             continue;
-        }
-        let column = match node.kind {
-            ComponentKind::Bitcoin | ComponentKind::IdentityProvider | ComponentKind::Database => 0,
-            ComponentKind::Lightning
-            | ComponentKind::ArkServer
-            | ComponentKind::SparkServer
-            | ComponentKind::PaymentProcessor
-            | ComponentKind::Proxy => 1,
-            ComponentKind::Mint | ComponentKind::Oracle => 2,
-            ComponentKind::Wallet | ComponentKind::Workspace => 3,
         };
-        let x = 40.0 + f64::from(column) * 340.0;
-        let mut y = 40.0;
-        while nodes.iter().filter(|n| n.parent.is_none()).any(|other| {
-            positions.get(&other.id).is_some_and(|p| {
-                (p.0 - x).abs() < WIDTH + 48.0
-                    && y < p.1 + group_height(other) + 44.0
-                    && y + group_height(node) + 44.0 > p.1
-            })
-        }) {
-            y += 60.0;
-        }
-        positions.insert(node.id.clone(), (x, y));
+        let offset = offsets
+            .entry(&owner.id)
+            .or_insert(owner.height() + owner.gap());
+        let stacked = ((owner.width() - node.width()) / 2.0, *offset);
+        let position = positions.entry(node.position_key()).or_insert(stacked);
+        *position = inside(node, owner, *position);
+        *offset += node.height() + owner.gap();
     }
-    let mut offsets = BTreeMap::<String, f64>::new();
-    for node in nodes.iter().filter(|n| n.parent.is_some()) {
-        let parent = node.parent.as_ref().unwrap();
-        let offset = offsets.entry(parent.clone()).or_insert(164.0);
-        let position = positions
-            .entry(node.position_key())
-            .or_insert(((WIDTH - node.width()) / 2.0, *offset));
-        let parent = nodes.iter().find(|n| &n.id == parent).unwrap();
-        position.0 = position.0.clamp(0.0, WIDTH - node.width());
-        position.1 = position
-            .1
-            .clamp(154.0, group_height(parent) - node.height());
-        *offset += node.height() + 20.0;
-    }
+}
+fn owner<'a>(node: &CanvasNode, nodes: &'a [CanvasNode]) -> Option<&'a CanvasNode> {
+    let id = node.parent.as_ref()?;
+    nodes.iter().find(|n| &n.id == id)
+}
+/// Keep a nested card within its owner's outline.
+fn inside(node: &CanvasNode, owner: &CanvasNode, position: (f64, f64)) -> (f64, f64) {
+    (
+        position
+            .0
+            .clamp(0.0, (owner.width() - node.width()).max(0.0)),
+        position.1.clamp(
+            owner.height() + owner.gap() / 2.0,
+            group_height(owner) - node.height(),
+        ),
+    )
 }
 pub fn move_node(
     node: &CanvasNode,
@@ -237,46 +321,32 @@ pub fn move_node(
     positions: &mut Positions,
     delta: (f64, f64),
 ) {
-    let previous = positions
-        .get(&node.position_key())
-        .copied()
-        .unwrap_or_default();
+    let key = node.position_key();
+    let previous = positions.get(&key).copied().unwrap_or_default();
     let mut next = (previous.0 + delta.0, previous.1 + delta.1);
-    if let Some(parent) = node
-        .parent
-        .as_ref()
-        .and_then(|id| nodes.iter().find(|n| &n.id == id))
-    {
-        next.0 = next.0.clamp(0.0, WIDTH - node.width());
-        next.1 = next.1.clamp(154.0, group_height(parent) - node.height());
+    if let Some(owner) = owner(node, nodes) {
+        next = inside(node, owner, next);
     }
-    positions.insert(node.position_key(), next);
+    positions.insert(key, next);
 }
+/// Left, top, right and bottom of every card, or an empty canvas.
 pub fn bounds(nodes: &[CanvasNode], positions: &Positions) -> (f64, f64, f64, f64) {
-    let roots = nodes
+    nodes
         .iter()
         .filter(|n| n.parent.is_none())
-        .collect::<Vec<_>>();
-    if roots.is_empty() {
-        return (0.0, 0.0, 900.0, 500.0);
-    }
-    let x = roots
-        .iter()
-        .map(|n| world_position(n, positions).0 - 36.0)
-        .fold(f64::INFINITY, f64::min);
-    let y = roots
-        .iter()
-        .map(|n| world_position(n, positions).1 - 36.0)
-        .fold(f64::INFINITY, f64::min);
-    let right = roots
-        .iter()
-        .map(|n| world_position(n, positions).0 + WIDTH + 36.0)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let bottom = roots
-        .iter()
-        .map(|n| world_position(n, positions).1 + group_height(n) + 36.0)
-        .fold(f64::NEG_INFINITY, f64::max);
-    (x, y, (right - x).max(500.0), (bottom - y).max(320.0))
+        .map(|node| {
+            let (x, y) = world_position(node, positions);
+            let outset = node.outset();
+            let (width, height) = node.footprint();
+            (
+                x - outset,
+                y - outset,
+                x - outset + width,
+                y - outset + height,
+            )
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .unwrap_or((0.0, 0.0, 900.0, 500.0))
 }
 // Keep saved implementation IDs intact while presenting their current names.
 /// The implementation and what runs: the resolved version, or the candidate's
@@ -376,28 +446,8 @@ mod tests {
             candidate: false,
             kind,
             children_height: 0.0,
+            style: CardStyle::Full,
         }
-    }
-    #[test]
-    fn saved_positions_survive_reordering_and_new_components() {
-        let mut items = vec![
-            node("chain", ComponentKind::Bitcoin),
-            node("oidc", ComponentKind::IdentityProvider),
-        ];
-        let mut positions = Positions::new();
-        ensure_positions(&items, &mut positions);
-        move_node(&items[1], &items, &mut positions, (-400.0, 180.0));
-        let before = positions.clone();
-        let encoded = serde_json::to_string(&Layout { positions }).unwrap();
-        let mut restored = serde_json::from_str::<Layout>(&encoded).unwrap().positions;
-        items.reverse();
-        items.push(node("database", ComponentKind::Database));
-        ensure_positions(&items, &mut restored);
-        assert_eq!(restored["oidc"], before["oidc"]);
-        assert_eq!(restored["chain"], before["chain"]);
-        assert_eq!(restored.len(), 3);
-        let b = bounds(&items, &restored);
-        assert!(b.0 < 0.0);
     }
     #[test]
     fn parent_moves_children_and_embedded_moves_remain_inside_group() {
@@ -408,7 +458,7 @@ mod tests {
         child.owner = "mint".into();
         let items = vec![parent, child];
         let mut p = Positions::new();
-        ensure_positions(&items, &mut p);
+        place_nested(&items, &mut p);
         let before = world_position(&items[1], &p);
         move_node(&items[0], &items, &mut p, (100.0, -50.0));
         assert_eq!(
@@ -459,7 +509,7 @@ mod tests {
             ("db".into(), (1400.0, 800.0)),
             (embedded.clone(), (14.0, 164.0)),
         ]);
-        ensure_positions(&items, &mut p);
+        place_nested(&items, &mut p);
         assert_eq!(p[&embedded], (14.0, 164.0));
         assert_eq!(p[&db.position_key()], (0.0, 272.0));
         assert_eq!(p["db"], (1400.0, 800.0));
@@ -468,12 +518,8 @@ mod tests {
         assert_eq!(world_position(db, &p), (before.0 + 100.0, before.1 + 50.0));
         move_node(db, &items, &mut p, (10000.0, 10000.0));
         assert_eq!(p[&db.position_key()], (0.0, 456.0));
-        let saved = serde_json::to_string(&Layout {
-            positions: p.clone(),
-        })
-        .unwrap();
-        let mut restored = serde_json::from_str::<Layout>(&saved).unwrap().positions;
-        ensure_positions(&items, &mut restored);
+        let mut restored = p.clone();
+        place_nested(&items, &mut restored);
         assert_eq!(restored, p);
     }
     #[test]
@@ -498,12 +544,21 @@ mod tests {
         );
     }
     #[test]
-    fn invalid_saved_coordinates_are_replaced() {
-        let items = vec![node("oidc", ComponentKind::IdentityProvider)];
-        let mut p = Positions::from([("oidc".into(), (f64::NAN, 0.0))]);
-        ensure_positions(&items, &mut p);
-        assert!(p["oidc"].0.is_finite());
-        assert_eq!(appearance(items[0].kind).1, "Identity / OIDC");
+    fn nested_cards_fit_inside_their_owner_in_every_style() {
+        for style in [CardStyle::Full, CardStyle::Compact, CardStyle::Small] {
+            let mut items = nodes(&resource_cell(false));
+            restyle(&mut items, style);
+            let mut p = Positions::new();
+            place_nested(&items, &mut p);
+            let mint = items.iter().find(|n| n.id == "mint").unwrap();
+            let mut last = mint.height();
+            for child in items.iter().filter(|n| n.parent.is_some()) {
+                let (x, y) = p[&child.position_key()];
+                assert!(x >= 0.0 && x + child.width() <= mint.width());
+                assert!(y >= last && y + child.height() <= group_height(mint));
+                last = y + child.height();
+            }
+        }
     }
     #[test]
     fn refit_detects_additions_without_reacting_to_updates_removals_or_cell_switches() {

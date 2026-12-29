@@ -5,7 +5,10 @@ mod channels;
 mod holdings;
 mod ldk;
 mod ldk_server;
+mod moves;
+mod quick;
 mod retention;
+mod snapshot;
 use crate::{Error, cell::Cells};
 use futures::{StreamExt, stream};
 use k8s_openapi::api::core::v1::Pod;
@@ -13,37 +16,60 @@ use kube::{
     Api, ResourceExt,
     api::{ApiResource, DynamicObject, ListParams},
 };
-use proofstorm_core::Capability;
+use proofstorm_core::CellInstance;
 use proofstorm_kube::{COMPONENT_LABEL, INSTANCE_LABEL, instance_namespace};
-use proofstorm_view::{CellUsage, ProcessUsage, SystemView, UsageTotals};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::{sync::watch, task::JoinHandle};
+use proofstorm_view::{CellUsage, ComponentBalance, ProcessUsage, SystemView, UsageTotals};
+pub use snapshot::Snapshot;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, JoinSet},
+    time::Instant,
+};
+
+/// Everything is read this often.
+const SWEEP: Duration = Duration::from_secs(5);
+/// One cell gets at most one quick read in this time, however many of its
+/// actions finish.
+const QUICK: Duration = Duration::from_secs(1);
+
+/// One component's balances and when they were read. Milliseconds.
+#[derive(Clone)]
+struct Reading {
+    started_ms: i64,
+    finished_ms: i64,
+    balance: ComponentBalance,
+}
+/// Readings by cell incarnation. A cell that could not be read is absent.
+type Readings = BTreeMap<String, Vec<Reading>>;
+
+enum Done {
+    Sweep(SystemView, Readings),
+    /// A quick read of one cell, and when it began.
+    Quick(String, Instant, Option<quick::Read>),
+    /// The cell may have another quick read.
+    Rested(String),
+}
 
 pub struct Telemetry {
-    pub receiver: watch::Receiver<SystemView>,
+    pub receiver: watch::Receiver<Snapshot>,
     task: JoinHandle<()>,
 }
 
 impl Telemetry {
+    /// `activity` changes whenever the journal does. `watched` says whether
+    /// anyone has a page open.
     #[must_use]
-    pub fn start(cells: Cells) -> Self {
-        let (sender, receiver) = watch::channel(SystemView::default());
-        let task = tokio::spawn(async move {
-            let mut timer = tokio::time::interval(Duration::from_secs(5));
-            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                timer.tick().await;
-                let mut snapshot = match cells.system().await {
-                    Ok(snapshot) => snapshot,
-                    Err(_) => SystemView {
-                        error: Some("System measurements unavailable.".into()),
-                        ..SystemView::default()
-                    },
-                };
-                retention::retain(&mut snapshot, &sender.borrow());
-                sender.send_replace(snapshot);
-            }
-        });
+    pub fn start(
+        cells: Cells,
+        activity: watch::Receiver<u64>,
+        watched: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let (sender, receiver) = watch::channel(Snapshot::new(now_ms()));
+        let task = tokio::spawn(run(cells, activity, watched, sender));
         Self { receiver, task }
     }
 }
@@ -53,16 +79,114 @@ impl Drop for Telemetry {
     }
 }
 
+/// The only writer of the snapshot. Reads run beside each other and hand it
+/// their results.
+async fn run(
+    cells: Cells,
+    mut activity: watch::Receiver<u64>,
+    watched: impl Fn() -> bool,
+    snapshot: watch::Sender<Snapshot>,
+) {
+    let mut timer = crate::events::timer(SWEEP);
+    let mut reads = JoinSet::new();
+    let mut sweeping = false;
+    let mut finished = quick::Finished::new(now());
+    // Components to read again, by cell, and the cells that must wait.
+    let mut wanted = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut busy = BTreeSet::new();
+    loop {
+        tokio::select! {
+            _ = timer.tick(), if !sweeping => {
+                sweeping = true;
+                let cells = cells.clone();
+                reads.spawn(async move {
+                    let (view, readings) = cells.sweep().await.unwrap_or_else(|_| {
+                        let error = Some("System measurements unavailable.".into());
+                        (SystemView { error, ..SystemView::default() }, Readings::new())
+                    });
+                    Done::Sweep(view, readings)
+                });
+            }
+            Ok(()) = activity.changed() => {
+                // With no page open, nobody waits for the change: the next
+                // sweep is soon enough.
+                if !watched() {
+                    finished = quick::Finished::new(now());
+                    continue;
+                }
+                let instances = snapshot
+                    .borrow()
+                    .view
+                    .cells
+                    .iter()
+                    .map(|cell| cell.id.clone())
+                    .collect::<Vec<_>>();
+                for (id, touched) in finished.take(&cells, &instances, now()) {
+                    wanted.entry(id).or_default().extend(touched);
+                }
+            }
+            Some(done) = reads.join_next() => match done {
+                Ok(Done::Sweep(view, readings)) => {
+                    sweeping = false;
+                    snapshot.send_modify(|snapshot| snapshot.sweep(view, readings));
+                }
+                Ok(Done::Quick(id, began, read)) => {
+                    if let Some(read) = read {
+                        // Pages needn't fetch again what still reads the same.
+                        snapshot.send_if_modified(|snapshot| {
+                            snapshot.quick(&read.incarnation, read.readings);
+                            read.changed
+                        });
+                    }
+                    reads.spawn(async move {
+                        tokio::time::sleep_until(began + QUICK).await;
+                        Done::Rested(id)
+                    });
+                }
+                Ok(Done::Rested(id)) => {
+                    busy.remove(&id);
+                }
+                Err(error) => {
+                    eprintln!("cell measurement stopped: {error}");
+                    return;
+                }
+            },
+        }
+        let next = wanted
+            .keys()
+            .filter(|id| !busy.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in next {
+            let touched = wanted.remove(&id).unwrap_or_default();
+            busy.insert(id.clone());
+            let balances = snapshot
+                .borrow()
+                .view
+                .cell(&id)
+                .map(|cell| cell.balances.clone())
+                .unwrap_or_default();
+            let cells = cells.clone();
+            reads.spawn(async move {
+                let began = Instant::now();
+                let read = cells.quick_read(&id, &balances, &touched).await;
+                Done::Quick(id, began, read)
+            });
+        }
+    }
+}
+
 impl Cells {
     pub async fn system(&self) -> Result<SystemView, Error> {
-        for capability in [
-            Capability::CellRead,
-            Capability::CellStatus,
-            Capability::ActivityRead,
-        ] {
-            self.store
-                .authorize(&self.workspace, &self.principal, capability)?;
-        }
+        let mut snapshot = Snapshot::new(now_ms());
+        let (view, readings) = self.sweep().await?;
+        snapshot.sweep(view, readings);
+        Ok(snapshot.view)
+    }
+
+    /// Read every cell. Balances come apart from the view, with their times.
+    async fn sweep(&self) -> Result<(SystemView, Readings), Error> {
+        self.authorize_viewer()?;
         // Identity is all the sampler needs from a cell: read metadata only.
         let mut scoped = Vec::new();
         for (identity, metadata) in self.runtime.workspace_cells(&self.workspace).await? {
@@ -81,7 +205,7 @@ impl Cells {
                 Err(error) => return Err(error.into()),
             }
         }
-        let mut cells = stream::iter(scoped)
+        let sampled = stream::iter(scoped)
             .map(|(identity, resource_name, name)| {
                 let service = (*self).clone();
                 async move { service.sample_cell(&identity, &resource_name, name).await }
@@ -89,6 +213,12 @@ impl Cells {
             .buffer_unordered(2)
             .collect::<Vec<_>>()
             .await;
+        let mut cells = Vec::new();
+        let mut readings = Readings::new();
+        for (cell, read) in sampled {
+            readings.extend(read.map(|read| (cell.incarnation.clone(), read)));
+            cells.push(cell);
+        }
         cells.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         let mut totals =
             UsageTotals::from_processes(cells.iter().flat_map(|cell| cell.processes.iter()));
@@ -96,12 +226,13 @@ impl Cells {
             totals.cpu_millicores = None;
             totals.memory_bytes = None;
         }
-        Ok(SystemView {
+        let view = SystemView {
             sampled_at_unix: now(),
             error: None,
             cells,
             totals,
-        })
+        };
+        Ok((view, readings))
     }
 
     async fn sample_cell(
@@ -109,9 +240,9 @@ impl Cells {
         identity: &proofstorm_kube::CellIdentity,
         resource_name: &str,
         name: Option<String>,
-    ) -> CellUsage {
+    ) -> (CellUsage, Option<Vec<Reading>>) {
         let mut usage = CellUsage {
-            incarnation: format!("{}:{}", identity.workspace_id, identity.instance_key),
+            incarnation: incarnation(&identity.workspace_id, &identity.instance_key),
             id: identity.instance_id.clone(),
             name: name.unwrap_or_else(|| identity.instance_id.clone()),
             ..CellUsage::default()
@@ -126,15 +257,13 @@ impl Cells {
             })
         else {
             usage.error = Some("Runtime identity unavailable.".into());
-            return usage;
+            return (usage, None);
         };
         let namespace = instance_namespace(&identity.instance_key);
         let pods = Api::<Pod>::namespaced(self.runtime.client.clone(), &namespace);
         // A cell's pod list grows with its components: read it from the API
         // server's cache, with the longer bound.
-        let params = ListParams::default()
-            .labels(&format!("{INSTANCE_LABEL}={}", identity.instance_key))
-            .match_any();
+        let params = cell_pods(&identity.instance_key);
         let resource = ApiResource {
             group: "metrics.k8s.io".into(),
             version: "v1beta1".into(),
@@ -157,7 +286,7 @@ impl Cells {
         );
         let Ok(Ok(pod_list)) = pod_list else {
             usage.error = Some("Processes unavailable.".into());
-            return usage;
+            return (usage, None);
         };
         let measurements = metric_list.ok().and_then(Result::ok);
         if measurements.is_none() {
@@ -180,34 +309,46 @@ impl Cells {
             .processes
             .sort_by(|a, b| (&a.pod, &a.container).cmp(&(&b.pod, &b.container)));
         usage.totals = UsageTotals::from_processes(usage.processes.iter());
-        // A fixed allowlist of passive readers. Never submit managed actions or run wallet SDKs.
-        if self
-            .store
-            .authorize(
-                &self.workspace,
-                &self.principal,
-                Capability::ComponentExecLive,
-            )
-            .is_ok()
-        {
-            // Balances need the cell's components and lock: the store's
-            // published revision has them, so the cell itself is never read.
-            if let Ok(revision) =
-                self.store
-                    .revision(&self.workspace, &self.principal, &instance.revision_digest)
-            {
-                let revision = proofstorm_kube::CellRevision {
-                    workspace_id: identity.workspace_id.clone(),
-                    instance_key: identity.instance_key.clone(),
-                    revision_digest: instance.revision_digest.clone(),
-                    cell: revision.cell,
-                    lock: revision.lock,
-                };
-                usage.balances = balances::sample(&revision, &pods, &pod_list.items).await;
-            }
-        }
-        usage
+        let readings = match self.readable_revision(&instance) {
+            Some(revision) => Some(balances::sample(&revision, &pods, &pod_list.items, None).await),
+            None => None,
+        };
+        (usage, readings)
     }
+
+    /// What the passive readers need to know about a cell: a fixed allowlist
+    /// that never submits managed actions or runs wallet SDKs. `None` without
+    /// the permission to run them.
+    fn readable_revision(&self, instance: &CellInstance) -> Option<proofstorm_kube::CellRevision> {
+        if !self.may_see_balances() {
+            return None;
+        }
+        // Balances need the cell's components and lock: the store's
+        // published revision has them, so the cell itself is never read.
+        let revision = self
+            .store
+            .revision(&self.workspace, &self.principal, &instance.revision_digest)
+            .ok()?;
+        Some(proofstorm_kube::CellRevision {
+            workspace_id: instance.workspace_id.clone(),
+            instance_key: instance.instance_key.clone(),
+            revision_digest: instance.revision_digest.clone(),
+            cell: revision.cell,
+            lock: revision.lock,
+        })
+    }
+}
+
+/// One cell's life from creation to removal. A cell made again under the same
+/// name is another one.
+fn incarnation(workspace: &str, instance_key: &str) -> String {
+    format!("{workspace}:{instance_key}")
+}
+
+fn cell_pods(instance_key: &str) -> ListParams {
+    ListParams::default()
+        .labels(&format!("{INSTANCE_LABEL}={instance_key}"))
+        .match_any()
 }
 
 fn processes(pod: &Pod, metric: Option<&DynamicObject>) -> Vec<ProcessUsage> {
@@ -332,12 +473,15 @@ pub fn quantity(value: &str) -> Option<f64> {
     let number = number.parse::<f64>().ok()? * factor;
     (number.is_finite() && number >= 0.0).then_some(number)
 }
-fn now() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or_default()
+}
+fn now() -> i64 {
+    now_ms() / 1000
 }
 
 #[cfg(test)]
@@ -399,7 +543,11 @@ mod live_relationship_tests {
             .unwrap();
         let pods = Api::<Pod>::namespaced(client, &instance_namespace(&cell.spec.instance_key));
         let inventory = pods.list(&ListParams::default()).await.unwrap().items;
-        let observations = balances::sample(&cell.revision, &pods, &inventory).await;
+        let observations = balances::sample(&cell.revision, &pods, &inventory, None)
+            .await
+            .into_iter()
+            .map(|reading| reading.balance)
+            .collect::<Vec<_>>();
         let components = cell
             .revision
             .cell
@@ -465,7 +613,11 @@ mod live_relationship_tests {
             .unwrap();
         let pods = Api::<Pod>::namespaced(client, &instance_namespace(&cell.spec.instance_key));
         let inventory = pods.list(&ListParams::default()).await.unwrap().items;
-        let observations = balances::sample(&cell.revision, &pods, &inventory).await;
+        let observations = balances::sample(&cell.revision, &pods, &inventory, None)
+            .await
+            .into_iter()
+            .map(|reading| reading.balance)
+            .collect::<Vec<_>>();
         let bitcoin = observations
             .iter()
             .filter_map(|b| b.bitcoin.as_ref())

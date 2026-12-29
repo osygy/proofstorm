@@ -1,5 +1,10 @@
 use leptos::prelude::*;
 
+/// This browser's clock.
+#[derive(Clone, Copy)]
+struct Clock(RwSignal<i64>);
+/// The time on screen, which a cell's view sets for what is below it. Kept
+/// apart: what a view provides can outlive it, and would stop the clock.
 #[derive(Clone, Copy)]
 struct ObservationClock(RwSignal<i64>);
 
@@ -14,11 +19,22 @@ pub fn parse_timestamp(value: &str) -> Option<i64> {
 }
 pub fn provide_clock() {
     let now = RwSignal::new(seconds(js_sys::Date::now()));
+    provide_context(Clock(now));
     provide_context(ObservationClock(now));
     let timer = gloo_timers::callback::Interval::new(1000, move || {
         now.set(seconds(js_sys::Date::now()));
     });
     let _timer = StoredValue::new_local(timer);
+}
+/// The clock itself, whatever a view below shows.
+pub fn clock() -> RwSignal<i64> {
+    expect_context::<Clock>().0
+}
+/// Everything below the calling component sees `time`, in milliseconds.
+pub fn follow(time: RwSignal<i64>) {
+    let shown = RwSignal::new(time.get_untracked() / 1000);
+    Effect::new(move |_| shown.set(time.get() / 1000));
+    provide_context(ObservationClock(shown));
 }
 #[derive(Clone, Copy)]
 struct ObservationConnection {

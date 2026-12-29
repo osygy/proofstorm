@@ -1,5 +1,5 @@
 //! Retain last successful relationship observations only within the same rollout.
-use proofstorm_view::SystemView;
+use proofstorm_view::{ComponentBalance, SystemView};
 
 pub(super) fn retain(next: &mut SystemView, previous: &SystemView) {
     if next.error.is_some() {
@@ -20,38 +20,44 @@ pub(super) fn retain(next: &mut SystemView, previous: &SystemView) {
             cell.balances.clone_from(&old.balances);
         }
         for balance in &mut cell.balances {
-            let Some(old) = old.balances.iter().find(|old| {
-                old.component == balance.component
-                    && old.rollout_digest.is_some()
-                    && old.rollout_digest == balance.rollout_digest
-            }) else {
-                continue;
-            };
-            if let Some(current) = &mut balance.bitcoin
-                && (current.error.is_some() || cell.error.is_some())
-            {
-                if let Some(old) = &old.bitcoin {
-                    *current = old.clone();
-                }
-                current.error = Some("Peer observation unavailable".into());
-            }
-            if let Some(current) = &mut balance.lightning
-                && (current.error.is_some() || cell.error.is_some())
-            {
-                if let Some(old) = &old.lightning {
-                    *current = old.clone();
-                }
-                current.error = Some("Channel observation unavailable".into());
-            }
-            if let Some(current) = &mut balance.holdings
-                && (current.error.is_some() || cell.error.is_some())
-            {
-                if let Some(old) = &old.holdings {
-                    *current = old.clone();
-                }
-                current.error = Some("Holdings observation unavailable".into());
-            }
+            keep_last(balance, &old.balances, cell.error.is_some());
         }
+    }
+}
+
+/// Replace what could not be read with what was read last. `failed`: nothing
+/// could be.
+pub(super) fn keep_last(balance: &mut ComponentBalance, old: &[ComponentBalance], failed: bool) {
+    let Some(old) = old.iter().find(|old| {
+        old.component == balance.component
+            && old.rollout_digest.is_some()
+            && old.rollout_digest == balance.rollout_digest
+    }) else {
+        return;
+    };
+    if let Some(current) = &mut balance.bitcoin
+        && (current.error.is_some() || failed)
+    {
+        if let Some(old) = &old.bitcoin {
+            *current = old.clone();
+        }
+        current.error = Some("Peer observation unavailable".into());
+    }
+    if let Some(current) = &mut balance.lightning
+        && (current.error.is_some() || failed)
+    {
+        if let Some(old) = &old.lightning {
+            *current = old.clone();
+        }
+        current.error = Some("Channel observation unavailable".into());
+    }
+    if let Some(current) = &mut balance.holdings
+        && (current.error.is_some() || failed)
+    {
+        if let Some(old) = &old.holdings {
+            *current = old.clone();
+        }
+        current.error = Some("Holdings observation unavailable".into());
     }
 }
 

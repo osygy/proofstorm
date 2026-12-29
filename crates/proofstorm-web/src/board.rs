@@ -2,7 +2,7 @@
 //! reader. The GUI is the operator's view, so it shows every post, labeled
 //! with who it is shared with, and reading here records nothing.
 use crate::{board_model as model, client, inspector::time};
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use proofstorm_core::board::{Audience, BoardHeader, BoardPart, PartKind};
 use proofstorm_view::{BoardPostView, BoardQuery, BoardView, EnvironmentCell};
 
@@ -29,8 +29,12 @@ pub struct Board {
 
 impl Board {
     /// Keep `cell`'s board loaded, and the selected post while `drawer` shows
-    /// the board. Both refresh when the cell records new activity.
-    pub fn new(cell: RwSignal<Option<EnvironmentCell>>, drawer: RwSignal<&'static str>) -> Self {
+    /// the board. Both refresh when `journal` says that it changed.
+    pub fn new(
+        cell: RwSignal<Option<EnvironmentCell>>,
+        drawer: RwSignal<&'static str>,
+        journal: RwSignal<u64>,
+    ) -> Self {
         let board = Self {
             view: RwSignal::new(None),
             selected: RwSignal::new(None),
@@ -38,22 +42,32 @@ impl Board {
             filters: RwSignal::new(Filters::default()),
             error: RwSignal::new(None),
         };
-        // The newest action changes whenever anything is posted or read.
+        let open = Memo::new(move |_| cell.with(|cell| cell.as_ref().map(|cell| cell.id.clone())));
+        let showing = Memo::new(move |_| drawer.get() == "board");
+        // Closed, only the tab's count shows: the cell's own reloads say soon
+        // enough that there is something new.
         let latest = Memo::new(move |_| {
             cell.with(|cell| {
-                cell.as_ref().map(|cell| {
-                    let newest = cell.activity.items.iter().map(|a| a.sequence).max();
-                    (cell.id.clone(), newest)
-                })
+                cell.as_ref()?
+                    .activity
+                    .items
+                    .iter()
+                    .map(|a| a.sequence)
+                    .max()
             })
         });
-        let generation = StoredValue::new(0_u64);
+        let changed = move || {
+            if showing.get() {
+                journal.track();
+            } else {
+                latest.track();
+            }
+        };
         Effect::new(move |_| {
-            let Some((id, _)) = latest.get() else {
+            let Some(id) = open.get() else {
                 return;
             };
-            let filters = board.filters.get();
-            if filters.cell != id {
+            if board.filters.with_untracked(|filters| filters.cell != id) {
                 board.view.set(None);
                 board.selected.set(None);
                 board.post.set(None);
@@ -63,20 +77,25 @@ impl Board {
                     pages: 1,
                     ..Filters::default()
                 });
-                return;
             }
-            let query = BoardQuery {
-                instance_id: id,
-                topic: filters.topic,
-                audience: filters.audience,
-                query: Some(filters.query).filter(|text| !text.is_empty()),
-                ..BoardQuery::default()
-            };
-            generation.update_value(|n| *n += 1);
-            let current = generation.get_value();
-            spawn_local(async move {
+        });
+        crate::browser::reread(
+            move || {
+                changed();
+                board.filters.with(|filters| !filters.cell.is_empty()) && open.with(Option::is_some)
+            },
+            move || async move {
+                let filters = board.filters.get_untracked();
+                let query = BoardQuery {
+                    instance_id: filters.cell.clone(),
+                    topic: filters.topic.clone(),
+                    audience: filters.audience,
+                    query: Some(filters.query.clone()).filter(|text| !text.is_empty()),
+                    ..BoardQuery::default()
+                };
                 let result = client::board(&query, filters.pages).await;
-                if generation.get_value() != current {
+                // Asking for something else meanwhile causes another read.
+                if board.filters.try_get_untracked() != Some(filters) {
                     return;
                 }
                 match result {
@@ -92,20 +111,20 @@ impl Board {
                     }
                     Err(message) => board.error.set(Some(message)),
                 }
-            });
-        });
-        let reading = StoredValue::new(0_u64);
-        Effect::new(move |_| {
-            let (Some((id, _)), Some(number), "board") =
-                (latest.get(), board.selected.get(), drawer.get())
-            else {
-                return;
-            };
-            reading.update_value(|n| *n += 1);
-            let current = reading.get_value();
-            spawn_local(async move {
+            },
+        );
+        let wanted = Memo::new(move |_| Some((open.get()?, board.selected.get()?)));
+        crate::browser::reread(
+            move || {
+                changed();
+                showing.get() && wanted.with(Option::is_some)
+            },
+            move || async move {
+                let Some((id, number)) = wanted.get_untracked() else {
+                    return;
+                };
                 let result = client::board_post(&id, number).await;
-                if reading.get_value() != current {
+                if wanted.try_get_untracked().flatten() != Some((id, number)) {
                     return;
                 }
                 match result {
@@ -117,8 +136,8 @@ impl Board {
                     }
                     Err(message) => board.error.set(Some(message)),
                 }
-            });
-        });
+            },
+        );
         board
     }
 
@@ -360,7 +379,7 @@ fn Part(part: BoardPart) -> impl IntoView {
     };
     let copied = RwSignal::new("Copy");
     let copy = move |_| {
-        spawn_local(async move {
+        leptos::task::spawn_local(async move {
             let Some(window) = web_sys::window() else {
                 return;
             };

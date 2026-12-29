@@ -177,6 +177,48 @@ impl Store {
         Ok((operations, next))
     }
 
+    /// Actions that ran in one cell at any time since `since` (Unix seconds),
+    /// newest first, and whether `limit` left older ones out. Unfinished
+    /// actions are always included.
+    pub fn activity_since(
+        &self,
+        workspace: &str,
+        principal: &str,
+        instance: &str,
+        since: i64,
+        limit: u32,
+    ) -> Result<(Vec<CellOperation>, bool), StoreError> {
+        self.authorize(workspace, principal, Capability::ActivityRead)?;
+        let mut ids = {
+            let db = self.lock()?;
+            // Named, because SQLite would pick the index for the order and
+            // walk the cell's whole history.
+            db.prepare(
+                "SELECT id FROM (
+                   SELECT id,accepted_at FROM actions INDEXED BY actions_by_instance_completion
+                   WHERE workspace_id=?1 AND instance_id=?2 AND completed_at IS NULL
+                   UNION ALL
+                   SELECT id,accepted_at FROM actions INDEXED BY actions_by_instance_completion
+                   WHERE workspace_id=?1 AND instance_id=?2 AND completed_at>=?3
+                 ) ORDER BY accepted_at DESC,id DESC LIMIT ?4",
+            )?
+            .query_map(params![workspace, instance, since, limit + 1], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let truncated = ids.len() > limit as usize;
+        ids.truncate(limit as usize);
+        let operations = ids
+            .into_iter()
+            .map(|id| {
+                self.operation_unchecked(workspace, &id)
+                    .map(|operation| withhold_from(principal, operation))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((operations, truncated))
+    }
+
     /// Bounded, workspace-wide collector queue, including disconnected agents.
     pub fn pending_observations(
         &self,

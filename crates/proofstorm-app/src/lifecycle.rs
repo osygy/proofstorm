@@ -110,7 +110,10 @@ pub async fn reconcile_name(
         if current.resource_uid.is_none() {
             return Err(mismatch());
         }
-        store.bind_runtime(&instance, &current)?;
+        // Every write wakes the open GUIs, so an unchanged binding is left alone.
+        if binding.as_ref() != Some(&current) {
+            store.bind_runtime(&instance, &current)?;
+        }
         return Ok(false);
     }
     // A Pending pod still has a CR. Only a CR that has never been created is an intent.

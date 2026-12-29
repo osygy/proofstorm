@@ -1,0 +1,6 @@
+btc bitcoin
+cln lightning btc lnd~
+lnd lightning btc
+mint-cln mint cln
+mint-v2 mint lnd
+wallet wallet mint-cln* mint-v2*

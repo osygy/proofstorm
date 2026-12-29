@@ -3,6 +3,7 @@ use proofstorm_app::environment::{EnvironmentQuery, ObservationState};
 mod board;
 mod catalog;
 mod directory;
+mod live;
 mod prober;
 
 fn observer(cells: &Cells) -> Cells {
@@ -1007,7 +1008,7 @@ async fn server_collects_disconnected_agent_receipts_and_streams_changes() {
     let event = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         loop {
             let chunk = stream.chunk().await.unwrap().unwrap();
-            if String::from_utf8_lossy(&chunk).contains("event: environment") {
+            if String::from_utf8_lossy(&chunk).contains("event: activity") {
                 break;
             }
         }

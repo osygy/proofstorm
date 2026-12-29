@@ -86,6 +86,13 @@ pub async fn candidate(
 pub async fn system() -> Result<proofstorm_view::SystemView, String> {
     get("/v1/system").await
 }
+pub async fn live(id: &str, since: i64) -> Result<proofstorm_view::LiveView, String> {
+    get(&format!(
+        "/v1/live?instance_id={}&since={since}",
+        encode(id)
+    ))
+    .await
+}
 pub async fn cell(id: &str, history_pages: usize) -> Result<EnvironmentCell, String> {
     let base = format!("/v1/environment?limit=20&instance_id={}", encode(id));
     let view: EnvironmentView = get(&base).await?;

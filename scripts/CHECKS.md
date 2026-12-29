@@ -108,7 +108,7 @@ drift is a failure, not something the runner repairs.
 | `cli-progress` | Actual setup/GUI commands through a PTY, prompt animated feedback, clear line, human summaries and clean explicit JSON |
 | `installation-isolation` | Two owned installations pull their own fixture image and reject the other's digest; no external registry upload |
 | `slice5` | Native wallet funding, self-swap, invoice, payment and claim; exact fee accounting from separate wallet and mint observations; deterministic receipts and teardown |
-| `quote-composition` | Native wallet and external Lightning payments to independent quotes, exact claim state, recipient balances and selected receipt privacy |
+| `quote-composition` | Native wallet and external Lightning payments to independent quotes, exact claim state, recipient balances, the live view reporting a payment, and selected receipt privacy |
 | `failed-melt` | Unroutable native payment leaves mint and wallet quotes unpaid, funds unspent and recipient empty; exported observations match |
 | `ldk-server-processor` | CDK gRPC mutual TLS, funded BOLT11 mint/melt, unpaid quote recovery after processor restart, persistent node identity and BOLT12 payment recognition |
 | `bark-processor` | Native AMD64/ARM64 published images, BOLT11/sat mint/melt, original-quote reconciliation across stack restarts, persistent wallet/server/CLN identities, nine mTLS refusals and independent settlement/cleanup |

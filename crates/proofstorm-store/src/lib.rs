@@ -342,6 +342,8 @@ impl Store {
                ON actions(workspace_id, instance_id, accepted_at DESC, id DESC);
              CREATE INDEX IF NOT EXISTS actions_by_instance_sequence
                ON actions(workspace_id, instance_id, sequence);
+             CREATE INDEX IF NOT EXISTS actions_by_instance_completion
+               ON actions(workspace_id, instance_id, completed_at);
              CREATE TABLE IF NOT EXISTS idempotency (
                workspace_id TEXT NOT NULL,
                principal_id TEXT NOT NULL,
@@ -1794,12 +1796,14 @@ impl Store {
         id: &str,
     ) -> Result<CellOperation, StoreError> {
         connection
-            .query_row(
+            .prepare_cached(
                 "SELECT instance_id, principal_id, sequence, kind_json,
                         capability_json, resource_name, request_digest, request_json, phase_json,
                         accepted_at, started_at, completed_at, artifact_json,
                         (SELECT revision_digest FROM operation_revisions r WHERE r.workspace_id=actions.workspace_id AND r.operation_id=actions.id)
                  FROM actions WHERE workspace_id = ?1 AND id = ?2",
+            )?
+            .query_row(
                 params![workspace, id],
                 |row| {
                     Ok((

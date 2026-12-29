@@ -27,6 +27,33 @@ pub struct Edge {
     pub stale: bool,
     pub lane: usize,
 }
+impl Edge {
+    /// The same line without its amounts, which change far more often than
+    /// where lines run.
+    pub fn bare(&self) -> Self {
+        Self {
+            kind: match self.kind {
+                EdgeKind::Channel { .. } => EdgeKind::Channel {
+                    capacity: 0,
+                    local: 0,
+                    remote: 0,
+                    active: true,
+                },
+                EdgeKind::Holding { .. } => EdgeKind::Holding { sat: 0 },
+                EdgeKind::Declared => EdgeKind::Declared,
+                EdgeKind::BitcoinPeer => EdgeKind::BitcoinPeer,
+            },
+            stale: false,
+            ..self.clone()
+        }
+    }
+}
+pub fn channel_edge(channel: &str) -> String {
+    format!("channel:{channel}")
+}
+pub fn holding_edge(wallet: &str, mint: &str) -> String {
+    format!("holding:{wallet}:{mint}")
+}
 #[allow(
     clippy::too_many_lines,
     reason = "single projection reconciles declared links and two independently sampled relationship kinds"
@@ -204,7 +231,7 @@ pub fn edges(cell: &EnvironmentCell, usage: Option<&CellUsage>, now: i64) -> Vec
                     )
                 };
                 let edge = Edge {
-                    id: format!("channel:{}", channel.id()),
+                    id: channel_edge(channel.id()),
                     from,
                     to,
                     kind: EdgeKind::Channel {
@@ -239,27 +266,15 @@ pub fn edges(cell: &EnvironmentCell, usage: Option<&CellUsage>, now: i64) -> Vec
         if kind(&balance.component) == Some(ComponentKind::Wallet)
             && let Some(observation) = &balance.holdings
         {
-            let mut held = BTreeMap::<String, u64>::new();
-            for holding in &observation.mints {
-                if let Some(mint) = holding
-                    .mint
-                    .as_ref()
-                    .filter(|id| kind(id) == Some(ComponentKind::Mint))
-                {
-                    *held.entry(mint.clone()).or_default() = held
-                        .get(mint)
-                        .copied()
-                        .unwrap_or(0)
-                        .saturating_add(holding.held_sat());
-                }
-            }
             result.extend(
-                held.into_iter()
-                    .filter(|(_, sat)| *sat > 0)
+                observation
+                    .by_mint()
+                    .into_iter()
+                    .filter(|(mint, sat)| *sat > 0 && kind(mint) == Some(ComponentKind::Mint))
                     .map(|(mint, sat)| Edge {
-                        id: format!("holding:{}:{}", balance.component, mint),
+                        id: holding_edge(&balance.component, mint),
                         from: balance.component.clone(),
-                        to: mint,
+                        to: mint.into(),
                         kind: EdgeKind::Holding { sat },
                         stale: crate::model::observation_freshness(
                             observation.observed_at_unix,
@@ -278,103 +293,16 @@ pub fn edges(cell: &EnvironmentCell, usage: Option<&CellUsage>, now: i64) -> Vec
     result.sort_by(|a, b| a.id.cmp(&b.id));
     let mut lanes = BTreeMap::new();
     for edge in &mut result {
-        let lane = lanes
-            .entry((edge.from.clone(), edge.to.clone()))
-            .or_insert(0);
+        // Both directions share the lanes between two cards.
+        let mut ends = [edge.from.clone(), edge.to.clone()];
+        ends.sort();
+        let lane = lanes.entry(ends).or_insert(0);
         edge.lane = *lane;
         *lane += 1;
     }
     result
 }
 
-#[derive(Clone, Default, PartialEq)]
-pub struct Geometry {
-    pub path: String,
-    pub extent: (f64, f64),
-}
-#[cfg(test)]
-pub fn geometry(from: (f64, f64), to: (f64, f64), lane: usize) -> Geometry {
-    sized_geometry(from, (260.0, 144.0), to, (260.0, 144.0), lane)
-}
-pub fn node_geometry(
-    from: &crate::canvas_model::CanvasNode,
-    to: &crate::canvas_model::CanvasNode,
-    positions: &crate::canvas_model::Positions,
-    lane: usize,
-) -> Geometry {
-    sized_geometry(
-        crate::canvas_model::world_position(from, positions),
-        (from.width(), from.height()),
-        crate::canvas_model::world_position(to, positions),
-        (to.width(), to.height()),
-        lane,
-    )
-}
-fn sized_geometry(
-    from: (f64, f64),
-    from_size: (f64, f64),
-    to: (f64, f64),
-    to_size: (f64, f64),
-    lane: usize,
-) -> Geometry {
-    let offset = f64::from(u32::try_from(lane).unwrap_or(0)) * 48.0;
-    if (to.0 - from.0).abs() > 280.0 {
-        let (start, end) = if to.0 > from.0 {
-            (
-                (from.0 + from_size.0, from.1 + from_size.1 / 2.0),
-                (to.0, to.1 + to_size.1 / 2.0),
-            )
-        } else {
-            (
-                (from.0, from.1 + from_size.1 / 2.0),
-                (to.0 + to_size.0, to.1 + to_size.1 / 2.0),
-            )
-        };
-        let middle = (
-            f64::midpoint(start.0, end.0),
-            f64::midpoint(start.1, end.1) - offset,
-        );
-        Geometry {
-            path: format!(
-                "M {} {} Q {} {} {} {} T {} {}",
-                start.0,
-                start.1,
-                middle.0,
-                start.1 - offset,
-                middle.0,
-                middle.1,
-                end.0,
-                end.1
-            ),
-            extent: middle,
-        }
-    } else {
-        let same_column = (from.0 - to.0).abs() < 100.0;
-        let (start, end, route) = if same_column {
-            (
-                (from.0, from.1 + from_size.1 / 2.0),
-                (to.0, to.1 + to_size.1 / 2.0),
-                from.0.min(to.0) - 140.0 - offset,
-            )
-        } else {
-            (
-                (from.0 + from_size.0, from.1 + from_size.1 / 2.0),
-                (to.0 + to_size.0, to.1 + to_size.1 / 2.0),
-                from.0.max(to.0) + 400.0 + offset,
-            )
-        };
-        Geometry {
-            path: format!(
-                "M {} {} C {route} {}, {route} {}, {} {}",
-                start.0, start.1, start.1, end.1, end.0, end.1
-            ),
-            extent: (
-                (start.0 + 6.0 * route + end.0) / 8.0,
-                f64::midpoint(start.1, end.1),
-            ),
-        }
-    }
-}
 pub fn msat(value: u64) -> String {
     let whole = crate::model::sat(value / 1000);
     let remainder = value % 1000;
@@ -423,6 +351,7 @@ mod tests {
             funding_outpoint: point.into(),
             peer_pubkey: peer.into(),
             active: true,
+            pending: false,
             capacity_msat: 100_000,
             local_msat: local,
             remote_msat: remote,
@@ -489,7 +418,7 @@ mod tests {
         assert!(
             result
                 .iter()
-                .any(|e| e.kind == EdgeKind::Holding { sat: 10 })
+                .any(|e| e.kind == EdgeKind::Holding { sat: 910 })
         );
         let first = result.iter().find(|e| e.id == "channel:point:0").unwrap();
         assert_eq!(first.from, "alice");
@@ -527,7 +456,23 @@ mod tests {
             .as_mut()
             .unwrap();
         held.error = None;
+        // A payment in progress keeps its line. A token handed out does not.
         held.mints[0].amounts.retain(|a| a.label == "Pending");
+        assert!(
+            edges(&cell(), Some(&usage), 10)
+                .iter()
+                .any(|e| e.kind == EdgeKind::Holding { sat: 900 })
+        );
+        let held = &mut usage
+            .balances
+            .iter_mut()
+            .find(|b| b.component == "wallet")
+            .unwrap()
+            .holdings
+            .as_mut()
+            .unwrap()
+            .mints[0];
+        held.amounts[0].label = "Pending spent".into();
         assert!(
             edges(&cell(), Some(&usage), 10)
                 .iter()
@@ -535,12 +480,6 @@ mod tests {
         );
         usage.incarnation = "cell:new".into();
         assert!(edges(&cell(), Some(&usage), 10).is_empty());
-    }
-    #[test]
-    fn parallel_channels_have_separate_paths() {
-        let a = geometry((380.0, 40.0), (380.0, 280.0), 0);
-        let b = geometry((380.0, 40.0), (380.0, 280.0), 1);
-        assert!((a.extent.0 - b.extent.0).abs() >= 36.0);
     }
     #[test]
     fn newer_peer_observation_retires_stale_closed_channel() {
@@ -626,15 +565,19 @@ mod tests {
             child
         );
         let items = crate::canvas_model::nodes(&cell);
-        let from = items.iter().find(|n| n.id == "alice").unwrap();
-        let to = items.iter().find(|n| n.id == child).unwrap();
         let positions = crate::canvas_model::Positions::from([
             ("alice".into(), (0.0, 0.0)),
             ("mint".into(), (680.0, 0.0)),
             (child, (14.0, 164.0)),
         ]);
-        let path = node_geometry(from, to, &positions, 0).path;
-        assert!(path.ends_with("694 208"), "{path}");
+        let edge = result.iter().find(|e| e.id == "channel:shared-id");
+        let edge = Edge {
+            lane: 0,
+            ..edge.unwrap().clone()
+        };
+        let path = &crate::routing::routes(&items, &[edge], &positions)["channel:shared-id"].path;
+        // It ends on the nested card's left side, not on its owner's.
+        assert!(path.contains(" 694 "), "{path}");
     }
     #[test]
     fn runtime_bitcoin_peers_deduplicate_and_retire_when_disconnected() {

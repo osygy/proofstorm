@@ -80,6 +80,10 @@ pub(crate) fn ComponentPanel(
     view! { <div class=format!("component-panel type-{}",crate::canvas_model::appearance(component.kind).0)><span class="eyebrow type-label">{crate::canvas_model::appearance(component.kind).1}{candidate.then(|| view!{<span class="candidate-chip">"Candidate"</span>})}</span><h3>{component.id.clone()}</h3><p>{crate::canvas_model::implementation_label(&component.implementation).to_owned()}" · "{health(&component)}</p>
         <VersionDetails component=component.clone() />
         <BalancePanel telemetry cell_id=cell.id.clone() component=component.id.clone() />
+        {move ||telemetry.with(|system|{
+            let usage=system.as_ref().and_then(|system|system.cell(&cell.id));
+            crate::readings::memory(usage,&component.id)
+        }).map(|memory|view!{<div class="balance-row"><span>"Memory"</span><strong>{memory}</strong></div>})}
     </div> }.into_any()
 }
 #[component]

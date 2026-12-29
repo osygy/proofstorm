@@ -29,7 +29,7 @@ pub(super) fn project(dashboard: &str, balance: &str) -> Option<LightningObserva
         let state = capture(html, r#"<span class="status-badge status-(?:active|inactive)">(Active|Inactive)</span>"#)?;
         checked(ObservedChannel {
             channel_id: Some(id), funding_outpoint: String::new(), capacity_only: true,
-            peer_pubkey: pubkey(&peer)?, active: state == "Active",
+            peer_pubkey: pubkey(&peer)?, active: state == "Active", pending: false,
             capacity_msat: capacity(html, "Total")?,
             local_msat: capacity(html, "Outbound")?, remote_msat: capacity(html, "Inbound")?,
         })

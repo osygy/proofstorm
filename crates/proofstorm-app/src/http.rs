@@ -5,7 +5,7 @@ use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper::body::Frame;
 use tokio::sync::{Semaphore, watch};
 pub(crate) type Body = BoxBody<Bytes, Infallible>;
-use proofstorm_view::{ObserverStatus, SystemView};
+use proofstorm_view::ObserverStatus;
 use std::sync::{Arc, RwLock};
 include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 use hyper::{
@@ -17,6 +17,17 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{convert::Infallible, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet};
+
+/// The most pages that can be open at once.
+const PAGES: usize = 8;
+
+/// What an open page is told about: each says only that something changed.
+#[derive(Clone)]
+struct Feeds {
+    environment: watch::Receiver<u64>,
+    activity: watch::Receiver<u64>,
+    telemetry: watch::Receiver<crate::telemetry::Snapshot>,
+}
 
 /// Serve an already-bound listener, also used by transport contract tests.
 pub async fn serve_listener(cells: Cells, listener: TcpListener) -> Result<(), Error> {
@@ -39,8 +50,18 @@ async fn serve_inner(
     let connections = crate::gui::connections::Connections::new();
     let observer = crate::observer::Observer::start(cells.clone());
     let events = crate::events::Events::start(cells.clone(), observer.status.clone());
-    let telemetry = crate::telemetry::Telemetry::start(cells.clone());
-    let streams = Arc::new(Semaphore::new(8));
+    // An open page holds one of these.
+    let streams = Arc::new(Semaphore::new(PAGES));
+    let pages = streams.clone();
+    let telemetry =
+        crate::telemetry::Telemetry::start(cells.clone(), events.activity.clone(), move || {
+            pages.available_permits() < PAGES
+        });
+    let feeds = Feeds {
+        environment: events.environment.clone(),
+        activity: events.activity.clone(),
+        telemetry: telemetry.receiver.clone(),
+    };
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
@@ -50,14 +71,13 @@ async fn serve_inner(
                 let (socket,peer)=accepted.map_err(|e|Error::failure(e.to_string(),None))?;
                 let cells=cells.clone();
                 let status=observer.status.clone();
-                let events=events.receiver.clone();
-                let telemetry=telemetry.receiver.clone();
+                let feeds=feeds.clone();
                 let streams=streams.clone();
                 let managed=managed.clone();
                 let connections=connections.clone();
                 tasks.spawn(async move {
                     let service=service_fn(move |mut request| {
-                        let (cells,status,events,telemetry,streams,managed)=(cells.clone(),status.clone(),events.clone(),telemetry.clone(),streams.clone(),managed.clone());
+                        let (cells,status,feeds,streams,managed)=(cells.clone(),status.clone(),feeds.clone(),streams.clone(),managed.clone());
                         let connections=connections.clone();
                         async move {
                             if from_other_site(request.headers()) {
@@ -77,7 +97,7 @@ async fn serve_inner(
                                         return Ok(response);
                                     }
                             }
-                            let mut response=handle(cells,status,events,telemetry,streams,request).await?;
+                            let mut response=handle(cells,status,feeds,streams,request).await?;
                             if managed.is_some() { crate::gui::transport::secure(&mut response); }
                             Ok(response)
                         }
@@ -115,8 +135,7 @@ pub(crate) fn from_other_site(headers: &hyper::HeaderMap) -> bool {
 async fn handle(
     cells: Cells,
     observer: Arc<RwLock<ObserverStatus>>,
-    events: watch::Receiver<u64>,
-    telemetry: watch::Receiver<SystemView>,
+    feeds: Feeds,
     streams: Arc<Semaphore>,
     request: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
@@ -130,23 +149,15 @@ async fn handle(
             request.uri().query().unwrap_or_default(),
         )
         .await),
-        "/v1/events" => Ok(event_stream(cells, events, telemetry, streams)),
+        "/v1/events" => Ok(event_stream(cells, feeds, streams)),
         "/v1/system" => {
             if !can_observe(&cells) {
                 return Ok(error(StatusCode::FORBIDDEN, "access_denied"));
             }
-            let mut snapshot = telemetry.borrow().clone();
-            if cells
-                .store
-                .authorize(
-                    &cells.workspace,
-                    &cells.principal,
-                    proofstorm_core::Capability::ComponentExecLive,
-                )
-                .is_err()
-            {
+            let mut snapshot = feeds.telemetry.borrow().view.clone();
+            if !cells.may_see_balances() {
                 for cell in &mut snapshot.cells {
-                    cell.balances.clear();
+                    cell.withhold_balances();
                 }
             }
             Ok(json(StatusCode::OK, &snapshot))
@@ -157,10 +168,14 @@ async fn handle(
             ) else {
                 return Ok(error(StatusCode::BAD_REQUEST, "invalid_query"));
             };
+            // Every page puts the whole cell together again, so few big ones.
             Ok(read_response(
-                cells.environment_read(&query, 24 * 1024).await,
+                cells.environment_read(&query, 1024 * 1024).await,
             ))
         }
+        "/v1/live" => Ok(query_response(&request, |query| {
+            cells.live(query, &feeds.telemetry)
+        })),
         "/v1/board" => Ok(query_response(&request, |query| cells.board(query))),
         "/v1/board/post" => Ok(query_response(&request, |query| cells.board_post(query))),
         "/v1/observer" => {
@@ -304,25 +319,9 @@ fn asset(path: &str) -> Response<Body> {
 }
 
 fn can_observe(cells: &Cells) -> bool {
-    [
-        proofstorm_core::Capability::CellRead,
-        proofstorm_core::Capability::CellStatus,
-        proofstorm_core::Capability::ActivityRead,
-    ]
-    .into_iter()
-    .all(|cap| {
-        cells
-            .store
-            .authorize(&cells.workspace, &cells.principal, cap)
-            .is_ok()
-    })
+    cells.authorize_viewer().is_ok()
 }
-fn event_stream(
-    cells: Cells,
-    events: watch::Receiver<u64>,
-    telemetry: watch::Receiver<SystemView>,
-    streams: Arc<Semaphore>,
-) -> Response<Body> {
+fn event_stream(cells: Cells, feeds: Feeds, streams: Arc<Semaphore>) -> Response<Body> {
     if !can_observe(&cells) {
         return error(StatusCode::FORBIDDEN, "access_denied");
     }
@@ -332,32 +331,31 @@ fn event_stream(
     // Notifications are invalidations, not a durable event log. Always refresh on connect,
     // including reconnects carrying Last-Event-ID. No history buffer or replay required.
     let stream = futures::stream::unfold(
-        (events, telemetry, true, cells, permit),
-        |(mut events, mut telemetry, first, cells, permit)| async move {
+        (feeds, true, cells, permit),
+        |(mut feeds, first, cells, permit)| async move {
             let changed = if first {
-                1
+                feeds.environment.mark_unchanged();
+                feeds.activity.mark_unchanged();
+                feeds.telemetry.mark_unchanged();
+                Some("environment")
             } else {
                 tokio::select! {
-                    result = events.changed() => { if result.is_err() { return None; } 1 },
-                    result = telemetry.changed() => { if result.is_err() { return None; } 2 },
-                    () = tokio::time::sleep(Duration::from_secs(2)) => 0,
+                    result = feeds.environment.changed() => { result.ok()?; Some("environment") },
+                    result = feeds.activity.changed() => { result.ok()?; Some("activity") },
+                    result = feeds.telemetry.changed() => { result.ok()?; Some("telemetry") },
+                    () = tokio::time::sleep(Duration::from_secs(2)) => None,
                 }
             };
             if !can_observe(&cells) {
                 return None;
             }
-            let bytes = if changed == 1 {
-                let version = *events.borrow_and_update();
-                format!("event: environment\nid: {version}\ndata: {{\"refresh\":true}}\n\n")
-            } else if changed == 2 {
-                telemetry.borrow_and_update();
-                "event: telemetry\ndata: {\"refresh\":true}\n\n".into()
-            } else {
-                ": keepalive\n\n".into()
-            };
+            let bytes = changed.map_or_else(
+                || ": keepalive\n\n".to_owned(),
+                |event| format!("event: {event}\ndata: {{\"refresh\":true}}\n\n"),
+            );
             Some((
                 Ok::<_, Infallible>(Frame::data(Bytes::from(bytes))),
-                (events, telemetry, false, cells, permit),
+                (feeds, false, cells, permit),
             ))
         },
     );

@@ -1,4 +1,4 @@
-//! A single invalidation feed per server, shared by all SSE subscribers.
+//! Invalidation feeds, one set per server, shared by all SSE subscribers.
 use crate::cell::Cells;
 use kube::{Api, api::ListParams};
 use proofstorm_core::Capability;
@@ -9,51 +9,78 @@ use std::{
     sync::{Arc, RwLock},
     time::Duration,
 };
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{sync::watch, task::JoinSet};
 
 pub struct Events {
-    pub receiver: watch::Receiver<u64>,
-    task: JoinHandle<()>,
+    /// Cells, their components or the receipt collector's state changed.
+    pub environment: watch::Receiver<u64>,
+    /// The journal changed: an action started, advanced or finished.
+    pub activity: watch::Receiver<u64>,
+    /// Stops both watchers when dropped.
+    _tasks: JoinSet<()>,
 }
 impl Events {
     pub fn start(cells: Cells, observer: Arc<RwLock<ObserverStatus>>) -> Self {
-        let (sender, receiver) = watch::channel(0_u64);
-        let task = tokio::spawn(async move {
+        let (environment_sender, environment) = watch::channel(0);
+        let (activity_sender, activity) = watch::channel(0);
+        let mut tasks = JoinSet::new();
+        let journal = cells.clone();
+        // One pragma on the open database, so it can run often.
+        tasks.spawn(async move {
+            let read = || {
+                journal
+                    .store
+                    .observation_token(&journal.workspace, &journal.principal)
+                    .ok()
+            };
+            let mut previous = read();
+            let mut timer = timer(Duration::from_millis(250));
+            loop {
+                timer.tick().await;
+                notify(&mut previous, read(), &activity_sender);
+            }
+        });
+        tasks.spawn(async move {
             let mut previous = None;
-            let mut timer = tokio::time::interval(Duration::from_secs(2));
-            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut timer = timer(Duration::from_secs(2));
             loop {
                 timer.tick().await;
                 let status = observer
                     .read()
                     .ok()
                     .map(|s| (s.state.clone(), s.error.clone()));
-                let token = (signature(&cells).await, status);
-                if previous.as_ref() != Some(&token) {
-                    previous = Some(token);
-                    sender.send_modify(|version| *version = version.wrapping_add(1));
-                }
+                let token = Some((signature(&cells).await, status));
+                notify(&mut previous, token, &environment_sender);
             }
         });
-        Self { receiver, task }
+        Self {
+            environment,
+            activity,
+            _tasks: tasks,
+        }
     }
 }
-impl Drop for Events {
-    fn drop(&mut self) {
-        self.task.abort();
+
+pub(crate) fn timer(period: Duration) -> tokio::time::Interval {
+    let mut timer = tokio::time::interval(period);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer
+}
+
+fn notify<T: PartialEq>(previous: &mut T, token: T, sender: &watch::Sender<u64>) {
+    if *previous != token {
+        *previous = token;
+        sender.send_modify(|version| *version = version.wrapping_add(1));
     }
 }
-async fn signature(cells: &Cells) -> (Option<(i64, u64)>, Option<String>) {
-    let journal = cells
-        .store
-        .observation_token(&cells.workspace, &cells.principal)
-        .ok();
+
+async fn signature(cells: &Cells) -> Option<String> {
     if cells
         .store
         .authorize(&cells.workspace, &cells.principal, Capability::CellStatus)
         .is_err()
     {
-        return (journal, None);
+        return None;
     }
     // Metadata from the API server's cache: a resourceVersion moves whenever
     // its object changes, so versions alone say when to refresh. Component
@@ -97,10 +124,7 @@ async fn signature(cells: &Cells) -> (Option<(i64, u64)>, Option<String>) {
             .map(|object| (object.metadata.name, object.metadata.resource_version))
             .collect::<BTreeMap<_, _>>()
     });
-    (
-        journal,
-        versions
-            .zip(components)
-            .and_then(|v| serde_json::to_string(&v).ok()),
-    )
+    versions
+        .zip(components)
+        .and_then(|v| serde_json::to_string(&v).ok())
 }

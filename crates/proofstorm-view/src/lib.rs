@@ -13,6 +13,8 @@ mod display;
 pub use display::*;
 mod navigation;
 pub use navigation::AppRoute;
+mod live;
+pub use live::*;
 mod telemetry;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -381,6 +383,17 @@ impl Activity {
             command,
             ..Self::from(op)
         }
+    }
+
+    /// The activity as environment views show it: only the components the
+    /// cell has now, as far as that is known.
+    #[must_use]
+    pub fn in_cell(op: CellOperation, cell: Option<&proofstorm_core::CellSpec>) -> Self {
+        let mut activity = Self::with_command(op);
+        activity.components.retain(|id| {
+            cell.is_some_and(|cell| cell.components.iter().any(|component| &component.id == id))
+        });
+        activity
     }
 }
 impl From<CellOperation> for Activity {
